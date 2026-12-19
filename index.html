@@ -72,6 +72,11 @@ details button{margin-top:10px;background:#2a1517;color:var(--dn);border:1px sol
   .bet{padding:18px 8px}
   .pos{font-size:15px}
 }
+.sellbtn{background:#223142;color:var(--txt);border:1px solid #2d4157;border-radius:10px;padding:9px 20px;font-weight:800;font-size:14px}
+.sellbtn.cf{background:var(--dnbg);color:var(--dn);border-color:#4a2326}
+.pl{font-size:17px;font-weight:800}
+.valrow{grid-column:1/-1;display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--mut);font-variant-numeric:tabular-nums}
+.sellall{float:right;margin:0}
 .tag.on{background:#0f3d2b;color:var(--up)}
 #toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom));transform:translate(-50%,30px);background:#223142;color:var(--txt);padding:10px 14px;border-radius:12px;font-size:14px;display:flex;gap:12px;align-items:center;opacity:0;pointer-events:none;transition:all .2s;max-width:92vw;z-index:9}
 #toast.show{opacity:1;transform:translate(-50%,0);pointer-events:auto}
@@ -137,7 +142,7 @@ details button{margin-top:10px;background:#2a1517;color:var(--dn);border:1px sol
 
   <section class="card sum">
     <div><span class="lbl">Balance</span><b id="bal">$1,000</b></div>
-    <div><span class="lbl">P&amp;L</span><b id="pnl">$0.00</b></div>
+    <div><span class="lbl">P&amp;L (live)</span><b id="pnl">$0.00</b><span class="tiny" id="pnls">&nbsp;</span></div>
     <div><span class="lbl">Record</span><b id="rec">0W–0L</b></div>
   </section>
 
@@ -335,9 +340,12 @@ function renderCalls(m, now, tp) {
     l.innerHTML = '<span class="badge ' + (side === "UP" ? "up" : "dn") + '">' + side + "</span><b>" + (a.pw * 100).toFixed(0) + "% to win</b> · " + ((1 - a.pw) * 100).toFixed(0) + "% it loses";
     const r = document.createElement("div"); r.className = "r " + (a.pw >= 0.5 ? "win" : "lose"); r.textContent = tier(a.pw);
     const s = document.createElement("div"); s.className = "tiny"; s.style.gridColumn = "1 / -1";
+    const od = odds(side, a.c, parseFloat($("#stake").value) || 10);
+    const o = document.createElement("div"); o.className = "valrow";
+    o.innerHTML = '<span class="win">Win ' + pc(od.win) + " (" + sgn$(od.winD) + ')</span><span class="lose">Lose ' + pc(od.lose) + " (" + sgn$(od.loseD) + ')</span><span>' + fmtLeft(m.left) + " left</span>";
     const mk = (x) => ((side === "UP" ? x : 1 - x) * 100).toFixed(0) + "%";
     s.textContent = "Buy at " + a.c + "¢ · hold EV " + sg$(a.evH) + " · scalp +" + a.tp + "¢ hit " + (a.ph * 100).toFixed(0) + "% (EV " + sg$(a.evS) + ") → " + plan(a) + " · model " + mk(m.pm) + (m.pk == null ? "" : " · Kalshi " + mk(m.pk));
-    d.append(l, r, s); box.appendChild(d);
+    d.append(l, r, o, s); box.appendChild(d);
   }
 }
 function runAnalysis(m, now) {
@@ -346,9 +354,31 @@ function runAnalysis(m, now) {
   renderCalls(m, now, tp);
   for (const q of A.pos) if (q.status === "open" && q.close === S.close) AN.set(q.id, analyze(q.side, q.c, m, tp, now));
 }
+function odds(side, c, stake) { // % gained if it wins / % lost if it loses, for a stake at c cents
+  const n = Math.max(1, Math.floor(stake / (c / 100) + 1e-9)), cost = n * c / 100, fee = $("#fee").checked ? feeFor(n, c) : 0, basis = cost + fee;
+  return {n, win: (n - basis) / basis * 100, winD: n - basis, lose: -100, loseD: -basis};
+}
+const fmtLeft = (s) => Math.floor(s / 60) + ":" + String(Math.floor(s % 60)).padStart(2, "0");
+const pc = (x) => (x >= 0 ? "+" : "") + x.toFixed(0) + "%";
 const cents = (p) => clamp(Math.round(p * 100), 1, 99);
 const feeFor = (n, c) => { const p = c / 100; return Math.ceil(0.07 * n * p * (1 - p) * 100 - 1e-9) / 100; };
 
+// ---------- live P&L, scalp exit ----------
+let armed = {id: null, t: 0};
+function markC(q, m) { // cents we could sell for right now
+  if (!m || q.close !== S.close || m.left < 1) return null;
+  if (kFresh(nowS()) && K.m.ya != null && K.m.yb != null && K.m.ya - K.m.yb <= 30) { const b = q.side === "UP" ? K.m.yb : K.m.nb; if (b != null) return clamp(Math.round(b), 0, 99); }
+  return clamp(Math.round((q.side === "UP" ? m.p : 1 - m.p) * 100 - 1), 0, 99);
+}
+const sellPnl = (q, b) => q.n * b / 100 - ($("#fee").checked ? feeFor(q.n, b) : 0) - q.cost - q.fee;
+function sell(id) {
+  const q = A.pos.find((x) => x.id === id && x.status === "open"), m = model(nowS());
+  const b = q ? markC(q, m) : null;
+  if (b == null) return toast("Can't sell now");
+  const pnl = sellPnl(q, b);
+  A.balance += q.cost + q.fee + pnl; q.status = "sold"; q.sold = b; q.pnl = pnl; q.final = null;
+  save(); dirty = true; toast("Sold " + q.side + " #" + q.id + " at " + b + "¢ · " + sgn$(pnl));
+}
 function done(q, win, final, src) {
   if (q.status !== "open") return;
   const payout = win ? q.n : 0;
@@ -399,10 +429,12 @@ function bet(side) {
   const cost = n * c / 100, fee = $("#fee").checked ? feeFor(n, c) : 0;
   if (cost + fee > A.balance + 1e-9) return toast("Not enough balance (" + fmt$(A.balance) + ")");
   A.balance -= cost + fee;
-  const q = {id: A.nid++, side, n, c, cost, fee, strike: S.strike, close: S.close, t: now, btc: S.price, status: "open", pnl: null, ticker: kFresh(now) ? K.m.t : null, p: +m.p.toFixed(3)};
+  const tp = clamp(parseInt($("#tp").value, 10) || 5, 1, 40), goal = Math.min(c + tp, 99);
+  const sp = n * (goal - c) / 100 - fee - ($("#fee").checked ? feeFor(n, goal) : 0); // scalp profit if sold at the goal
+  const q = {id: A.nid++, side, n, c, cost, fee, strike: S.strike, close: S.close, t: now, btc: S.price, status: "open", pnl: null, ticker: kFresh(now) ? K.m.t : null, p: +m.p.toFixed(3), tp, goal, sp};
   A.pos.push(q); save(); dirty = true;
   if (navigator.vibrate) navigator.vibrate(15);
-  toast("Bought " + n + " " + side + " @ " + c + "¢ · " + fmt$(cost + fee), q.id);
+  toast("Bought " + n + " " + side + " @ " + c + "¢ · " + fmt$(cost + fee) + " · scalp " + sgn$(sp) + " at " + goal + "¢", q.id);
 }
 function undo(id) {
   const i = A.pos.findIndex((q) => q.id === id && q.status === "open");
@@ -439,8 +471,9 @@ function ui(now) {
   $("#ring").style.setProperty("--deg", (m.left / WINDOW * 360).toFixed(1) + "deg");
   $("#closeAt").textContent = "closes " + fmtT(S.close);
   const ksuf = kf ? " · Kalshi ask" : "";
-  $("#upc").textContent = askC("UP", m) + "¢"; $("#upp").textContent = (m.p * 100).toFixed(0) + "% chance" + ksuf;
-  $("#dnc").textContent = askC("DOWN", m) + "¢"; $("#dnp").textContent = ((1 - m.p) * 100).toFixed(0) + "% chance" + ksuf;
+  $("#upc").textContent = askC("UP", m) + "¢"; const stk = parseFloat($("#stake").value) || 10, ou = odds("UP", askC("UP", m), stk), od2 = odds("DOWN", askC("DOWN", m), stk);
+  $("#upp").textContent = (m.p * 100).toFixed(0) + "% chance · " + pc(ou.win) + " if win" + ksuf;
+  $("#dnc").textContent = askC("DOWN", m) + "¢"; $("#dnp").textContent = ((1 - m.p) * 100).toFixed(0) + "% chance · " + pc(od2.win) + " if win" + ksuf;
   const ok = m.left >= 10;
   $("#up").disabled = !ok; $("#down").disabled = !ok;
 
@@ -449,15 +482,19 @@ function ui(now) {
 }
 function renderLists() {
   let wins = 0, losses = 0, realized = 0;
-  for (const q of A.pos) { if (q.status === "won") wins++; if (q.status === "lost") losses++; if (q.pnl != null) realized += q.pnl; }
+  for (const q of A.pos) { if (q.status === "won" || (q.status === "sold" && q.pnl > 0)) wins++; if (q.status === "lost" || (q.status === "sold" && q.pnl <= 0)) losses++; if (q.pnl != null) realized += q.pnl; }
   const total = A.balance + A.pos.filter((q) => q.status === "open").reduce((s, q) => s + q.cost + q.fee, 0);
   $("#bal").textContent = fmt$(A.balance);
-  const p = $("#pnl"); p.textContent = sgn$(realized); p.style.color = realized >= 0 ? "var(--up)" : "var(--dn)";
+  const mm = model(nowS()); let unreal = 0;
+  for (const q of A.pos) if (q.status === "open") { const b = markC(q, mm); if (b != null) unreal += sellPnl(q, b); }
+  const tot = realized + unreal, p = $("#pnl"); p.textContent = sgn$(tot); p.style.color = tot >= 0 ? "var(--up)" : "var(--dn)";
+  $("#pnls").textContent = "realized " + sgn$(realized) + " · open " + sgn$(unreal);
   $("#rec").textContent = wins + "W–" + losses + "L" + (wins + losses ? " · " + Math.round(wins / (wins + losses) * 100) + "%" : "");
 
   const el = $("#list"); el.textContent = "";
   const rows = S.tab === "open" ? A.pos.filter((q) => q.status === "open").reverse()
                                 : A.pos.filter((q) => q.status !== "open").reverse().slice(0, 60);
+  if (S.tab === "open" && rows.some((q) => markC(q, mm) != null)) { const sa = document.createElement("button"); const cf = armed.id === "all" && nowS() - armed.t < 3; sa.className = "sellbtn sellall" + (cf ? " cf" : ""); sa.dataset.sellall = "1"; sa.textContent = cf ? "Confirm sell all" : "Sell all"; el.appendChild(sa); }
   if (!rows.length) { const e = document.createElement("div"); e.className = "empty"; e.textContent = S.tab === "open" ? "No open bets. Tap BUY UP or BUY DOWN." : "No settled bets yet."; el.appendChild(e); return; }
   for (const q of rows) {
     const div = document.createElement("div"); div.className = "pos";
@@ -466,18 +503,30 @@ function renderLists() {
     if (q.status === "open") {
       const winning = S.price != null && ((S.price >= q.strike) === (q.side === "UP"));
       cls = winning ? "win" : "lose";
-      right = winning ? "winning" : "losing";
-      sub = "Target " + fmt$(q.strike) + " · closes " + fmtT(q.close) + " · win " + sgn$(q.n - q.cost - q.fee) + " / lose " + sgn$(-(q.cost + q.fee));
+      const bb = markC(q, mm), basis = q.cost + q.fee;
+      if (bb != null) { const pn = sellPnl(q, bb); cls = pn >= 0 ? "win" : "lose"; right = sgn$(pn) + " (" + pc(pn / basis * 100) + ")"; q._val = q.n * bb / 100; q._bb = bb; }
+      else { right = winning ? "winning" : "losing"; q._val = null; }
+      sub = "Target " + fmt$(q.strike) + " · " + (winning ? "winning" : "losing") + " · " + fmtLeft(Math.max(q.close - nowS(), 0)) + " left · win " + sgn$(q.n - basis) + " (" + pc((q.n - basis) / basis * 100) + ") / lose " + sgn$(-basis) + " (-100%)";
     } else {
-      cls = q.status === "won" ? "win" : q.status === "lost" ? "lose" : "";
+      cls = q.status === "won" || (q.status === "sold" && q.pnl > 0) ? "win" : q.status === "lost" || q.status === "sold" ? "lose" : "";
       right = q.status === "void" ? "void (refund)" : sgn$(q.pnl);
-      sub = "Target " + fmt$(q.strike) + (q.final ? " → final " + fmt$(q.final) : "") + " · " + fmtT(q.close);
+      sub = (q.status === "sold" ? "Sold at " + q.sold + "¢ · " : "") + "Target " + fmt$(q.strike) + (q.final ? " → final " + fmt$(q.final) : "") + " · " + fmtT(q.close);
     }
     const l = document.createElement("div");
     l.innerHTML = '<span class="badge ' + side + '">' + q.side + "</span><b>" + q.n + " × " + q.c + "¢</b>";
     const r = document.createElement("div"); r.className = "r " + cls; r.textContent = right;
     const s = document.createElement("div"); s.className = "tiny"; s.textContent = sub; s.style.gridColumn = "1 / -1";
     div.append(l, r, s);
+    if (q.status === "open") {
+      r.classList.add("pl");
+      if (q._val != null) { const v = document.createElement("div"); v.className = "valrow"; v.innerHTML = "<span>Value now " + fmt$(q._val) + " (" + q._bb + "¢)</span><span>Paid " + fmt$(q.cost + q.fee) + "</span>"; div.appendChild(v); }
+      const b = markC(q, mm), x = document.createElement("div"), t = document.createElement("span");
+      x.className = "tiny"; x.style.cssText = "grid-column:1/-1;display:flex;justify-content:space-between;align-items:center;gap:8px";
+      t.textContent = (b != null ? "Sell all " + q.n + " now → " + sgn$(sellPnl(q, b)) : "Awaiting result") + (q.goal != null ? " · scalp goal " + q.goal + "¢ = " + sgn$(q.sp) : "");
+      x.appendChild(t);
+      if (b != null) { const bt = document.createElement("button"); const cf = armed.id === q.id && nowS() - armed.t < 3; bt.className = "sellbtn" + (cf ? " cf" : ""); bt.dataset.sell = q.id; bt.textContent = cf ? "Confirm sell" : "Sell"; x.appendChild(bt); }
+      div.appendChild(x);
+    }
     const an = q.status === "open" ? AN.get(q.id) : null;
     if (an) { const x = document.createElement("div"); x.className = "tiny"; x.style.gridColumn = "1 / -1"; x.textContent = anText(an); div.appendChild(x); }
     el.appendChild(div);
@@ -575,6 +624,13 @@ document.querySelector(".tabs").onclick = (e) => { const b = e.target.closest("b
 $("#reset").onclick = () => { if (confirm("Reset your paper account to $1,000 and clear all bets?")) { A = {balance: START, pos: [], nid: 1}; save(); dirty = true; toast("Account reset"); } };
 $("#fee").checked = A.fee !== false; $("#fee").onchange = () => { A.fee = $("#fee").checked; save(); };
 
+$("#list").addEventListener("pointerdown", (e) => {
+  const all = e.target.closest("[data-sellall]");
+  if (all) { const now = nowS(); if (armed.id === "all" && now - armed.t < 3) { armed.id = null; const m = model(now); let c = 0; for (const q of A.pos.filter((x) => x.status === "open")) if (markC(q, m) != null) { sell(q.id); c++; } toast("Sold " + c + " position" + (c === 1 ? "" : "s")); } else { armed.id = "all"; armed.t = now; renderLists(); } return; }
+  const b = e.target.closest("[data-sell]"); if (!b) return;
+  const id = +b.dataset.sell, now = nowS();
+  if (armed.id === id && now - armed.t < 3) { armed.id = null; sell(id); } else { armed.id = id; armed.t = now; renderLists(); }
+});
 let deferred = null;
 window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); deferred = e; $("#install").hidden = false; });
 $("#install").onclick = async () => { if (!deferred) return; deferred.prompt(); await deferred.userChoice; deferred = null; $("#install").hidden = true; };
