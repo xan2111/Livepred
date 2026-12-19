@@ -78,6 +78,51 @@ details button{margin-top:10px;background:#2a1517;color:var(--dn);border:1px sol
 .valrow{grid-column:1/-1;display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--mut);font-variant-numeric:tabular-nums}
 .sellall{float:right;margin:0}
 .tag.on{background:#0f3d2b;color:var(--up)}
+
+/* call maker + pattern card */
+.sec-h{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:10px}
+.sec-t{font-size:15px;font-weight:700;letter-spacing:-.01em}
+.sec-s{font-size:12px;color:var(--mut);margin-top:2px}
+.chip{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:700;padding:4px 9px;border-radius:999px;background:rgba(255,255,255,.06);color:var(--mut);white-space:nowrap}
+.chip.g{background:rgba(46,229,157,.14);color:var(--up)}.chip.r{background:rgba(255,90,95,.14);color:var(--dn)}.chip.a{background:rgba(245,165,36,.15);color:#f5a524}
+.best{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:14px;background:rgba(255,255,255,.04);margin-bottom:10px;font-size:13px;line-height:1.35}
+.best b{font-weight:700}
+.cgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.cc{border-radius:18px;padding:12px;border:1px solid var(--line);display:flex;flex-direction:column;gap:10px;min-width:0}
+.cc.up{border-color:rgba(46,229,157,.22);background:linear-gradient(165deg,rgba(46,229,157,.11),rgba(18,25,34,0) 55%)}
+.cc.dn{border-color:rgba(255,90,95,.22);background:linear-gradient(165deg,rgba(255,90,95,.11),rgba(18,25,34,0) 55%)}
+.cc-top{display:flex;justify-content:space-between;align-items:center}
+.cc-side{font-weight:800;font-size:13px;letter-spacing:.08em}
+.cc.up .cc-side{color:var(--up)}.cc.dn .cc-side{color:var(--dn)}
+.cc-pw{display:flex;align-items:baseline;gap:6px}
+.cc-pw b{font-size:34px;font-weight:800;letter-spacing:-.03em;line-height:1;font-variant-numeric:tabular-nums}
+.cc-pw span{font-size:12px;color:var(--mut)}
+.meter{position:relative;height:6px;border-radius:99px;background:rgba(255,255,255,.08);margin:2px 0 4px}
+.meter i{position:absolute;left:0;top:0;bottom:0;border-radius:99px}
+.cc.up .meter i{background:var(--up)}.cc.dn .meter i{background:var(--dn)}
+.meter u{position:absolute;top:-4px;bottom:-4px;width:2px;border-radius:2px;background:#fff;opacity:.85}
+.mlab{display:flex;justify-content:space-between;font-size:10px;color:var(--mut)}
+.tiles{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.tile{background:rgba(255,255,255,.04);border-radius:11px;padding:7px 9px;min-width:0}
+.tile span{display:block;font-size:10px;color:var(--mut);text-transform:uppercase;letter-spacing:.05em}
+.tile b{display:block;font-size:14px;font-weight:700;margin-top:1px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.cc-why{font-size:11.5px;color:var(--mut);line-height:1.4}
+.cc-why em{font-style:normal;color:var(--txt);font-weight:600}
+@media (max-width:370px){.cgrid{grid-template-columns:1fr}}
+.lean{display:flex;flex-direction:column;gap:8px;padding:12px;border-radius:16px;background:rgba(255,255,255,.04);margin-bottom:10px}
+.lean-top{display:flex;justify-content:space-between;align-items:baseline}
+.lean-top b{font-size:22px;font-weight:800;letter-spacing:-.02em}
+.lbar{position:relative;height:8px;border-radius:99px;background:rgba(255,255,255,.08);overflow:hidden}
+.lbar i{position:absolute;top:0;bottom:0}
+.lbar u{position:absolute;left:50%;top:0;bottom:0;width:2px;background:rgba(255,255,255,.5)}
+.lend{display:flex;justify-content:space-between;font-size:10px;color:var(--mut);letter-spacing:.06em}
+.prow{display:grid;grid-template-columns:auto 1fr auto;gap:2px 10px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}
+.prow:first-of-type{border-top:0}
+.pdot{width:28px;height:28px;border-radius:9px;display:grid;place-items:center;font-size:14px;font-weight:800}
+.pdot.u{background:rgba(46,229,157,.14);color:var(--up)}.pdot.d{background:rgba(255,90,95,.14);color:var(--dn)}
+.pn{font-weight:650;font-size:14px}
+.ps{grid-column:2/-1;font-size:12px;color:var(--mut);line-height:1.35}
+.quiet{font-size:12px;color:var(--mut);padding-top:10px;border-top:1px solid var(--line);line-height:1.5}
 #toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom));transform:translate(-50%,30px);background:#223142;color:var(--txt);padding:10px 14px;border-radius:12px;font-size:14px;display:flex;gap:12px;align-items:center;opacity:0;pointer-events:none;transition:all .2s;max-width:92vw;z-index:9}
 #toast.show{opacity:1;transform:translate(-50%,0);pointer-events:auto}
 #toast button{background:transparent;color:var(--up);border:0;font-weight:800;font-size:14px}
@@ -135,9 +180,14 @@ details button{margin-top:10px;background:#2a1517;color:var(--dn);border:1px sol
   </section>
 
   <section class="card">
-    <div class="lbl">Call check: hold vs scalp</div>
+    <div class="sec-h"><div><div class="sec-t">Call maker</div><div class="sec-s" id="cmSub">Live odds for the current window</div></div><span class="chip" id="cmChip">live</span></div>
     <div id="calls"><div class="empty">Waiting for live data…</div></div>
-    <div class="tiny">Chances come from simulating the next moves, anchored to Kalshi's live quote. Estimates only, not advice.</div>
+    <div class="tiny" style="margin-top:10px">Win chance comes from simulating the next moves, blended with Kalshi's live quote. Estimates only, not advice.</div>
+  </section>
+
+  <section class="card">
+    <div class="sec-h"><div><div class="sec-t">Pattern predictions</div><div class="sec-s" id="patSub">Reading recent 1-minute candles</div></div><span class="chip" id="patChip">—</span></div>
+    <div id="pat"><div class="empty">Loading price history…</div></div>
   </section>
 
   <section class="card sum">
@@ -246,7 +296,7 @@ async function loadCandles() {
     const r = await fetch("https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=60");
     const d = await r.json();
     if (!Array.isArray(d)) return;
-    S.candles = d.map((c) => [+c[0], +c[3], +c[4]]).sort((a, b) => a[0] - b[0]); // [start, open, close]
+    S.candles = d.map((c) => [+c[0], +c[3], +c[4], +c[2], +c[1]]).sort((a, b) => a[0] - b[0]); // [start, open, close, high, low]
     const cl = S.candles.slice(-120).map((c) => c[2]);
     if (cl.length > 15) {
       const rets = [];
@@ -332,21 +382,34 @@ const plan = (a) => Math.max(a.evH, a.evS) <= 0 ? "SKIP" : a.evS > a.evH + 0.3 ?
 const tier = (p) => p >= 0.75 ? "Strong" : p >= 0.6 ? "Likely" : p >= 0.45 ? "Coin flip" : p >= 0.3 ? "Unlikely" : "Long shot";
 const anText = (a) => "Win " + (a.pw * 100).toFixed(0) + "% (" + ((1 - a.pw) * 100).toFixed(0) + "% it loses) · scalp +" + a.tp + "¢ hit " + (a.ph * 100).toFixed(0) + "% · EV hold " + sg$(a.evH) + " / scalp " + sg$(a.evS) + " → " + plan(a);
 function renderCalls(m, now, tp) {
-  const box = $("#calls"); box.textContent = "";
-  for (const side of ["UP", "DOWN"]) {
-    const a = analyze(side, askC(side, m), m, tp, now);
-    const d = document.createElement("div"); d.className = "pos";
-    const l = document.createElement("div");
-    l.innerHTML = '<span class="badge ' + (side === "UP" ? "up" : "dn") + '">' + side + "</span><b>" + (a.pw * 100).toFixed(0) + "% to win</b> · " + ((1 - a.pw) * 100).toFixed(0) + "% it loses";
-    const r = document.createElement("div"); r.className = "r " + (a.pw >= 0.5 ? "win" : "lose"); r.textContent = tier(a.pw);
-    const s = document.createElement("div"); s.className = "tiny"; s.style.gridColumn = "1 / -1";
-    const od = odds(side, a.c, parseFloat($("#stake").value) || 10);
-    const o = document.createElement("div"); o.className = "valrow";
-    o.innerHTML = '<span class="win">Win ' + pc(od.win) + " (" + sgn$(od.winD) + ')</span><span class="lose">Lose ' + pc(od.lose) + " (" + sgn$(od.loseD) + ')</span><span>' + fmtLeft(m.left) + " left</span>";
-    const mk = (x) => ((side === "UP" ? x : 1 - x) * 100).toFixed(0) + "%";
-    s.textContent = "Buy at " + a.c + "¢ · hold EV " + sg$(a.evH) + " · scalp +" + a.tp + "¢ hit " + (a.ph * 100).toFixed(0) + "% (EV " + sg$(a.evS) + ") → " + plan(a) + " · model " + mk(m.pm) + (m.pk == null ? "" : " · Kalshi " + mk(m.pk));
-    d.append(l, r, o, s); box.appendChild(d);
+  const box = $("#calls"), stake = parseFloat($("#stake").value) || 10, left = fmtLeft(m.left);
+  const rs = ["UP", "DOWN"].map((side) => { const c = askC(side, m), a = analyze(side, c, m, tp, now); return {side, c, a, od: odds(side, c, stake), pl: plan(a)}; });
+  const top = rs.reduce((x, y) => Math.max(y.a.evH, y.a.evS) > Math.max(x.a.evH, x.a.evS) ? y : x);
+  const topEv = Math.max(top.a.evH, top.a.evS);
+  $("#cmSub").textContent = "Live odds · " + left + " left · $" + stake + " stake";
+  const chip = $("#cmChip"); chip.textContent = topEv > 0 ? "edge found" : "no edge"; chip.className = "chip " + (topEv > 0 ? "g" : "");
+  const kdiff = m.pk == null ? "" : " Model " + (m.pm * 100).toFixed(0) + "% vs Kalshi " + (m.pk * 100).toFixed(0) + "% for UP.";
+  let html = '<div class="best"><span class="chip ' + (topEv > 0 ? "g" : "a") + '">' + (topEv > 0 ? top.pl : "SKIP") + '</span><span>' +
+    (topEv > 0 ? "<b>" + top.side + "</b> looks best: " + (top.pl === "SCALP" ? "grab a quick +" + tp + "¢" : "hold to the close") + ", about " + sg$(topEv) + " per contract after fees." : "<b>No edge right now.</b> Both sides are priced at or above their win chance.") + kdiff + "</span></div>";
+  html += '<div class="cgrid">';
+  for (const r of rs) {
+    const {side, c, a, od, pl} = r, up = side === "UP", pw = a.pw * 100, edge = pw - od.be, evD = od.n * a.evH / 100;
+    const plc = pl === "HOLD" ? "g" : pl === "SCALP" ? "a" : "";
+    const why = pl === "HOLD" ? "Holding to the close pays best." : pl === "SCALP" ? "A quick <em>+" + a.tp + "¢</em> exit beats holding." : "Price is too high for the odds.";
+    html += '<div class="cc ' + (up ? "up" : "dn") + '"><div class="cc-top"><span class="cc-side">' + (up ? "▲ UP" : "▼ DOWN") + '</span><span class="chip ' + plc + '">' + pl + '</span></div>' +
+      '<div><div class="cc-pw"><b>' + pw.toFixed(0) + '%</b><span>' + tier(a.pw).toLowerCase() + '</span></div>' +
+      '<div class="meter"><i style="width:' + clamp(pw, 0, 100) + '%"></i><u style="left:' + clamp(od.be, 0, 100) + '%"></u></div>' +
+      '<div class="mlab"><span>win chance</span><span>break-even ' + od.be.toFixed(0) + '%</span></div></div>' +
+      '<div class="tiles">' +
+      '<div class="tile"><span>If it wins</span><b class="win">' + pc(od.win) + '</b></div>' +
+      '<div class="tile"><span>If it loses</span><b class="lose">-100%</b></div>' +
+      '<div class="tile"><span>Edge</span><b class="' + (edge >= 0 ? "win" : "lose") + '">' + (edge >= 0 ? "+" : "") + edge.toFixed(0) + ' pts</b></div>' +
+      '<div class="tile"><span>Price</span><b>' + c + '¢</b></div>' +
+      '<div class="tile"><span>Hold EV</span><b class="' + (evD >= 0 ? "win" : "lose") + '">' + sgn$(evD) + '</b></div>' +
+      '<div class="tile"><span>Scalp +' + a.tp + '¢</span><b>' + (a.ph * 100).toFixed(0) + '% hit</b></div></div>' +
+      '<div class="cc-why">' + why + '</div></div>';
   }
+  box.innerHTML = html + "</div>";
 }
 function runAnalysis(m, now) {
   if (m.left < 5) return;
@@ -356,10 +419,85 @@ function runAnalysis(m, now) {
 }
 function odds(side, c, stake) { // % gained if it wins / % lost if it loses, for a stake at c cents
   const n = Math.max(1, Math.floor(stake / (c / 100) + 1e-9)), cost = n * c / 100, fee = $("#fee").checked ? feeFor(n, c) : 0, basis = cost + fee;
-  return {n, win: (n - basis) / basis * 100, winD: n - basis, lose: -100, loseD: -basis};
+  return {n, basis, be: basis / n * 100, win: (n - basis) / basis * 100, winD: n - basis, lose: -100, loseD: -basis};
 }
 const fmtLeft = (s) => Math.floor(s / 60) + ":" + String(Math.floor(s % 60)).padStart(2, "0");
 const pc = (x) => (x >= 0 ? "+" : "") + x.toFixed(0) + "%";
+
+// ---------- pattern predictions (separate from the call maker) ----------
+const PS = {key: "", res: null};
+function emaArr(a, k) { const al = 2 / (k + 1), out = []; let e = a[0]; for (const x of a) { e = e + al * (x - e); out.push(e); } return out; }
+function buildInd(cs) {
+  const cl = cs.map((x) => x.c), n = cl.length, rsi = new Array(n).fill(50), sma = new Array(n).fill(null), sd = new Array(n).fill(null);
+  let ag = 0, al = 0;
+  for (let i = 1; i < n; i++) {
+    const ch = cl[i] - cl[i - 1], g = Math.max(ch, 0), l = Math.max(-ch, 0);
+    if (i <= 14) { ag += g / 14; al += l / 14; } else { ag = (ag * 13 + g) / 14; al = (al * 13 + l) / 14; }
+    if (i >= 14) rsi[i] = al === 0 ? 100 : 100 - 100 / (1 + ag / al);
+  }
+  for (let i = 19; i < n; i++) { const w = cl.slice(i - 19, i + 1), mu = avg(w); sma[i] = mu; sd[i] = Math.sqrt(avg(w.map((x) => (x - mu) ** 2))); }
+  return {cs, cl, e9: emaArr(cl, 9), e21: emaArr(cl, 21), rsi, sma, sd};
+}
+const PATS = [
+  {id: "run", name: "3-candle run", det: (D, i) => { const c = D.cl; return c[i] > c[i - 1] && c[i - 1] > c[i - 2] && c[i - 2] > c[i - 3] ? 1 : c[i] < c[i - 1] && c[i - 1] < c[i - 2] && c[i - 2] < c[i - 3] ? -1 : 0; },
+    say: (d) => d > 0 ? "Three higher closes in a row, momentum building up." : "Three lower closes in a row, momentum building down."},
+  {id: "ema", name: "Trend (EMA 9/21)", det: (D, i) => { const x = (D.e9[i] - D.e21[i]) / D.cl[i]; return x > 0.00015 ? 1 : x < -0.00015 ? -1 : 0; },
+    say: (d) => d > 0 ? "Fast average is above the slow one: uptrend." : "Fast average is below the slow one: downtrend."},
+  {id: "rsi", name: "RSI extreme", det: (D, i) => D.rsi[i] < 30 ? 1 : D.rsi[i] > 70 ? -1 : 0,
+    say: (d) => d > 0 ? "Oversold after a sharp drop, a bounce is common." : "Overbought after a sharp run, a pullback is common."},
+  {id: "bb", name: "Band stretch", det: (D, i) => D.sd[i] == null ? 0 : D.cl[i] < D.sma[i] - 2 * D.sd[i] ? 1 : D.cl[i] > D.sma[i] + 2 * D.sd[i] ? -1 : 0,
+    say: (d) => d > 0 ? "Price is stretched below its 20-minute band." : "Price is stretched above its 20-minute band."},
+  {id: "eng", name: "Engulfing candle", det: (D, i) => { const a = D.cs[i - 1], b = D.cs[i]; if (b.c > b.o && a.c < a.o && b.c >= a.o && b.o <= a.c) return 1; if (b.c < b.o && a.c > a.o && b.c <= a.o && b.o >= a.c) return -1; return 0; },
+    say: (d) => d > 0 ? "A green candle swallowed the last red one." : "A red candle swallowed the last green one."},
+  {id: "wick", name: "Hammer / shooting star", det: (D, i) => { const b = D.cs[i], r = b.h - b.l, body = Math.abs(b.c - b.o); if (r <= 0 || body < r * 0.05) return 0; const top = Math.max(b.o, b.c), bot = Math.min(b.o, b.c);
+      if (bot - b.l >= 2 * body && (top - b.l) / r > 0.6) return 1; if (b.h - top >= 2 * body && (bot - b.l) / r < 0.4) return -1; return 0; },
+    say: (d) => d > 0 ? "Long lower wick: sellers pushed down and got rejected." : "Long upper wick: buyers pushed up and got rejected."},
+  {id: "brk", name: "20-min breakout", det: (D, i) => { let hi = -Infinity, lo = Infinity; for (let k = i - 20; k < i; k++) { hi = Math.max(hi, D.cs[k].h); lo = Math.min(lo, D.cs[k].l); } return D.cl[i] > hi ? 1 : D.cl[i] < lo ? -1 : 0; },
+    say: (d) => d > 0 ? "Price just broke above the last 20 minutes' high." : "Price just broke below the last 20 minutes' low."}
+];
+function runPatterns(now) {
+  const cs = S.candles.filter((c) => c[0] + 60 <= now).slice(-300).map((c) => ({t: c[0], o: c[1], c: c[2], h: c[3] != null && isFinite(c[3]) ? c[3] : Math.max(c[1], c[2]), l: c[4] != null && isFinite(c[4]) ? c[4] : Math.min(c[1], c[2])}));
+  if (cs.length < 60) return null;
+  const m = model(now), H = clamp(Math.ceil((m ? m.left : 900) / 60), 1, 15), key = cs[cs.length - 1].t + "|" + H + "|" + cs.length;
+  if (PS.key === key) return PS.res;
+  const D = buildInd(cs), last = cs.length - 1, rows = [];
+  for (const P of PATS) {
+    let n = 0, hit = 0;
+    for (let i = 25; i + H <= last; i++) { const d = P.det(D, i); if (!d) continue; const mv = D.cl[i + H] - D.cl[i]; if (mv === 0) continue; n++; if ((mv > 0) === (d > 0)) hit++; }
+    rows.push({id: P.id, name: P.name, dir: P.det(D, last), say: P.say, n, hit: n ? hit / n : null});
+  }
+  const act = rows.filter((r) => r.dir && r.n >= 8);
+  let pUp = 0.5;
+  if (act.length) pUp = clamp(0.5 + avg(act.map((r) => r.dir * (r.hit - 0.5) * (r.n / (r.n + 25)))), 0.2, 0.8);
+  PS.key = key; PS.res = {H, n: cs.length, rows, pUp, active: rows.filter((r) => r.dir).length};
+  return PS.res;
+}
+function renderPatterns(now) {
+  const box = $("#pat"), R = runPatterns(now);
+  if (!R) { box.innerHTML = '<div class="empty">Loading price history…</div>'; return; }
+  const {H, n, rows, pUp} = R, m = model(now), dev = Math.abs(pUp - 0.5);
+  const str = dev < 0.03 ? "No clear lean" : dev < 0.07 ? "Slight lean" : dev < 0.12 ? "Moderate lean" : "Strong lean";
+  const dirT = dev < 0.03 ? "Neutral" : pUp > 0.5 ? "Leans UP" : "Leans DOWN", col = dev < 0.03 ? "var(--mut)" : pUp > 0.5 ? "var(--up)" : "var(--dn)";
+  $("#patSub").textContent = "Next " + H + " min · tested on the last " + n + " candles";
+  const pc2 = $("#patChip"); pc2.textContent = R.active + " active"; pc2.className = "chip " + (R.active ? (dev < 0.03 ? "a" : pUp > 0.5 ? "g" : "r") : "");
+  const fillW = Math.abs(pUp - 0.5) * 200, fillL = pUp >= 0.5 ? 50 : 50 - fillW;
+  let agree = "";
+  if (m && dev >= 0.03) { const live = m.p > 0.5 ? "UP" : "DOWN", pat = pUp > 0.5 ? "UP" : "DOWN"; agree = live === pat ? "Live odds agree (" + live + " " + (Math.max(m.p, 1 - m.p) * 100).toFixed(0) + "%)." : "Live odds disagree: they favor " + live + " " + (Math.max(m.p, 1 - m.p) * 100).toFixed(0) + "%."; }
+  let html = '<div class="lean"><div class="lean-top"><b style="color:' + col + '">' + dirT + '</b><span class="chip">' + str + ' · ' + (pUp * 100).toFixed(0) + '% UP</span></div>' +
+    '<div class="lbar"><i style="left:' + fillL + '%;width:' + fillW + '%;background:' + col + '"></i><u></u></div>' +
+    '<div class="lend"><span>DOWN</span><span>UP</span></div>' + (agree ? '<div class="tiny">' + agree + '</div>' : "") + '</div>';
+  const act = rows.filter((r) => r.dir), quiet = rows.filter((r) => !r.dir);
+  if (!act.length) html += '<div class="empty">No patterns firing right now. The market is in a quiet stretch.</div>';
+  for (const r of act) {
+    const up = r.dir > 0, good = r.hit != null && r.hit >= 0.5, P = PATS.find((x) => x.id === r.id);
+    html += '<div class="prow"><div class="pdot ' + (up ? "u" : "d") + '">' + (up ? "▲" : "▼") + '</div><div class="pn">' + r.name + '</div>' +
+      '<span class="chip ' + (r.n < 8 ? "" : good ? "g" : "r") + '">' + (r.hit == null ? "no history" : (r.hit * 100).toFixed(0) + "% · " + r.n + "×") + '</span>' +
+      '<div class="ps">' + P.say(r.dir) + (r.n < 8 ? " Too few past cases to trust." : good ? "" : " It has not been working lately.") + '</div></div>';
+  }
+  if (quiet.length) html += '<div class="quiet">Quiet: ' + quiet.map((r) => r.name).join(" · ") + '</div>';
+  html += '<div class="tiny" style="margin-top:10px">Chips show how often that pattern was followed by a move in its direction over the next ' + H + ' min, on recent history. Small samples and past results do not predict the future. Estimates only.</div>';
+  box.innerHTML = html;
+}
 const cents = (p) => clamp(Math.round(p * 100), 1, 99);
 const feeFor = (n, c) => { const p = c / 100; return Math.ceil(0.07 * n * p * (1 - p) * 100 - 1e-9) / 100; };
 
@@ -477,7 +615,7 @@ function ui(now) {
   const ok = m.left >= 10;
   $("#up").disabled = !ok; $("#down").disabled = !ok;
 
-  if (now - lastAn > 3) { lastAn = now; runAnalysis(m, now); dirty = true; }
+  if (now - lastAn > 3) { lastAn = now; runAnalysis(m, now); try { renderPatterns(now); } catch (e) {} dirty = true; }
   if (dirty || now - lastList > 1) { renderLists(); lastList = now; dirty = false; }
 }
 function renderLists() {
