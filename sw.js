@@ -21,7 +21,7 @@ self.addEventListener("fetch", (e) => {
   const url = new URL(req.url);
   if (url.origin !== location.origin) return; // let live-data requests go straight to the network
   e.respondWith(
-    fetch(req)
+    fetch(req, {cache: "no-cache"})
       .then((res) => {
         const copy = res.clone();
         caches.open(CACHE).then((c) => c.put(req, copy));

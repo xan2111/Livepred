@@ -123,6 +123,21 @@ details button{margin-top:10px;background:#2a1517;color:var(--dn);border:1px sol
 .pn{font-weight:650;font-size:14px}
 .ps{grid-column:2/-1;font-size:12px;color:var(--mut);line-height:1.35}
 .quiet{font-size:12px;color:var(--mut);padding-top:10px;border-top:1px solid var(--line);line-height:1.5}
+
+.set{display:flex;flex-direction:column;gap:2px;margin-top:10px}
+.set-g{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--mut);margin:14px 0 4px}
+.set-g:first-child{margin-top:4px}
+.set-sub{font-size:12px;color:var(--mut);margin:6px 0 2px}
+.srow{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 0;border-top:1px solid var(--line);font-size:14px;font-weight:500}
+.set-g+.srow{border-top:0}
+.srow small{display:block;font-size:11px;color:var(--mut);font-weight:400;margin-top:2px}
+.srow select,.srow input[type=number]{background:#0f161e;color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:7px 9px;font-size:14px;width:auto;max-width:130px}
+.srow input[type=number]{width:84px}
+input.sw{-webkit-appearance:none;appearance:none;flex:none;width:44px;height:26px;border-radius:99px;background:#2a3644;position:relative;transition:background .2s;margin:0}
+input.sw::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;transition:left .2s}
+input.sw:checked{background:var(--up)}
+input.sw:checked::after{left:21px}
+details button.btn2{background:#18212c;color:var(--txt);border:1px solid var(--line);margin-right:8px}
 #toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom));transform:translate(-50%,30px);background:#223142;color:var(--txt);padding:10px 14px;border-radius:12px;font-size:14px;display:flex;gap:12px;align-items:center;opacity:0;pointer-events:none;transition:all .2s;max-width:92vw;z-index:9}
 #toast.show{opacity:1;transform:translate(-50%,0);pointer-events:auto}
 #toast button{background:transparent;color:var(--up);border:0;font-weight:800;font-size:14px}
@@ -179,14 +194,14 @@ details button{margin-top:10px;background:#2a1517;color:var(--dn);border:1px sol
     <div class="tiny" style="margin-top:8px">Odds blend this app's model with Kalshi's live public quotes. Buys fill at Kalshi's ask when available; type cents in "Entry ¢" to override.</div>
   </section>
 
-  <section class="card">
+  <section class="card" id="callCard">
     <div class="sec-h"><div><div class="sec-t">Call maker</div><div class="sec-s" id="cmSub">Live odds for the current window</div></div><span class="chip" id="cmChip">live</span></div>
     <div id="calls"><div class="empty">Waiting for live data…</div></div>
     <div class="tiny" style="margin-top:10px">Win chance comes from simulating the next moves, blended with Kalshi's live quote. Estimates only, not advice.</div>
   </section>
 
-  <section class="card">
-    <div class="sec-h"><div><div class="sec-t">Pattern predictions</div><div class="sec-s" id="patSub">Reading recent 1-minute candles</div></div><span class="chip" id="patChip">—</span></div>
+  <section class="card" id="patCard">
+    <div class="sec-h"><div><div class="sec-t">Pattern recognizer</div><div class="sec-s" id="patSub">Reading recent 1-minute candles</div></div><span class="chip" id="patChip">—</span></div>
     <div id="pat"><div class="empty">Loading price history…</div></div>
   </section>
 
@@ -201,9 +216,30 @@ details button{margin-top:10px;background:#2a1517;color:var(--dn);border:1px sol
     <div id="list"></div>
   </section>
 
-  <details class="card">
+  <details class="card" id="settings">
     <summary>Settings</summary>
-    <button id="reset">Reset paper account</button>
+    <div class="set">
+      <div class="set-g">Display</div>
+      <label class="srow"><span>Call maker card</span><input type="checkbox" class="sw" id="s_calls"></label>
+      <label class="srow"><span>Pattern recognizer card</span><input type="checkbox" class="sw" id="s_pat"></label>
+
+      <div class="set-g">Pattern recognizer</div>
+      <label class="srow"><span>Look ahead<small>How far each pattern is tested</small></span>
+        <select id="s_look"><option value="auto">Until close</option><option value="5">5 min</option><option value="10">10 min</option><option value="15">15 min</option></select></label>
+      <label class="srow"><span>Min past cases<small>Fewer than this = not trusted</small></span><input type="number" id="s_minn" min="3" max="40" inputmode="numeric"></label>
+      <div class="set-sub">Patterns to watch</div>
+      <div id="s_pats"></div>
+
+      <div class="set-g">Trading</div>
+      <label class="srow"><span>Tap twice to sell<small>Avoids accidental sells</small></span><input type="checkbox" class="sw" id="s_conf"></label>
+      <label class="srow"><span>Vibrate on buy</span><input type="checkbox" class="sw" id="s_vib"></label>
+      <label class="srow"><span>Keep screen awake</span><input type="checkbox" class="sw" id="s_wake"></label>
+      <label class="srow"><span>Reset balance<small>Used by Reset below</small></span><input type="number" id="s_bal" min="100" step="100" inputmode="numeric"></label>
+
+      <div class="set-g">Data</div>
+      <button id="export" class="btn2">Export trade history (CSV)</button>
+      <button id="reset">Reset paper account</button>
+    </div>
   </details>
   </div>
 
@@ -229,6 +265,10 @@ function load() {
   return {balance: START, pos: [], nid: 1};
 }
 let A = load();
+const SKEY = "btc15_settings_v1";
+const ST = Object.assign({showCalls: true, showPat: true, look: "auto", minN: 8, confirmSell: true, vibrate: true, wake: true, startBal: 1000, pats: {}}, (() => { try { return JSON.parse(localStorage.getItem(SKEY)) || {}; } catch (e) { return {}; } })());
+if (!ST.pats || typeof ST.pats !== "object") ST.pats = {};
+const saveST = () => { try { localStorage.setItem(SKEY, JSON.stringify(ST)); } catch (e) {} };
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(A)); } catch (e) {} };
 
 // ---------- state ----------
@@ -436,7 +476,8 @@ function buildInd(cs) {
     if (i >= 14) rsi[i] = al === 0 ? 100 : 100 - 100 / (1 + ag / al);
   }
   for (let i = 19; i < n; i++) { const w = cl.slice(i - 19, i + 1), mu = avg(w); sma[i] = mu; sd[i] = Math.sqrt(avg(w.map((x) => (x - mu) ** 2))); }
-  return {cs, cl, e9: emaArr(cl, 9), e21: emaArr(cl, 21), rsi, sma, sd};
+  const atr = cs.map((x, i) => i < 13 ? null : avg(cs.slice(i - 13, i + 1).map((y) => y.h - y.l)));
+  return {cs, cl, e9: emaArr(cl, 9), e21: emaArr(cl, 21), rsi, sma, sd, atr, pv: {}};
 }
 const PATS = [
   {id: "run", name: "3-candle run", det: (D, i) => { const c = D.cl; return c[i] > c[i - 1] && c[i - 1] > c[i - 2] && c[i - 2] > c[i - 3] ? 1 : c[i] < c[i - 1] && c[i - 1] < c[i - 2] && c[i - 2] < c[i - 3] ? -1 : 0; },
@@ -455,18 +496,65 @@ const PATS = [
   {id: "brk", name: "20-min breakout", det: (D, i) => { let hi = -Infinity, lo = Infinity; for (let k = i - 20; k < i; k++) { hi = Math.max(hi, D.cs[k].h); lo = Math.min(lo, D.cs[k].l); } return D.cl[i] > hi ? 1 : D.cl[i] < lo ? -1 : 0; },
     say: (d) => d > 0 ? "Price just broke above the last 20 minutes' high." : "Price just broke below the last 20 minutes' low."}
 ];
+
+function pivots(D, i) {
+  if (D.pv[i]) return D.pv[i];
+  const k = 3, hs = [], ls = [], cs = D.cs;
+  for (let j = Math.max(k, i - 90); j <= i - k; j++) {
+    let ph = true, pl = true;
+    for (let q = j - k; q <= j + k; q++) { if (q === j) continue; if (cs[q].h >= cs[j].h) ph = false; if (cs[q].l <= cs[j].l) pl = false; }
+    if (ph) hs.push({j, p: cs[j].h}); if (pl) ls.push({j, p: cs[j].l});
+  }
+  return (D.pv[i] = {hs, ls});
+}
+const lowBetween = (D, a, b) => Math.min(...D.cs.slice(a, b + 1).map((x) => x.l));
+const highBetween = (D, a, b) => Math.max(...D.cs.slice(a, b + 1).map((x) => x.h));
+const CHART = [
+  {id: "dbl", name: "Double top / bottom", chart: 1, det: (D, i) => {
+      const a = D.atr[i]; if (!a) return 0; const {hs, ls} = pivots(D, i);
+      if (hs.length >= 2) { const h1 = hs[hs.length - 2], h2 = hs[hs.length - 1];
+        if (i - h2.j <= 12 && h2.j - h1.j >= 4 && Math.abs(h1.p - h2.p) <= 0.8 * a && Math.min(h1.p, h2.p) - lowBetween(D, h1.j, h2.j) >= 1.5 * a && D.cl[i] < h2.p - 0.3 * a) return -1; }
+      if (ls.length >= 2) { const l1 = ls[ls.length - 2], l2 = ls[ls.length - 1];
+        if (i - l2.j <= 12 && l2.j - l1.j >= 4 && Math.abs(l1.p - l2.p) <= 0.8 * a && highBetween(D, l1.j, l2.j) - Math.max(l1.p, l2.p) >= 1.5 * a && D.cl[i] > l2.p + 0.3 * a) return 1; }
+      return 0; },
+    say: (d) => d > 0 ? "Price tested the same low twice and bounced: a double bottom." : "Price tested the same high twice and turned down: a double top."},
+  {id: "hns", name: "Head & shoulders", chart: 1, det: (D, i) => {
+      const a = D.atr[i]; if (!a) return 0; const {hs, ls} = pivots(D, i);
+      if (hs.length >= 3) { const [s1, h, s2] = hs.slice(-3);
+        if (i - s2.j <= 12 && h.p - s1.p >= 0.8 * a && h.p - s2.p >= 0.8 * a && Math.abs(s1.p - s2.p) <= 1.2 * a && D.cl[i] < s2.p - 0.2 * a) return -1; }
+      if (ls.length >= 3) { const [s1, h, s2] = ls.slice(-3);
+        if (i - s2.j <= 12 && s1.p - h.p >= 0.8 * a && s2.p - h.p >= 0.8 * a && Math.abs(s1.p - s2.p) <= 1.2 * a && D.cl[i] > s2.p + 0.2 * a) return 1; }
+      return 0; },
+    say: (d) => d > 0 ? "Inverse head & shoulders: a low between two higher lows, a classic bottom." : "Head & shoulders: a high between two lower highs, a classic top."},
+  {id: "tri", name: "Triangle", chart: 1, det: (D, i) => {
+      const a = D.atr[i]; if (!a) return 0; const {hs, ls} = pivots(D, i); if (hs.length < 3 || ls.length < 3) return 0;
+      const H = hs.slice(-3), L = ls.slice(-3); if (i - Math.max(H[2].j, L[2].j) > 30) return 0;
+      const flat = (A) => Math.max(...A.map((x) => x.p)) - Math.min(...A.map((x) => x.p)) <= 1.0 * a;
+      if (flat(H) && L[1].p > L[0].p && L[2].p > L[1].p && L[2].p - L[0].p >= 1.0 * a) return 1;
+      if (flat(L) && H[1].p < H[0].p && H[2].p < H[1].p && H[0].p - H[2].p >= 1.0 * a) return -1;
+      return 0; },
+    say: (d) => d > 0 ? "Ascending triangle: flat highs with rising lows, pressure up." : "Descending triangle: flat lows with falling highs, pressure down."},
+  {id: "str", name: "Trend structure", chart: 1, det: (D, i) => {
+      const a = D.atr[i]; if (!a) return 0; const {hs, ls} = pivots(D, i); if (hs.length < 2 || ls.length < 2) return 0;
+      const h1 = hs[hs.length - 2], h2 = hs[hs.length - 1], l1 = ls[ls.length - 2], l2 = ls[ls.length - 1];
+      if (h2.p - h1.p >= 0.5 * a && l2.p - l1.p >= 0.5 * a) return 1;
+      if (h1.p - h2.p >= 0.5 * a && l1.p - l2.p >= 0.5 * a) return -1;
+      return 0; },
+    say: (d) => d > 0 ? "Higher highs and higher lows: a clean uptrend." : "Lower highs and lower lows: a clean downtrend."}
+];
+PATS.push(...CHART);
 function runPatterns(now) {
   const cs = S.candles.filter((c) => c[0] + 60 <= now).slice(-300).map((c) => ({t: c[0], o: c[1], c: c[2], h: c[3] != null && isFinite(c[3]) ? c[3] : Math.max(c[1], c[2]), l: c[4] != null && isFinite(c[4]) ? c[4] : Math.min(c[1], c[2])}));
   if (cs.length < 60) return null;
-  const m = model(now), H = clamp(Math.ceil((m ? m.left : 900) / 60), 1, 15), key = cs[cs.length - 1].t + "|" + H + "|" + cs.length;
+  const m = model(now), H = ST.look === "auto" ? clamp(Math.ceil((m ? m.left : 900) / 60), 1, 15) : +ST.look, sig = PATS.map((p) => ST.pats[p.id] !== false ? 1 : 0).join(""), key = cs[cs.length - 1].t + "|" + H + "|" + cs.length + "|" + sig + "|" + ST.minN;
   if (PS.key === key) return PS.res;
   const D = buildInd(cs), last = cs.length - 1, rows = [];
-  for (const P of PATS) {
+  for (const P of PATS.filter((p) => ST.pats[p.id] !== false)) {
     let n = 0, hit = 0;
     for (let i = 25; i + H <= last; i++) { const d = P.det(D, i); if (!d) continue; const mv = D.cl[i + H] - D.cl[i]; if (mv === 0) continue; n++; if ((mv > 0) === (d > 0)) hit++; }
     rows.push({id: P.id, name: P.name, dir: P.det(D, last), say: P.say, n, hit: n ? hit / n : null});
   }
-  const act = rows.filter((r) => r.dir && r.n >= 8);
+  const act = rows.filter((r) => r.dir && r.n >= ST.minN);
   let pUp = 0.5;
   if (act.length) pUp = clamp(0.5 + avg(act.map((r) => r.dir * (r.hit - 0.5) * (r.n / (r.n + 25)))), 0.2, 0.8);
   PS.key = key; PS.res = {H, n: cs.length, rows, pUp, active: rows.filter((r) => r.dir).length};
@@ -487,12 +575,13 @@ function renderPatterns(now) {
     '<div class="lbar"><i style="left:' + fillL + '%;width:' + fillW + '%;background:' + col + '"></i><u></u></div>' +
     '<div class="lend"><span>DOWN</span><span>UP</span></div>' + (agree ? '<div class="tiny">' + agree + '</div>' : "") + '</div>';
   const act = rows.filter((r) => r.dir), quiet = rows.filter((r) => !r.dir);
-  if (!act.length) html += '<div class="empty">No patterns firing right now. The market is in a quiet stretch.</div>';
+  if (!rows.length) html += '<div class="empty">All patterns are switched off. Turn some on in Settings.</div>';
+  else if (!act.length) html += '<div class="empty">No patterns firing right now. The market is in a quiet stretch.</div>';
   for (const r of act) {
     const up = r.dir > 0, good = r.hit != null && r.hit >= 0.5, P = PATS.find((x) => x.id === r.id);
     html += '<div class="prow"><div class="pdot ' + (up ? "u" : "d") + '">' + (up ? "▲" : "▼") + '</div><div class="pn">' + r.name + '</div>' +
-      '<span class="chip ' + (r.n < 8 ? "" : good ? "g" : "r") + '">' + (r.hit == null ? "no history" : (r.hit * 100).toFixed(0) + "% · " + r.n + "×") + '</span>' +
-      '<div class="ps">' + P.say(r.dir) + (r.n < 8 ? " Too few past cases to trust." : good ? "" : " It has not been working lately.") + '</div></div>';
+      '<span class="chip ' + (r.n < ST.minN ? "" : good ? "g" : "r") + '">' + (r.hit == null ? "no history" : (r.hit * 100).toFixed(0) + "% · " + r.n + "×") + '</span>' +
+      '<div class="ps">' + P.say(r.dir) + (r.n < ST.minN ? " Too few past cases to trust." : good ? "" : " It has not been working lately.") + '</div></div>';
   }
   if (quiet.length) html += '<div class="quiet">Quiet: ' + quiet.map((r) => r.name).join(" · ") + '</div>';
   html += '<div class="tiny" style="margin-top:10px">Chips show how often that pattern was followed by a move in its direction over the next ' + H + ' min, on recent history. Small samples and past results do not predict the future. Estimates only.</div>';
@@ -571,7 +660,7 @@ function bet(side) {
   const sp = n * (goal - c) / 100 - fee - ($("#fee").checked ? feeFor(n, goal) : 0); // scalp profit if sold at the goal
   const q = {id: A.nid++, side, n, c, cost, fee, strike: S.strike, close: S.close, t: now, btc: S.price, status: "open", pnl: null, ticker: kFresh(now) ? K.m.t : null, p: +m.p.toFixed(3), tp, goal, sp};
   A.pos.push(q); save(); dirty = true;
-  if (navigator.vibrate) navigator.vibrate(15);
+  if (ST.vibrate && navigator.vibrate) navigator.vibrate(15);
   toast("Bought " + n + " " + side + " @ " + c + "¢ · " + fmt$(cost + fee) + " · scalp " + sgn$(sp) + " at " + goal + "¢", q.id);
 }
 function undo(id) {
@@ -615,7 +704,7 @@ function ui(now) {
   const ok = m.left >= 10;
   $("#up").disabled = !ok; $("#down").disabled = !ok;
 
-  if (now - lastAn > 3) { lastAn = now; runAnalysis(m, now); try { renderPatterns(now); } catch (e) {} dirty = true; }
+  if (now - lastAn > 3) { lastAn = now; runAnalysis(m, now); if (ST.showPat) { try { renderPatterns(now); } catch (e) {} } dirty = true; }
   if (dirty || now - lastList > 1) { renderLists(); lastList = now; dirty = false; }
 }
 function renderLists() {
@@ -759,24 +848,54 @@ $("#ranges").onclick = (e) => { const b = e.target.closest("button"); if (!b) re
 $("#stakes").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; $("#stake").value = b.dataset.s; document.querySelectorAll("#stakes button").forEach((x) => x.classList.toggle("on", x === b)); };
 $("#stake").oninput = () => document.querySelectorAll("#stakes button").forEach((x) => x.classList.toggle("on", x.dataset.s === $("#stake").value));
 document.querySelector(".tabs").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; S.tab = b.dataset.t; document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x === b)); dirty = true; };
-$("#reset").onclick = () => { if (confirm("Reset your paper account to $1,000 and clear all bets?")) { A = {balance: START, pos: [], nid: 1}; save(); dirty = true; toast("Account reset"); } };
+$("#reset").onclick = () => { if (confirm("Reset your paper account to " + fmt$(ST.startBal, 0) + " and clear all bets?")) { A = {balance: ST.startBal, pos: [], nid: 1}; save(); dirty = true; toast("Account reset"); } };
 $("#fee").checked = A.fee !== false; $("#fee").onchange = () => { A.fee = $("#fee").checked; save(); };
 
 $("#list").addEventListener("pointerdown", (e) => {
   const all = e.target.closest("[data-sellall]");
-  if (all) { const now = nowS(); if (armed.id === "all" && now - armed.t < 3) { armed.id = null; const m = model(now); let c = 0; for (const q of A.pos.filter((x) => x.status === "open")) if (markC(q, m) != null) { sell(q.id); c++; } toast("Sold " + c + " position" + (c === 1 ? "" : "s")); } else { armed.id = "all"; armed.t = now; renderLists(); } return; }
+  if (all) { const now = nowS(); if (!ST.confirmSell || (armed.id === "all" && now - armed.t < 3)) { armed.id = null; const m = model(now); let c = 0; for (const q of A.pos.filter((x) => x.status === "open")) if (markC(q, m) != null) { sell(q.id); c++; } toast("Sold " + c + " position" + (c === 1 ? "" : "s")); } else { armed.id = "all"; armed.t = now; renderLists(); } return; }
   const b = e.target.closest("[data-sell]"); if (!b) return;
   const id = +b.dataset.sell, now = nowS();
-  if (armed.id === id && now - armed.t < 3) { armed.id = null; sell(id); } else { armed.id = id; armed.t = now; renderLists(); }
+  if (!ST.confirmSell || (armed.id === id && now - armed.t < 3)) { armed.id = null; sell(id); } else { armed.id = id; armed.t = now; renderLists(); }
 });
 let deferred = null;
 window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); deferred = e; $("#install").hidden = false; });
 $("#install").onclick = async () => { if (!deferred) return; deferred.prompt(); await deferred.userChoice; deferred = null; $("#install").hidden = true; };
 window.addEventListener("appinstalled", () => { $("#install").hidden = true; });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { if (!ws || ws.readyState > 1) { clearTimeout(wsTimer); wsTimer = null; connect(); } loadCandles(); } });
-let wl = null; const wake = async () => { try { if (navigator.wakeLock) wl = await navigator.wakeLock.request("screen"); } catch (e) {} }; wake(); document.addEventListener("visibilitychange", () => { if (!document.hidden) wake(); });
+let wl = null; const wake = async () => { try { if (ST.wake && navigator.wakeLock) wl = await navigator.wakeLock.request("screen"); } catch (e) {} }; wake(); document.addEventListener("visibilitychange", () => { if (!document.hidden) wake(); });
 if ("serviceWorker" in navigator) window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
 
+
+// ---------- settings UI ----------
+function applySettings() {
+  $("#callCard").hidden = !ST.showCalls; $("#patCard").hidden = !ST.showPat;
+  if (ST.showPat) PS.key = "";
+}
+(function buildSettings() {
+  $("#s_calls").checked = ST.showCalls; $("#s_pat").checked = ST.showPat; $("#s_look").value = ST.look; $("#s_minn").value = ST.minN;
+  $("#s_conf").checked = ST.confirmSell; $("#s_vib").checked = ST.vibrate; $("#s_wake").checked = ST.wake; $("#s_bal").value = ST.startBal;
+  const box = $("#s_pats");
+  for (const P of PATS) {
+    const l = document.createElement("label"); l.className = "srow";
+    const t = document.createElement("span"); t.textContent = P.name; const sm = document.createElement("small"); sm.textContent = P.chart ? "Chart shape" : "Candle / indicator"; t.appendChild(sm);
+    const c = document.createElement("input"); c.type = "checkbox"; c.className = "sw"; c.checked = ST.pats[P.id] !== false;
+    c.onchange = () => { ST.pats[P.id] = c.checked; saveST(); applySettings(); };
+    l.append(t, c); box.appendChild(l);
+  }
+  const bind = (id, key, get) => { $(id).onchange = () => { ST[key] = get($(id)); saveST(); applySettings(); if (key === "wake") { if (ST.wake) wake(); else if (wl && wl.release) wl.release().catch(() => {}); } }; };
+  bind("#s_calls", "showCalls", (e) => e.checked); bind("#s_pat", "showPat", (e) => e.checked);
+  bind("#s_look", "look", (e) => e.value); bind("#s_minn", "minN", (e) => clamp(parseInt(e.value, 10) || 8, 3, 40));
+  bind("#s_conf", "confirmSell", (e) => e.checked); bind("#s_vib", "vibrate", (e) => e.checked); bind("#s_wake", "wake", (e) => e.checked);
+  bind("#s_bal", "startBal", (e) => clamp(parseFloat(e.value) || 1000, 100, 1e7));
+  $("#export").onclick = () => {
+    const rows = [["id", "time", "side", "contracts", "entry_cents", "cost", "fee", "status", "sold_cents", "pnl", "target", "final"]];
+    for (const q of A.pos) rows.push([q.id, new Date(q.t * 1000).toISOString(), q.side, q.n, q.c, q.cost.toFixed(2), q.fee.toFixed(2), q.status, q.sold != null ? q.sold : "", q.pnl != null ? q.pnl.toFixed(2) : "", q.strike != null ? q.strike.toFixed(2) : "", q.final != null ? q.final.toFixed(2) : ""]);
+    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([rows.map((r) => r.join(",")).join("\n")], {type: "text/csv"})); a.download = "btc15-trades.csv"; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000); toast("Exported " + A.pos.length + " trades");
+  };
+  applySettings();
+})();
 renderLists();
 connect(); loadCandles(); loadKalshi();
 setInterval(poll, 2000); setInterval(loadKalshi, 3000);
