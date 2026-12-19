@@ -1,0 +1,594 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b0f14">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>BTC 15m Paper Trader</title>
+<style>
+:root{--bg:#0b0f14;--card:#121922;--line:#1c2733;--txt:#e8eef5;--mut:#8593a3;--up:#2ee59d;--dn:#ff5a5f;--upbg:#0f3d2b;--dnbg:#471a1c}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--txt);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;overscroll-behavior:none}
+body{padding:env(safe-area-inset-top) env(safe-area-inset-right) calc(24px + env(safe-area-inset-bottom)) env(safe-area-inset-left)}
+#app{max-width:520px;margin:0 auto;padding:10px 12px;display:flex;flex-direction:column;gap:10px}
+header{display:flex;justify-content:space-between;align-items:center;padding:4px 2px}
+.brand{font-weight:700;font-size:17px;display:flex;align-items:center;gap:8px}
+.logo{display:inline-grid;place-items:center;width:26px;height:26px;border-radius:8px;background:#f7931a;color:#fff;font-size:16px}
+.tag{font-size:10px;letter-spacing:.08em;padding:2px 6px;border-radius:6px;background:#1c2733;color:var(--mut)}
+.hr{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--mut)}
+#dot{width:9px;height:9px;border-radius:50%;background:#555}
+#install{background:var(--up);color:#04140d;border:0;border-radius:8px;padding:5px 10px;font-weight:700;font-size:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px}
+.top{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.lbl{font-size:11px;color:var(--mut);text-transform:uppercase;letter-spacing:.05em}
+.big{font-size:30px;font-weight:800;font-variant-numeric:tabular-nums;line-height:1.15}
+.mid-v{font-size:20px;font-weight:700;font-variant-numeric:tabular-nums}
+.sub{font-size:13px;font-variant-numeric:tabular-nums}
+.tiny{font-size:11px;color:var(--mut)}
+.ringwrap{text-align:center}
+#ring{--deg:360deg;width:74px;height:74px;border-radius:50%;background:conic-gradient(var(--up) var(--deg),#1b232d 0);display:grid;place-items:center;margin:0 auto 2px}
+#cd{width:60px;height:60px;border-radius:50%;background:var(--card);display:grid;place-items:center;font-size:17px;font-weight:800;font-variant-numeric:tabular-nums}
+.chartcard{padding:8px 8px 6px;position:relative}
+#chart{width:100%;height:260px;display:block;touch-action:pan-y}
+.chips{display:flex;gap:6px;margin-top:6px}
+.chips button,.stakes button,.tabs button{background:#18212c;color:var(--mut);border:1px solid var(--line);border-radius:999px;padding:6px 12px;font-size:13px;font-weight:600}
+.chips button.on,.stakes button.on,.tabs button.on{background:#223142;color:var(--txt);border-color:#2d4157}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.bet{border:0;border-radius:14px;padding:14px 8px;display:flex;flex-direction:column;align-items:center;gap:2px;font-weight:800;transition:transform .08s,opacity .2s}
+.bet:active{transform:scale(.97)}
+.bet:disabled{opacity:.4}
+.bet.up{background:var(--upbg);color:var(--up)}
+.bet.dn{background:var(--dnbg);color:var(--dn)}
+.bs{font-size:13px;letter-spacing:.1em}
+.bet span:nth-child(2){font-size:26px;font-variant-numeric:tabular-nums}
+.bet .tiny{color:inherit;opacity:.75}
+.stakes{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px;align-items:center}
+.stakes input,.opts input[type=number],.opts input[type=text]{background:#0f161e;color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:7px 9px;font-size:15px;width:84px}
+.opts{display:flex;gap:12px;align-items:center;margin-top:10px;flex-wrap:wrap;font-size:13px;color:var(--mut)}
+.opts label{display:flex;align-items:center;gap:6px}
+.sum{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;text-align:center}
+.sum b{display:block;font-size:17px;font-variant-numeric:tabular-nums;margin-top:2px}
+.tabs{display:flex;gap:6px;margin-bottom:8px}
+.pos{border-top:1px solid var(--line);padding:9px 0;display:grid;grid-template-columns:1fr auto;gap:2px 10px;font-size:14px}
+.pos:first-child{border-top:0}
+.badge{display:inline-block;font-size:11px;font-weight:800;padding:2px 7px;border-radius:6px;margin-right:6px}
+.badge.up{background:var(--upbg);color:var(--up)}.badge.dn{background:var(--dnbg);color:var(--dn)}
+.win{color:var(--up)}.lose{color:var(--dn)}
+.r{text-align:right;font-variant-numeric:tabular-nums}
+.empty{color:var(--mut);font-size:13px;padding:8px 0}
+details summary{cursor:pointer;font-weight:600}
+details button{margin-top:10px;background:#2a1517;color:var(--dn);border:1px solid #4a2326;border-radius:10px;padding:8px 12px;font-weight:700}
+.foot{font-size:11px;color:var(--mut);text-align:center;margin:4px 8px;line-height:1.5}
+.col{display:flex;flex-direction:column;gap:10px;min-width:0}
+@media (min-width:820px){
+  #app{max-width:1200px;display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:14px;align-items:start;padding:14px 18px}
+  #app>header,#app>.foot{grid-column:1/-1}
+  .big{font-size:40px}.mid-v{font-size:26px}.sub{font-size:15px}
+  #chart{height:min(54vh,480px)}
+  .chips button,.stakes button,.tabs button{padding:9px 16px;font-size:15px}
+  .bet{padding:18px 8px}
+  .pos{font-size:15px}
+}
+.tag.on{background:#0f3d2b;color:var(--up)}
+#toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom));transform:translate(-50%,30px);background:#223142;color:var(--txt);padding:10px 14px;border-radius:12px;font-size:14px;display:flex;gap:12px;align-items:center;opacity:0;pointer-events:none;transition:all .2s;max-width:92vw;z-index:9}
+#toast.show{opacity:1;transform:translate(-50%,0);pointer-events:auto}
+#toast button{background:transparent;color:var(--up);border:0;font-weight:800;font-size:14px}
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div class="brand"><span class="logo">₿</span> BTC 15 min <span class="tag">PAPER</span></div>
+    <div class="hr"><span id="ks" class="tag">KALSHI</span><span id="dot"></span><span id="status">connecting</span><button id="install" hidden>Install</button></div>
+  </header>
+
+  <div class="col">
+  <section class="card top">
+    <div>
+      <div class="lbl">BTC-USD live</div>
+      <div id="price" class="big">—</div>
+      <div id="delta" class="sub">&nbsp;</div>
+    </div>
+    <div>
+      <div class="lbl">Target</div>
+      <div id="strike" class="mid-v">—</div>
+      <div id="strikeNote" class="tiny">&nbsp;</div>
+    </div>
+    <div class="ringwrap">
+      <div id="ring"><div id="cd">--:--</div></div>
+      <div class="tiny" id="closeAt">&nbsp;</div>
+    </div>
+  </section>
+
+  <section class="card chartcard">
+    <canvas id="chart"></canvas>
+    <div class="chips" id="ranges">
+      <button data-r="5">5M</button><button data-r="15" class="on">15M</button><button data-r="60">1H</button>
+    </div>
+  </section>
+
+  </div>
+  <div class="col">
+  <section class="card">
+    <div class="two">
+      <button id="up" class="bet up" disabled><span class="bs">BUY UP</span><span id="upc">—¢</span><span id="upp" class="tiny">&nbsp;</span></button>
+      <button id="down" class="bet dn" disabled><span class="bs">BUY DOWN</span><span id="dnc">—¢</span><span id="dnp" class="tiny">&nbsp;</span></button>
+    </div>
+    <div class="stakes" id="stakes">
+      <button data-s="5">$5</button><button data-s="10" class="on">$10</button><button data-s="25">$25</button><button data-s="50">$50</button><button data-s="100">$100</button>
+      <input id="stake" type="number" inputmode="decimal" min="1" value="10" aria-label="Stake in dollars">
+    </div>
+    <div class="opts">
+      <label>Entry ¢ <input id="entry" type="number" inputmode="numeric" min="1" max="99" placeholder="auto"></label>
+      <label><input id="fee" type="checkbox" checked> est. fee</label>
+      <label>Scalp +¢ <input id="tp" type="number" inputmode="numeric" min="1" max="40" value="5" style="width:60px"></label>
+    </div>
+    <div class="tiny" style="margin-top:8px">Odds blend this app's model with Kalshi's live public quotes. Buys fill at Kalshi's ask when available; type cents in "Entry ¢" to override.</div>
+  </section>
+
+  <section class="card">
+    <div class="lbl">Call check: hold vs scalp</div>
+    <div id="calls"><div class="empty">Waiting for live data…</div></div>
+    <div class="tiny">Chances come from simulating the next moves, anchored to Kalshi's live quote. Estimates only, not advice.</div>
+  </section>
+
+  <section class="card sum">
+    <div><span class="lbl">Balance</span><b id="bal">$1,000</b></div>
+    <div><span class="lbl">P&amp;L</span><b id="pnl">$0.00</b></div>
+    <div><span class="lbl">Record</span><b id="rec">0W–0L</b></div>
+  </section>
+
+  <section class="card">
+    <div class="tabs"><button data-t="open" class="on">Open bets</button><button data-t="hist">History</button></div>
+    <div id="list"></div>
+  </section>
+
+  <details class="card">
+    <summary>Settings</summary>
+    <button id="reset">Reset paper account</button>
+  </details>
+  </div>
+
+  <p class="foot">Paper trading only: no real money and no connection to Kalshi. Live price from Coinbase. Targets, quotes and final results come from Kalshi's public market data when reachable, otherwise this app falls back to Coinbase averages. Win and scalp odds are model estimates.</p>
+</div>
+<div id="toast"></div>
+
+<script>
+(() => {
+"use strict";
+const WINDOW = 900, KEY = "btc15_paper_v1", START = 1000;
+const $ = (s) => document.querySelector(s);
+const nowS = () => Date.now() / 1000;
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+const avg = (a) => a.reduce((s, x) => s + x, 0) / a.length;
+const fmt$ = (n, d = 2) => (n < 0 ? "-$" : "$") + Math.abs(n).toLocaleString(undefined, {minimumFractionDigits: d, maximumFractionDigits: d});
+const fmtT = (ts) => new Date(ts * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"});
+const sgn$ = (n) => (n >= 0 ? "+" : "-") + "$" + Math.abs(n).toFixed(2);
+
+// ---------- account (saved on this device) ----------
+function load() {
+  try { const j = JSON.parse(localStorage.getItem(KEY)); if (j && Array.isArray(j.pos)) return j; } catch (e) {}
+  return {balance: START, pos: [], nid: 1};
+}
+let A = load();
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(A)); } catch (e) {} };
+
+// ---------- state ----------
+const S = {price: null, disp: null, ticks: [], candles: [], sigma: 7e-5, open: null, close: null,
+           strike: null, strikeSrc: "", lastTickAt: 0, wsOk: false, range: 15, tab: "open"};
+let dirty = true, lastCandleFetch = 0;
+
+// ---------- Kalshi public market data ----------
+const KAPI = "https://api.elections.kalshi.com/trade-api/v2";
+const K = {m: null, at: 0, ok: false}, AN = new Map(), busy = new Set(), W_MODEL = 0.5;
+const kc = (d) => { const v = parseFloat(d); return isFinite(v) ? v * 100 : null; };
+async function loadKalshi() {
+  try {
+    const r = await fetch(KAPI + "/markets?series_ticker=KXBTC15M&status=open&limit=10");
+    const d = await r.json(), now = nowS();
+    const ms = (d.markets || []).map((m) => ({t: m.ticker, open: Date.parse(m.open_time) / 1000, close: Date.parse(m.close_time) / 1000, strike: parseFloat(m.floor_strike),
+      yb: kc(m.yes_bid_dollars), ya: kc(m.yes_ask_dollars), nb: kc(m.no_bid_dollars), na: kc(m.no_ask_dollars)}))
+      .filter((m) => m.close > now && m.open <= now + 1).sort((a, b) => a.close - b.close);
+    if (!ms.length) { K.ok = false; return; }
+    K.m = ms[0]; K.at = now; K.ok = true;
+    if (S.close != null && Math.abs(K.m.close - S.close) < 5 && K.m.strike > 0 && S.strike !== K.m.strike) { S.strike = K.m.strike; S.strikeSrc = "kalshi"; dirty = true; }
+  } catch (e) { K.ok = false; }
+}
+const kFresh = (now) => K.ok && K.m && now - K.at < 15 && S.close != null && Math.abs(K.m.close - S.close) < 5;
+function askC(side, m) {
+  if (kFresh(nowS())) { const a = side === "UP" ? K.m.ya : K.m.na; if (a != null && a >= 1 && a <= 99) return Math.round(a); }
+  const u = cents(m.p); return side === "UP" ? u : 100 - u;
+}
+
+function onPrice(p) {
+  if (!isFinite(p)) return;
+  const t = nowS();
+  S.price = p; S.lastTickAt = t;
+  if (S.disp == null) S.disp = p;
+  const last = S.ticks[S.ticks.length - 1];
+  if (!last || t - last[0] >= 0.9) S.ticks.push([t, p]); else last[1] = p;
+  if (S.ticks.length > 3000) S.ticks.splice(0, S.ticks.length - 3000);
+}
+
+// ---------- live feed: WebSocket with REST fallback ----------
+let ws = null, wsTimer = null, wsRetry = 0;
+function connect() {
+  try { ws = new WebSocket("wss://ws-feed.exchange.coinbase.com"); } catch (e) { return scheduleReconnect(); }
+  ws.onopen = () => { wsRetry = 0; ws.send(JSON.stringify({type: "subscribe", product_ids: ["BTC-USD"], channels: ["ticker"]})); };
+  ws.onmessage = (ev) => {
+    try { const m = JSON.parse(ev.data); if (m.type === "ticker" && m.price) { S.wsOk = true; onPrice(parseFloat(m.price)); } } catch (e) {}
+  };
+  ws.onclose = ws.onerror = () => { S.wsOk = false; scheduleReconnect(); };
+}
+function scheduleReconnect() {
+  if (wsTimer) return;
+  wsTimer = setTimeout(() => { wsTimer = null; connect(); }, Math.min(1000 * 2 ** wsRetry++, 15000));
+}
+async function poll() {
+  if (S.wsOk && nowS() - S.lastTickAt < 5) return;
+  try {
+    const r = await fetch("https://api.exchange.coinbase.com/products/BTC-USD/ticker");
+    const j = await r.json();
+    if (j.price) onPrice(parseFloat(j.price));
+  } catch (e) {}
+}
+async function loadCandles() {
+  lastCandleFetch = nowS();
+  try {
+    const r = await fetch("https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=60");
+    const d = await r.json();
+    if (!Array.isArray(d)) return;
+    S.candles = d.map((c) => [+c[0], +c[3], +c[4]]).sort((a, b) => a[0] - b[0]); // [start, open, close]
+    const cl = S.candles.slice(-120).map((c) => c[2]);
+    if (cl.length > 15) {
+      const rets = [];
+      for (let i = 1; i < cl.length; i++) rets.push(Math.log(cl[i] / cl[i - 1]));
+      const m = avg(rets), sd = Math.sqrt(avg(rets.map((x) => (x - m) ** 2)));
+      S.sigma = Math.max(sd / Math.sqrt(60), 2e-5);
+    }
+    if (S.strikeSrc === "live" && S.open != null) {
+      const c = S.candles.find((x) => x[0] === S.open);
+      if (c) { S.strike = c[1]; S.strikeSrc = "candle"; }
+    }
+  } catch (e) {}
+}
+
+// ---------- windows, model, settlement ----------
+function roll(now) {
+  const o = Math.floor(now / WINDOW) * WINDOW, c = o + WINDOW;
+  if (S.close === c) return;
+  let strike = null, src = "";
+  if (S.close !== null) {
+    const w = S.ticks.filter(([t]) => t >= o - 60 && t <= o);
+    if (w.length >= 3) { strike = avg(w.map((x) => x[1])); src = "avg"; }
+  }
+  if (strike === null) { const cd = S.candles.find((x) => x[0] === o); if (cd) { strike = cd[1]; src = "candle"; } }
+  if (strike === null && S.price != null) { strike = S.price; src = "live"; }
+  if (strike === null) return;
+  const hadWindow = S.close !== null;
+  S.open = o; S.close = c; S.strike = strike; S.strikeSrc = src;
+  if (hadWindow) setTimeout(loadCandles, 4000);
+  setTimeout(loadKalshi, 400); setTimeout(loadKalshi, 3000);
+  dirty = true;
+}
+function erf(x) {
+  const s = Math.sign(x); x = Math.abs(x);
+  const t = 1 / (1 + 0.3275911 * x);
+  const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x);
+  return s * y;
+}
+function model(now) {
+  if (S.price == null || S.strike == null) return null;
+  const left = Math.max(S.close - now, 0);
+  const te = Math.max(left - 30, 2); // last 60s are averaged, so the outcome firms up early
+  const z = Math.log(S.price / S.strike) / (S.sigma * Math.sqrt(te));
+  const pm = 0.5 * (1 + erf(z / Math.SQRT2));
+  let pk = null;
+  if (kFresh(now)) { const {yb, ya} = K.m; if (yb != null && ya != null && ya > yb && ya - yb <= 10) pk = (yb + ya) / 200; }
+  return {left, pm, pk, p: pk == null ? pm : clamp(W_MODEL * pm + (1 - W_MODEL) * pk, 0.01, 0.99)};
+}
+
+// ---------- call check: win odds, hold vs scalp ----------
+function randn() { let u = 0; while (!u) u = Math.random(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * Math.random()); }
+function probit(p) {
+  const q = p < 0.5 ? p : 1 - p, t = Math.sqrt(-2 * Math.log(q));
+  const x = t - (2.515517 + 0.802853 * t + 0.010328 * t * t) / (1 + 1.432788 * t + 0.189269 * t * t + 0.001308 * t ** 3);
+  return p < 0.5 ? -x : x;
+}
+function analyze(side, c, m, tp, now) {
+  const up = side === "UP", sg = S.sigma, left = m.left, dt = 10, N = 300;
+  const x0 = probit(clamp(m.p, 0.005, 0.995)) * sg * Math.sqrt(Math.max(left - 30, 2)); // start where blended odds say we are
+  const hs = kFresh(now) && K.m.ya != null && K.m.yb != null ? clamp((K.m.ya - K.m.yb) / 2, 0.5, 5) : 1;
+  const steps = Math.max(1, Math.floor(left / dt)), useFee = $("#fee").checked, fee = (q) => useFee ? 7 * q * (1 - q) : 0;
+  const goal = c + tp, e = fee(c / 100), xf = fee(Math.min(goal, 99) / 100);
+  let w = 0, h = 0, sp = 0;
+  for (let i = 0; i < N; i++) {
+    let x = x0, hit = false;
+    for (let k = 1; k <= steps; k++) {
+      x += sg * Math.sqrt(dt) * randn();
+      if (!hit && k < steps) {
+        const pu = 0.5 * (1 + erf(x / (sg * Math.sqrt(Math.max(left - k * dt - 30, 2))) / Math.SQRT2));
+        if ((up ? pu : 1 - pu) * 100 - hs >= goal) hit = true;
+      }
+    }
+    const win = up ? x >= 0 : x < 0;
+    if (win) w++;
+    if (hit) h++;
+    sp += hit ? tp - xf : (win ? 100 - c : -c);
+  }
+  const pw = w / N;
+  return {pw, ph: h / N, evH: pw * 100 - c - e, evS: sp / N - e, tp, c};
+}
+const sg$ = (n) => (n >= 0 ? "+" : "") + n.toFixed(1) + "¢";
+const plan = (a) => Math.max(a.evH, a.evS) <= 0 ? "SKIP" : a.evS > a.evH + 0.3 ? "SCALP" : "HOLD";
+const tier = (p) => p >= 0.75 ? "Strong" : p >= 0.6 ? "Likely" : p >= 0.45 ? "Coin flip" : p >= 0.3 ? "Unlikely" : "Long shot";
+const anText = (a) => "Win " + (a.pw * 100).toFixed(0) + "% (" + ((1 - a.pw) * 100).toFixed(0) + "% it loses) · scalp +" + a.tp + "¢ hit " + (a.ph * 100).toFixed(0) + "% · EV hold " + sg$(a.evH) + " / scalp " + sg$(a.evS) + " → " + plan(a);
+function renderCalls(m, now, tp) {
+  const box = $("#calls"); box.textContent = "";
+  for (const side of ["UP", "DOWN"]) {
+    const a = analyze(side, askC(side, m), m, tp, now);
+    const d = document.createElement("div"); d.className = "pos";
+    const l = document.createElement("div");
+    l.innerHTML = '<span class="badge ' + (side === "UP" ? "up" : "dn") + '">' + side + "</span><b>" + (a.pw * 100).toFixed(0) + "% to win</b> · " + ((1 - a.pw) * 100).toFixed(0) + "% it loses";
+    const r = document.createElement("div"); r.className = "r " + (a.pw >= 0.5 ? "win" : "lose"); r.textContent = tier(a.pw);
+    const s = document.createElement("div"); s.className = "tiny"; s.style.gridColumn = "1 / -1";
+    const mk = (x) => ((side === "UP" ? x : 1 - x) * 100).toFixed(0) + "%";
+    s.textContent = "Buy at " + a.c + "¢ · hold EV " + sg$(a.evH) + " · scalp +" + a.tp + "¢ hit " + (a.ph * 100).toFixed(0) + "% (EV " + sg$(a.evS) + ") → " + plan(a) + " · model " + mk(m.pm) + (m.pk == null ? "" : " · Kalshi " + mk(m.pk));
+    d.append(l, r, s); box.appendChild(d);
+  }
+}
+function runAnalysis(m, now) {
+  if (m.left < 5) return;
+  const tp = clamp(parseInt($("#tp").value, 10) || 5, 1, 40);
+  renderCalls(m, now, tp);
+  for (const q of A.pos) if (q.status === "open" && q.close === S.close) AN.set(q.id, analyze(q.side, q.c, m, tp, now));
+}
+const cents = (p) => clamp(Math.round(p * 100), 1, 99);
+const feeFor = (n, c) => { const p = c / 100; return Math.ceil(0.07 * n * p * (1 - p) * 100 - 1e-9) / 100; };
+
+function done(q, win, final, src) {
+  if (q.status !== "open") return;
+  const payout = win ? q.n : 0;
+  A.balance += payout;
+  q.status = win ? "won" : "lost"; q.pnl = payout - q.cost - q.fee; q.final = final; q.src = src;
+  save(); dirty = true;
+  toast((win ? "Won " : "Lost ") + sgn$(q.pnl) + " on " + q.side + " #" + q.id);
+}
+async function kSettle(q) { // official result from Kalshi's public market record
+  if (busy.has(q.id)) return; busy.add(q.id);
+  try {
+    const r = await fetch(KAPI + "/markets/" + encodeURIComponent(q.ticker)), m = (await r.json()).market;
+    if (m && (m.result === "yes" || m.result === "no")) done(q, (m.result === "yes") === (q.side === "UP"), parseFloat(m.expiration_value) || null, "kalshi");
+  } catch (e) {}
+  busy.delete(q.id);
+}
+function settle(now) {
+  for (const q of A.pos) {
+    if (q.status !== "open" || now < q.close + 2) continue;
+    if (q.ticker && now - q.close < 600) { if (now - (q.kt || 0) > 4) { q.kt = now; kSettle(q); } continue; }
+    let final = null, src = "live";
+    const w = S.ticks.filter(([t]) => t >= q.close - 60 && t <= q.close);
+    if (w.length >= 3) final = avg(w.map((x) => x[1]));
+    else {
+      const c = S.candles.find((x) => x[0] === q.close - 60); // app was closed: use that minute's candle
+      if (c) { final = (c[1] + c[2]) / 2; src = "candle"; }
+    }
+    if (final === null) {
+      if (now - q.close > 600) { q.status = "void"; q.pnl = 0; A.balance += q.cost + q.fee; save(); dirty = true; }
+      else if (now - lastCandleFetch > 8) loadCandles();
+      continue;
+    }
+    done(q, q.side === "UP" ? final >= q.strike : final < q.strike, final, src);
+  }
+}
+
+// ---------- betting ----------
+function bet(side) {
+  const now = nowS(), m = model(now);
+  if (!m) return toast("Waiting for live price…");
+  if (m.left < 10) return toast("Window closing. Wait for the next one.");
+  const stake = parseFloat($("#stake").value);
+  if (!(stake > 0)) return toast("Enter a stake above $0");
+  const ov = parseInt($("#entry").value, 10);
+  const c = ov >= 1 && ov <= 99 ? ov : askC(side, m);
+  const n = Math.floor(stake / (c / 100) + 1e-9);
+  if (n < 1) return toast("Stake too small for a " + c + "¢ contract");
+  const cost = n * c / 100, fee = $("#fee").checked ? feeFor(n, c) : 0;
+  if (cost + fee > A.balance + 1e-9) return toast("Not enough balance (" + fmt$(A.balance) + ")");
+  A.balance -= cost + fee;
+  const q = {id: A.nid++, side, n, c, cost, fee, strike: S.strike, close: S.close, t: now, btc: S.price, status: "open", pnl: null, ticker: kFresh(now) ? K.m.t : null, p: +m.p.toFixed(3)};
+  A.pos.push(q); save(); dirty = true;
+  if (navigator.vibrate) navigator.vibrate(15);
+  toast("Bought " + n + " " + side + " @ " + c + "¢ · " + fmt$(cost + fee), q.id);
+}
+function undo(id) {
+  const i = A.pos.findIndex((q) => q.id === id && q.status === "open");
+  if (i < 0) return;
+  const q = A.pos[i]; A.balance += q.cost + q.fee; A.pos.splice(i, 1); save(); dirty = true;
+}
+let toastT = null;
+function toast(msg, undoId) {
+  const t = $("#toast"); t.textContent = "";
+  const s = document.createElement("span"); s.textContent = msg; t.appendChild(s);
+  if (undoId) { const b = document.createElement("button"); b.textContent = "Undo"; b.onclick = () => { undo(undoId); hideToast(); }; t.appendChild(b); }
+  t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(hideToast, undoId ? 5000 : 2600);
+}
+const hideToast = () => $("#toast").classList.remove("show");
+
+// ---------- UI ----------
+let lastList = 0, lastAn = 0;
+function ui(now) {
+  const m = model(now);
+  const age = now - S.lastTickAt;
+  const live = S.wsOk && age < 5;
+  $("#dot").style.background = live ? "#2ee59d" : age < 8 ? "#f5a524" : "#ff5a5f";
+  $("#status").textContent = live ? "LIVE" : age < 8 ? "POLLING" : "OFFLINE";
+  const kf = kFresh(now); $("#ks").classList.toggle("on", kf); $("#ks").textContent = kf ? "KALSHI ✓" : "KALSHI —";
+  if (!m) return;
+  const diff = S.price - S.strike;
+  $("#price").textContent = fmt$(S.price);
+  const d = $("#delta"); d.textContent = (diff >= 0 ? "+" : "-") + fmt$(Math.abs(diff)).replace("-", "") + " vs target";
+  d.style.color = diff >= 0 ? "var(--up)" : "var(--dn)";
+  $("#strike").textContent = fmt$(S.strike);
+  $("#strikeNote").textContent = S.strikeSrc === "kalshi" ? "Kalshi target" : S.strikeSrc === "live" ? "est. (opened mid-window)" : "";
+  const left = Math.floor(m.left);
+  $("#cd").textContent = String(Math.floor(left / 60)).padStart(2, "0") + ":" + String(left % 60).padStart(2, "0");
+  $("#ring").style.setProperty("--deg", (m.left / WINDOW * 360).toFixed(1) + "deg");
+  $("#closeAt").textContent = "closes " + fmtT(S.close);
+  const ksuf = kf ? " · Kalshi ask" : "";
+  $("#upc").textContent = askC("UP", m) + "¢"; $("#upp").textContent = (m.p * 100).toFixed(0) + "% chance" + ksuf;
+  $("#dnc").textContent = askC("DOWN", m) + "¢"; $("#dnp").textContent = ((1 - m.p) * 100).toFixed(0) + "% chance" + ksuf;
+  const ok = m.left >= 10;
+  $("#up").disabled = !ok; $("#down").disabled = !ok;
+
+  if (now - lastAn > 3) { lastAn = now; runAnalysis(m, now); dirty = true; }
+  if (dirty || now - lastList > 1) { renderLists(); lastList = now; dirty = false; }
+}
+function renderLists() {
+  let wins = 0, losses = 0, realized = 0;
+  for (const q of A.pos) { if (q.status === "won") wins++; if (q.status === "lost") losses++; if (q.pnl != null) realized += q.pnl; }
+  const total = A.balance + A.pos.filter((q) => q.status === "open").reduce((s, q) => s + q.cost + q.fee, 0);
+  $("#bal").textContent = fmt$(A.balance);
+  const p = $("#pnl"); p.textContent = sgn$(realized); p.style.color = realized >= 0 ? "var(--up)" : "var(--dn)";
+  $("#rec").textContent = wins + "W–" + losses + "L" + (wins + losses ? " · " + Math.round(wins / (wins + losses) * 100) + "%" : "");
+
+  const el = $("#list"); el.textContent = "";
+  const rows = S.tab === "open" ? A.pos.filter((q) => q.status === "open").reverse()
+                                : A.pos.filter((q) => q.status !== "open").reverse().slice(0, 60);
+  if (!rows.length) { const e = document.createElement("div"); e.className = "empty"; e.textContent = S.tab === "open" ? "No open bets. Tap BUY UP or BUY DOWN." : "No settled bets yet."; el.appendChild(e); return; }
+  for (const q of rows) {
+    const div = document.createElement("div"); div.className = "pos";
+    const side = q.side === "UP" ? "up" : "dn";
+    let right = "", sub = "", cls = "";
+    if (q.status === "open") {
+      const winning = S.price != null && ((S.price >= q.strike) === (q.side === "UP"));
+      cls = winning ? "win" : "lose";
+      right = winning ? "winning" : "losing";
+      sub = "Target " + fmt$(q.strike) + " · closes " + fmtT(q.close) + " · win " + sgn$(q.n - q.cost - q.fee) + " / lose " + sgn$(-(q.cost + q.fee));
+    } else {
+      cls = q.status === "won" ? "win" : q.status === "lost" ? "lose" : "";
+      right = q.status === "void" ? "void (refund)" : sgn$(q.pnl);
+      sub = "Target " + fmt$(q.strike) + (q.final ? " → final " + fmt$(q.final) : "") + " · " + fmtT(q.close);
+    }
+    const l = document.createElement("div");
+    l.innerHTML = '<span class="badge ' + side + '">' + q.side + "</span><b>" + q.n + " × " + q.c + "¢</b>";
+    const r = document.createElement("div"); r.className = "r " + cls; r.textContent = right;
+    const s = document.createElement("div"); s.className = "tiny"; s.textContent = sub; s.style.gridColumn = "1 / -1";
+    div.append(l, r, s);
+    const an = q.status === "open" ? AN.get(q.id) : null;
+    if (an) { const x = document.createElement("div"); x.className = "tiny"; x.style.gridColumn = "1 / -1"; x.textContent = anText(an); div.appendChild(x); }
+    el.appendChild(div);
+  }
+}
+
+// ---------- chart (canvas, 60fps) ----------
+let yMin = null, yMax = null;
+function draw() {
+  requestAnimationFrame(draw);
+  const cv = $("#chart"), w = cv.clientWidth, h = cv.clientHeight;
+  if (!w || !h) return;
+  const dpr = window.devicePixelRatio || 1;
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+  const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+  if (S.price == null || S.strike == null) { g.fillStyle = "#8593a3"; g.font = "14px system-ui"; g.fillText("Connecting to live price…", 14, 28); return; }
+  S.disp += (S.price - S.disp) * 0.3;
+  const now = nowS();
+  let t0, t1;
+  if (S.range === 5) { t0 = now - 300; t1 = now + 25; }
+  else if (S.range === 15) { t0 = S.open - 60; t1 = S.close + 25; }
+  else { t0 = now - 3600; t1 = S.close + 90; }
+
+  const firstTick = S.ticks.length ? S.ticks[0][0] : Infinity;
+  const pts = [];
+  for (const c of S.candles) { const te = c[0] + 60; if (te <= now && te < firstTick && te >= t0 - 120) pts.push([te, c[2]]); }
+  for (const p of S.ticks) if (p[0] >= t0 - 120) pts.push(p);
+  pts.push([now, S.disp]);
+
+  let lo = S.strike, hi = S.strike;
+  for (const [t, p] of pts) if (t >= t0 && t <= t1) { if (p < lo) lo = p; if (p > hi) hi = p; }
+  const pad = Math.max((hi - lo) * 0.14, S.strike * 0.0002);
+  const tl = lo - pad, th = hi + pad;
+  if (yMin == null) { yMin = tl; yMax = th; } else { yMin += (tl - yMin) * 0.12; yMax += (th - yMax) * 0.12; }
+
+  const L = 6, R = 66, T = 8, B = 20, PW = w - L - R, PH = h - T - B;
+  const X = (t) => L + (t - t0) / (t1 - t0) * PW, Y = (p) => T + (yMax - p) / (yMax - yMin) * PH;
+  const up = S.disp >= S.strike, col = up ? "#2ee59d" : "#ff5a5f";
+
+  g.font = "11px system-ui"; g.textBaseline = "middle";
+  g.strokeStyle = "#1c2733"; g.lineWidth = 1; g.fillStyle = "#8593a3";
+  for (let i = 0; i <= 3; i++) {
+    const p = yMin + (yMax - yMin) * i / 3, y = Y(p);
+    g.beginPath(); g.moveTo(L, y); g.lineTo(L + PW, y); g.stroke();
+    g.textAlign = "left"; g.fillText("$" + Math.round(p).toLocaleString(), L + PW + 6, y);
+  }
+  g.textAlign = "center"; g.textBaseline = "alphabetic";
+  const stepMin = Math.max(1, Math.round((t1 - t0) / 60 / 4)), stepS = stepMin * 60;
+  for (let t = Math.ceil(t0 / stepS) * stepS; t < t1; t += stepS) g.fillText(fmtT(t), clamp(X(t), 24, L + PW - 24), h - 5);
+
+  g.save(); g.beginPath(); g.rect(L, T, PW, PH); g.clip();
+  g.fillStyle = "rgba(46,229,157,0.06)"; g.fillRect(X(S.open), T, X(S.close) - X(S.open), PH);
+  g.strokeStyle = "rgba(255,255,255,0.22)"; g.setLineDash([4, 4]);
+  for (const ts of [S.open, S.close]) { g.beginPath(); g.moveTo(X(ts), T); g.lineTo(X(ts), T + PH); g.stroke(); }
+  g.strokeStyle = "#2ee59d"; g.beginPath(); g.moveTo(L, Y(S.strike)); g.lineTo(L + PW, Y(S.strike)); g.stroke();
+  g.setLineDash([]);
+  g.fillStyle = "#2ee59d"; g.textAlign = "left"; g.fillText(fmt$(S.strike) + " target", L + 6, Y(S.strike) - 7);
+
+  g.beginPath();
+  pts.forEach(([t, p], i) => { const x = X(t), y = Y(p); i ? g.lineTo(x, y) : g.moveTo(x, y); });
+  const grad = g.createLinearGradient(0, T, 0, T + PH);
+  grad.addColorStop(0, up ? "rgba(46,229,157,0.22)" : "rgba(255,90,95,0.22)"); grad.addColorStop(1, "rgba(0,0,0,0)");
+  const path = new Path2D(); // fill under the line
+  pts.forEach(([t, p], i) => { const x = X(t), y = Y(p); i ? path.lineTo(x, y) : path.moveTo(x, y); });
+  path.lineTo(X(now), T + PH); path.lineTo(X(pts[0][0]), T + PH); path.closePath();
+  g.fillStyle = grad; g.fill(path);
+  g.strokeStyle = col; g.lineWidth = 2; g.lineJoin = "round"; g.stroke();
+
+  for (const q of A.pos) {
+    if (q.t < t0 || q.t > t1) continue;
+    const x = X(q.t), y = Y(q.btc), s = 7, upq = q.side === "UP";
+    g.beginPath();
+    if (upq) { g.moveTo(x, y - s); g.lineTo(x + s, y + s); g.lineTo(x - s, y + s); }
+    else { g.moveTo(x, y + s); g.lineTo(x + s, y - s); g.lineTo(x - s, y - s); }
+    g.closePath(); g.fillStyle = upq ? "#2ee59d" : "#ff5a5f"; g.fill(); g.strokeStyle = "#fff"; g.lineWidth = 1.2; g.stroke();
+  }
+  const ex = X(now), ey = Y(S.disp), pulse = 4 + 3 * (0.5 + 0.5 * Math.sin(now * 4));
+  g.beginPath(); g.arc(ex, ey, pulse + 3, 0, 7); g.fillStyle = up ? "rgba(46,229,157,0.25)" : "rgba(255,90,95,0.25)"; g.fill();
+  g.beginPath(); g.arc(ex, ey, 4, 0, 7); g.fillStyle = col; g.fill();
+  g.restore();
+
+  const label = "$" + Math.round(S.disp).toLocaleString();
+  g.fillStyle = col; g.fillRect(L + PW + 2, ey - 9, R - 4, 18);
+  g.fillStyle = "#04140d"; g.textAlign = "left"; g.textBaseline = "middle"; g.font = "bold 11px system-ui";
+  g.fillText(label, L + PW + 6, ey);
+}
+
+// ---------- wiring ----------
+$("#up").onclick = () => bet("UP");
+$("#down").onclick = () => bet("DOWN");
+$("#ranges").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; S.range = +b.dataset.r; yMin = yMax = null; document.querySelectorAll("#ranges button").forEach((x) => x.classList.toggle("on", x === b)); };
+$("#stakes").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; $("#stake").value = b.dataset.s; document.querySelectorAll("#stakes button").forEach((x) => x.classList.toggle("on", x === b)); };
+$("#stake").oninput = () => document.querySelectorAll("#stakes button").forEach((x) => x.classList.toggle("on", x.dataset.s === $("#stake").value));
+document.querySelector(".tabs").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; S.tab = b.dataset.t; document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x === b)); dirty = true; };
+$("#reset").onclick = () => { if (confirm("Reset your paper account to $1,000 and clear all bets?")) { A = {balance: START, pos: [], nid: 1}; save(); dirty = true; toast("Account reset"); } };
+$("#fee").checked = A.fee !== false; $("#fee").onchange = () => { A.fee = $("#fee").checked; save(); };
+
+let deferred = null;
+window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); deferred = e; $("#install").hidden = false; });
+$("#install").onclick = async () => { if (!deferred) return; deferred.prompt(); await deferred.userChoice; deferred = null; $("#install").hidden = true; };
+window.addEventListener("appinstalled", () => { $("#install").hidden = true; });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { if (!ws || ws.readyState > 1) { clearTimeout(wsTimer); wsTimer = null; connect(); } loadCandles(); } });
+let wl = null; const wake = async () => { try { if (navigator.wakeLock) wl = await navigator.wakeLock.request("screen"); } catch (e) {} }; wake(); document.addEventListener("visibilitychange", () => { if (!document.hidden) wake(); });
+if ("serviceWorker" in navigator) window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
+
+renderLists();
+connect(); loadCandles(); loadKalshi();
+setInterval(poll, 2000); setInterval(loadKalshi, 3000);
+setInterval(() => { const now = nowS(); if (now - lastCandleFetch > 30) loadCandles(); settle(now); roll(now); ui(now); }, 250);
+requestAnimationFrame(draw);
+})();
+</script>
+</body>
+</html>
