@@ -141,6 +141,29 @@ details button.btn2{background:#18212c;color:var(--txt);border:1px solid var(--l
 #toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom));transform:translate(-50%,30px);background:#223142;color:var(--txt);padding:10px 14px;border-radius:12px;font-size:14px;display:flex;gap:12px;align-items:center;opacity:0;pointer-events:none;transition:all .2s;max-width:92vw;z-index:9}
 #toast.show{opacity:1;transform:translate(-50%,0);pointer-events:auto}
 #toast button{background:transparent;color:var(--up);border:0;font-weight:800;font-size:14px}
+
+/* pattern scoreboard + entry/exit teller */
+.sbrd{display:flex;flex-direction:column}
+.srk{display:grid;grid-template-columns:26px 1fr auto;gap:4px 10px;align-items:center;padding:11px 0;border-top:1px solid var(--line)}
+.srk:first-child{border-top:0}
+.rk{width:26px;height:26px;border-radius:8px;background:rgba(255,255,255,.06);display:grid;place-items:center;font-size:12px;font-weight:800;color:var(--mut)}
+.rk.g1{background:rgba(245,165,36,.18);color:#f5a524}
+.sn{font-weight:650;font-size:14px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.sc{font-weight:800;font-size:19px;font-variant-numeric:tabular-nums;text-align:right;line-height:1}
+.sc small{display:block;font-size:9px;font-weight:700;color:var(--mut);letter-spacing:.08em;margin-top:3px}
+.sbar{grid-column:2/-1;position:relative;height:6px;border-radius:99px;background:rgba(255,255,255,.08)}
+.sbar i{position:absolute;left:0;top:0;bottom:0;border-radius:99px}
+.sbar u{position:absolute;left:50%;top:-3px;bottom:-3px;width:2px;border-radius:2px;background:rgba(255,255,255,.55)}
+.sd{grid-column:2/-1;font-size:12px;color:var(--mut);line-height:1.45}
+.tsec{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--mut);margin:14px 0 8px}
+.tsec:first-child{margin-top:0}
+.verdict{display:flex;flex-direction:column;gap:4px;padding:12px;border-radius:16px;background:rgba(255,255,255,.04);margin-bottom:6px}
+.vt{font-size:22px;font-weight:800;letter-spacing:-.02em}
+.vt.g{color:var(--up)}.vt.a{color:#f5a524}.vt.m{color:var(--mut)}
+.vs{font-size:12.5px;color:var(--mut);line-height:1.45}
+.trow{display:grid;grid-template-columns:auto 1fr auto;gap:3px 10px;align-items:center;padding:9px 0;border-top:1px solid var(--line);font-size:13px}
+.trow:first-of-type{border-top:0}
+.xw{grid-column:1/-1;font-size:12px;color:var(--mut);line-height:1.45}
 </style>
 </head>
 <body>
@@ -200,9 +223,19 @@ details button.btn2{background:#18212c;color:var(--txt);border:1px solid var(--l
     <div class="tiny" style="margin-top:10px">Win chance comes from simulating the next moves, blended with Kalshi's live quote. Estimates only, not advice.</div>
   </section>
 
+  <section class="card" id="tellCard">
+    <div class="sec-h"><div><div class="sec-t">Entry &amp; exit teller</div><div class="sec-s" id="tellSub">When to get in, and when to get out</div></div><span class="chip" id="tellChip">&mdash;</span></div>
+    <div id="tell"><div class="empty">Waiting for live data…</div></div>
+  </section>
+
   <section class="card" id="patCard">
     <div class="sec-h"><div><div class="sec-t">Pattern recognizer</div><div class="sec-s" id="patSub">Reading recent 1-minute candles</div></div><span class="chip" id="patChip">—</span></div>
     <div id="pat"><div class="empty">Loading price history…</div></div>
+  </section>
+
+  <section class="card" id="boardCard">
+    <div class="sec-h"><div><div class="sec-t">Pattern scoreboard</div><div class="sec-s" id="boardSub">Ranked by safe win rate</div></div><span class="chip" id="boardChip">&mdash;</span></div>
+    <div id="board"><div class="empty">Loading price history…</div></div>
   </section>
 
   <section class="card sum">
@@ -222,6 +255,8 @@ details button.btn2{background:#18212c;color:var(--txt);border:1px solid var(--l
       <div class="set-g">Display</div>
       <label class="srow"><span>Call maker card</span><input type="checkbox" class="sw" id="s_calls"></label>
       <label class="srow"><span>Pattern recognizer card</span><input type="checkbox" class="sw" id="s_pat"></label>
+      <label class="srow"><span>Pattern scoreboard card</span><input type="checkbox" class="sw" id="s_board"></label>
+      <label class="srow"><span>Entry &amp; exit teller card</span><input type="checkbox" class="sw" id="s_tell"></label>
 
       <div class="set-g">Pattern recognizer</div>
       <label class="srow"><span>Look ahead<small>How far each pattern is tested</small></span>
@@ -231,6 +266,7 @@ details button.btn2{background:#18212c;color:var(--txt);border:1px solid var(--l
       <div id="s_pats"></div>
 
       <div class="set-g">Trading</div>
+      <label class="srow"><span>Entry edge needed<small>Cents per contract before the teller says GO</small></span><input type="number" id="s_edge" min="0.5" max="15" step="0.5" inputmode="decimal"></label>
       <label class="srow"><span>Tap twice to sell<small>Avoids accidental sells</small></span><input type="checkbox" class="sw" id="s_conf"></label>
       <label class="srow"><span>Vibrate on buy</span><input type="checkbox" class="sw" id="s_vib"></label>
       <label class="srow"><span>Keep screen awake</span><input type="checkbox" class="sw" id="s_wake"></label>
@@ -238,6 +274,7 @@ details button.btn2{background:#18212c;color:var(--txt);border:1px solid var(--l
 
       <div class="set-g">Data</div>
       <button id="export" class="btn2">Export trade history (CSV)</button>
+      <button id="resetBoard" class="btn2">Reset live pattern record</button>
       <button id="reset">Reset paper account</button>
     </div>
   </details>
@@ -266,7 +303,7 @@ function load() {
 }
 let A = load();
 const SKEY = "btc15_settings_v1";
-const ST = Object.assign({showCalls: true, showPat: true, look: "auto", minN: 8, confirmSell: true, vibrate: true, wake: true, startBal: 1000, pats: {}}, (() => { try { return JSON.parse(localStorage.getItem(SKEY)) || {}; } catch (e) { return {}; } })());
+const ST = Object.assign({showCalls: true, showPat: true, look: "auto", minN: 8, confirmSell: true, vibrate: true, wake: true, startBal: 1000, pats: {}, showBoard: true, showTell: true, minEdge: 3}, (() => { try { return JSON.parse(localStorage.getItem(SKEY)) || {}; } catch (e) { return {}; } })());
 if (!ST.pats || typeof ST.pats !== "object") ST.pats = {};
 const saveST = () => { try { localStorage.setItem(SKEY, JSON.stringify(ST)); } catch (e) {} };
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(A)); } catch (e) {} };
@@ -426,6 +463,7 @@ function renderCalls(m, now, tp) {
   const rs = ["UP", "DOWN"].map((side) => { const c = askC(side, m), a = analyze(side, c, m, tp, now); return {side, c, a, od: odds(side, c, stake), pl: plan(a)}; });
   const top = rs.reduce((x, y) => Math.max(y.a.evH, y.a.evS) > Math.max(x.a.evH, x.a.evS) ? y : x);
   const topEv = Math.max(top.a.evH, top.a.evS);
+  CALLS = {rs, top, topEv, tp, close: S.close};
   $("#cmSub").textContent = "Live odds · " + left + " left · $" + stake + " stake";
   const chip = $("#cmChip"); chip.textContent = topEv > 0 ? "edge found" : "no edge"; chip.className = "chip " + (topEv > 0 ? "g" : "");
   const kdiff = m.pk == null ? "" : " Model " + (m.pm * 100).toFixed(0) + "% vs Kalshi " + (m.pk * 100).toFixed(0) + "% for UP.";
@@ -550,14 +588,19 @@ function runPatterns(now) {
   if (PS.key === key) return PS.res;
   const D = buildInd(cs), last = cs.length - 1, rows = [];
   for (const P of PATS.filter((p) => ST.pats[p.id] !== false)) {
-    let n = 0, hit = 0;
-    for (let i = 25; i + H <= last; i++) { const d = P.det(D, i); if (!d) continue; const mv = D.cl[i + H] - D.cl[i]; if (mv === 0) continue; n++; if ((mv > 0) === (d > 0)) hit++; }
-    rows.push({id: P.id, name: P.name, dir: P.det(D, last), say: P.say, n, hit: n ? hit / n : null});
+    let n = 0, hit = 0, nu = 0, hu = 0, nd = 0, hd = 0; const seq = [];
+    for (let i = 25; i + H <= last; i++) {
+      const d = P.det(D, i); if (!d) continue; const mv = D.cl[i + H] - D.cl[i]; if (mv === 0) continue;
+      const ok = (mv > 0) === (d > 0); n++; if (ok) hit++; seq.push(ok ? 1 : 0);
+      if (d > 0) { nu++; if (ok) hu++; } else { nd++; if (ok) hd++; }
+    }
+    const rn = Math.min(10, seq.length), rh = seq.slice(seq.length - rn).reduce((a, x) => a + x, 0);
+    rows.push({id: P.id, name: P.name, dir: P.det(D, last), say: P.say, n, hit: n ? hit / n : null, hits: hit, nu, hu, nd, hd, rn, rh});
   }
   const act = rows.filter((r) => r.dir && r.n >= ST.minN);
   let pUp = 0.5;
   if (act.length) pUp = clamp(0.5 + avg(act.map((r) => r.dir * (r.hit - 0.5) * (r.n / (r.n + 25)))), 0.2, 0.8);
-  PS.key = key; PS.res = {H, n: cs.length, rows, pUp, active: rows.filter((r) => r.dir).length};
+  PS.key = key; PS.res = {H, n: cs.length, rows, pUp, active: rows.filter((r) => r.dir).length, lastT: cs[last].t, lastC: cs[last].c};
   return PS.res;
 }
 function renderPatterns(now) {
@@ -586,6 +629,123 @@ function renderPatterns(now) {
   if (quiet.length) html += '<div class="quiet">Quiet: ' + quiet.map((r) => r.name).join(" · ") + '</div>';
   html += '<div class="tiny" style="margin-top:10px">Chips show how often that pattern was followed by a move in its direction over the next ' + H + ' min, on recent history. Small samples and past results do not predict the future. Estimates only.</div>';
   box.innerHTML = html;
+}
+// ---------- pattern scoreboard: backtest + live record ----------
+const PB_KEY = "btc15_pboard_v1";
+const PB = (() => { try { const j = JSON.parse(localStorage.getItem(PB_KEY)); if (j && j.stats && Array.isArray(j.pend) && j.seen) return j; } catch (e) {} return {stats: {}, pend: [], seen: {}}; })();
+const savePB = () => { try { localStorage.setItem(PB_KEY, JSON.stringify(PB)); } catch (e) {} };
+function wilson(h, n) { // win rate we are ~90% sure the pattern beats, so small samples can't look perfect
+  if (!n) return 0;
+  const z = 1.28, p = h / n, d = 1 + z * z / n;
+  return (p + z * z / (2 * n) - z * Math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))) / d;
+}
+function trackLive(R, now) { // grade each signal after its look-ahead has passed
+  let ch = false;
+  for (const r of R.rows) {
+    if (!r.dir || PB.seen[r.id] === R.lastT) continue;
+    PB.seen[r.id] = R.lastT; PB.pend.push({id: r.id, d: r.dir, t: R.lastT + 60, px: R.lastC, H: R.H}); ch = true;
+  }
+  const keep = [];
+  for (const p of PB.pend) {
+    const due = p.t + p.H * 60;
+    if (now < due + 5) { keep.push(p); continue; }
+    const c = S.candles.find((x) => x[0] === due - 60);
+    if (!c) { if (now - due < 600) keep.push(p); continue; }
+    ch = true;
+    const mv = c[2] - p.px; if (mv === 0) continue;
+    const st = PB.stats[p.id] || (PB.stats[p.id] = {w: 0, l: 0});
+    if ((mv > 0) === (p.d > 0)) st.w++; else st.l++;
+  }
+  if (keep.length !== PB.pend.length) ch = true;
+  PB.pend = keep.slice(-200);
+  if (ch) savePB();
+}
+function renderBoard(now) {
+  const box = $("#board"), R = runPatterns(now);
+  if (!R) { box.innerHTML = '<div class="empty">Loading price history…</div>'; return; }
+  trackLive(R, now);
+  const ok = (r) => r.n >= ST.minN;
+  const rows = R.rows.map((r) => { const lv = PB.stats[r.id] || {w: 0, l: 0}; return Object.assign({}, r, {lb: wilson(r.hits, r.n), lw: lv.w, ll: lv.l}); });
+  rows.sort((a, b) => (ok(b) - ok(a)) || b.lb - a.lb || b.n - a.n);
+  const top = rows.find((r) => r.dir && ok(r) && r.lb > 0.5);
+  const tw = rows.reduce((s, r) => s + r.lw, 0), tl = rows.reduce((s, r) => s + r.ll, 0);
+  $("#boardSub").textContent = "Next " + R.H + " min · ranked by safe win rate";
+  const chip = $("#boardChip");
+  chip.textContent = top ? (top.dir > 0 ? "▲ UP signal" : "▼ DOWN signal") : "no proven signal";
+  chip.className = "chip " + (top ? (top.dir > 0 ? "g" : "r") : "");
+  if (!rows.length) { box.innerHTML = '<div class="empty">All patterns are switched off. Turn some on in Settings.</div>'; return; }
+  let html = '<div class="best"><span class="chip ' + (top ? (top.dir > 0 ? "g" : "r") : "a") + '">' + (top ? (top.dir > 0 ? "▲ UP" : "▼ DOWN") : "WAIT") + '</span><span>' +
+    (top ? "<b>" + top.name + "</b> is the strongest proven pattern firing now. It was right " + (top.hit * 100).toFixed(0) + "% of " + top.n + " past times."
+         : "<b>No proven pattern is firing right now.</b> A pattern that fires without a good record is not worth trading.") + '</span></div>' +
+    '<div class="tiny" style="margin:0 2px 6px">Live record since tracking began: <b>' + tw + 'W–' + tl + 'L</b>' + (tw + tl ? " (" + Math.round(tw / (tw + tl) * 100) + "%)" : " · building up as signals fire") + '</div><div class="sbrd">';
+  rows.forEach((r, i) => {
+    const trusted = ok(r), hp = r.hit == null ? null : r.hit * 100;
+    const tag = !trusted ? ["", "Too few"] : r.lb > 0.5 ? ["g", "Proven"] : r.hit >= 0.5 ? ["a", "Maybe"] : ["r", "Weak"];
+    const barC = tag[0] === "g" ? "var(--up)" : tag[0] === "a" ? "#f5a524" : tag[0] === "r" ? "var(--dn)" : "#5b6b7c";
+    const fire = r.dir ? '<span class="chip ' + (r.dir > 0 ? "g" : "r") + '">' + (r.dir > 0 ? "▲ firing" : "▼ firing") + '</span>' : "";
+    const past = r.n ? "Past " + r.hits + "/" + r.n + " (" + hp.toFixed(0) + "%) · ▲ " + r.hu + "/" + r.nu + " · ▼ " + r.hd + "/" + r.nd + (r.rn ? " · last " + r.rn + ": " + r.rh + "/" + r.rn : "") : "No past cases in this stretch.";
+    const live = r.lw + r.ll ? "Live " + r.lw + "W–" + r.ll + "L" : "Live: waiting for signals";
+    html += '<div class="srk"><div class="rk' + (i === 0 && trusted && r.lb > 0.5 ? " g1" : "") + '">' + (i + 1) + '</div>' +
+      '<div class="sn">' + r.name + '<span class="chip ' + tag[0] + '">' + tag[1] + '</span>' + fire + '</div>' +
+      '<div class="sc">' + (r.n ? Math.round(r.lb * 100) : "—") + '<small>SAFE %</small></div>' +
+      '<div class="sbar"><i style="width:' + (hp == null ? 0 : clamp(hp, 0, 100)) + '%;background:' + barC + '"></i><u></u></div>' +
+      '<div class="sd">' + past + '<br>' + live + '</div></div>';
+  });
+  html += '</div><div class="tiny" style="margin-top:10px">Safe % is the win rate a pattern should beat about 9 times in 10, after allowing for small samples. Past = recent candles. Live = signals graded after they fired, kept on this device. Estimates only, not advice.</div>';
+  box.innerHTML = html;
+}
+
+// ---------- entry & exit teller ----------
+let CALLS = null;
+const feeCents = (c) => $("#fee").checked ? 7 * (c / 100) * (1 - c / 100) : 0; // fee per contract in cents
+function maxEntry(pw, margin) { for (let c = 99; c >= 1; c--) if (pw * 100 - c - feeCents(c) >= margin) return c; return 0; }
+function sellTarget(fair) { for (let c = 1; c <= 99; c++) if (c - feeCents(c) >= fair) return c; return 99; }
+function renderTeller(m, now) {
+  const box = $("#tell"), chip = $("#tellChip");
+  if (!m || !CALLS || CALLS.close !== S.close) { box.innerHTML = '<div class="empty">Waiting for live data…</div>'; chip.textContent = "—"; chip.className = "chip"; return; }
+  let R = null; try { R = runPatterns(now); } catch (e) {}
+  const dev = R ? Math.abs(R.pUp - 0.5) : 0, patDir = R && dev >= 0.03 ? (R.pUp > 0.5 ? "UP" : "DOWN") : null, need = ST.minEdge, closing = m.left < 10;
+  const sides = CALLS.rs.map((r) => {
+    const ev = Math.max(r.a.evH, r.a.evS), opp = !!patDir && patDir !== r.side;
+    return {r, ev, opp, lim: maxEntry(r.a.pw, need), fair: r.a.pw * 100, v: closing ? "SKIP" : ev >= need && !opp ? "GO" : ev > 0 ? "WAIT" : "SKIP"};
+  });
+  const b = sides.reduce((x, y) => y.ev > x.ev ? y : x), sd = b.r.side;
+  const cls = b.v === "GO" ? "g" : b.v === "WAIT" ? "a" : "m";
+  let title, why;
+  if (closing) { title = "TOO LATE"; why = "This window is about to close. A new one opens in " + fmtLeft(m.left) + "."; }
+  else if (b.v === "GO") {
+    title = "GET IN · BUY " + sd;
+    why = "Ask " + b.r.c + "¢ vs about " + b.fair.toFixed(0) + "¢ fair. Edge " + sg$(b.ev) + " per contract after fees. " + (b.r.pl === "SCALP" ? "Scalp +" + CALLS.tp + "¢ and get out." : "Hold to the close.") +
+      (patDir === sd ? " Patterns agree." : "") + (m.left < 120 ? " Little time left, so treat it as hold-to-close." : "");
+  } else if (b.v === "WAIT") {
+    title = "WAIT";
+    why = (b.opp ? sd + " looks fine on odds, but the patterns lean " + patDir + ". Wait for them to line up" : sd + " edge is thin (" + sg$(b.ev) + ")") +
+      (b.lim ? ", or for the ask to fall to " + b.lim + "¢ or less (now " + b.r.c + "¢)." : ".");
+  } else { title = "STAY OUT"; why = "Both sides cost more than they are worth right now. Check back as the price moves."; }
+  let html = '<div class="tsec">Get in · ' + fmtLeft(m.left) + ' left</div><div class="verdict"><div class="vt ' + cls + '">' + title + '</div><div class="vs">' + why + '</div></div><div>';
+  for (const s of sides) {
+    html += '<div class="trow"><span class="chip ' + (s.v === "GO" ? "g" : s.v === "WAIT" ? "a" : "") + '">' + s.v + '</span><span><b>' + (s.r.side === "UP" ? "▲ UP" : "▼ DOWN") + '</b> · ask ' + s.r.c + '¢ · fair ~' + s.fair.toFixed(0) + '¢</span><span class="r">' + (s.lim ? "buy ≤ " + s.lim + "¢" : "no good price") + '</span></div>';
+  }
+  html += '</div><div class="tsec">Get out · your open bets</div><div>';
+  const opens = A.pos.filter((q) => q.status === "open" && q.close === S.close).reverse();
+  let shown = 0, sells = 0;
+  for (const q of opens) {
+    const bid = markC(q, m); if (bid == null) continue; shown++;
+    const fair = (q.side === "UP" ? m.p : 1 - m.p) * 100, edge = bid - feeCents(bid) - fair, pn = sellPnl(q, bid), tgt = sellTarget(fair);
+    let v = "HOLD", c2 = "", w;
+    if (q.goal != null && bid >= q.goal) { v = "SELL"; c2 = "g"; w = "Scalp goal hit (" + q.goal + "¢). Selling locks in " + sgn$(pn) + "."; }
+    else if (edge >= -0.5) { v = "SELL"; c2 = "g"; w = "The market pays " + bid + "¢, at least what it is worth to hold (~" + fair.toFixed(0) + "¢). Selling locks in " + sgn$(pn) + "."; }
+    else if (m.left < 45 && fair >= 75) w = "Almost home: about " + fair.toFixed(0) + "% to win with " + Math.floor(m.left) + "s left.";
+    else w = "Worth more held (~" + fair.toFixed(0) + "¢) than sold (" + bid + "¢). Sell if the bid reaches " + tgt + "¢" + (q.goal != null && q.goal < tgt ? " (your scalp goal is " + q.goal + "¢)" : "") + "." + (fair < 15 ? " Long shot: selling now saves " + bid + "¢ a contract if you would rather cut risk." : "");
+    if (v === "SELL") sells++;
+    html += '<div class="trow"><span class="badge ' + (q.side === "UP" ? "up" : "dn") + '">' + q.side + '</span><span><b>' + q.n + ' × ' + q.c + '¢</b> · bid ' + bid + '¢ · ' + sgn$(pn) + '</span><span class="chip ' + c2 + '">' + v + '</span><div class="xw">' + w + '</div></div>';
+  }
+  if (!shown) html += '<div class="empty">' + (opens.length ? "Waiting for sell prices…" : "No open bets. When you buy, a sell signal shows up here.") + '</div>';
+  html += '</div><div class="tiny" style="margin-top:10px">Fair price = simulated win chance blended with Kalshi\'s quote. GO needs an edge above your setting after fees, with the patterns not pointing the other way. SELL means the bid is at or above what holding is worth. Estimates only, not advice.</div>';
+  box.innerHTML = html;
+  $("#tellSub").textContent = "Live · " + fmtLeft(m.left) + " left";
+  chip.textContent = sells ? "SELL " + sells : closing ? "closing" : b.v;
+  chip.className = "chip " + (sells || b.v === "GO" ? "g" : b.v === "WAIT" ? "a" : "");
 }
 const cents = (p) => clamp(Math.round(p * 100), 1, 99);
 const feeFor = (n, c) => { const p = c / 100; return Math.ceil(0.07 * n * p * (1 - p) * 100 - 1e-9) / 100; };
@@ -678,7 +838,7 @@ function toast(msg, undoId) {
 const hideToast = () => $("#toast").classList.remove("show");
 
 // ---------- UI ----------
-let lastList = 0, lastAn = 0;
+let lastList = 0, lastAn = 0, lastTell = 0;
 function ui(now) {
   const m = model(now);
   const age = now - S.lastTickAt;
@@ -704,7 +864,8 @@ function ui(now) {
   const ok = m.left >= 10;
   $("#up").disabled = !ok; $("#down").disabled = !ok;
 
-  if (now - lastAn > 3) { lastAn = now; runAnalysis(m, now); if (ST.showPat) { try { renderPatterns(now); } catch (e) {} } dirty = true; }
+  if (now - lastAn > 3) { lastAn = now; runAnalysis(m, now); if (ST.showPat) { try { renderPatterns(now); } catch (e) {} } if (ST.showBoard) { try { renderBoard(now); } catch (e) {} } dirty = true; }
+  if (ST.showTell && now - lastTell > 1) { lastTell = now; try { renderTeller(m, now); } catch (e) {} }
   if (dirty || now - lastList > 1) { renderLists(); lastList = now; dirty = false; }
 }
 function renderLists() {
@@ -869,11 +1030,12 @@ if ("serviceWorker" in navigator) window.addEventListener("load", () => navigato
 
 // ---------- settings UI ----------
 function applySettings() {
-  $("#callCard").hidden = !ST.showCalls; $("#patCard").hidden = !ST.showPat;
-  if (ST.showPat) PS.key = "";
+  $("#callCard").hidden = !ST.showCalls; $("#patCard").hidden = !ST.showPat; $("#boardCard").hidden = !ST.showBoard; $("#tellCard").hidden = !ST.showTell;
+  if (ST.showPat || ST.showBoard) PS.key = "";
+  lastAn = 0; lastTell = 0;
 }
 (function buildSettings() {
-  $("#s_calls").checked = ST.showCalls; $("#s_pat").checked = ST.showPat; $("#s_look").value = ST.look; $("#s_minn").value = ST.minN;
+  $("#s_calls").checked = ST.showCalls; $("#s_pat").checked = ST.showPat; $("#s_board").checked = ST.showBoard; $("#s_tell").checked = ST.showTell; $("#s_edge").value = ST.minEdge; $("#s_look").value = ST.look; $("#s_minn").value = ST.minN;
   $("#s_conf").checked = ST.confirmSell; $("#s_vib").checked = ST.vibrate; $("#s_wake").checked = ST.wake; $("#s_bal").value = ST.startBal;
   const box = $("#s_pats");
   for (const P of PATS) {
@@ -885,9 +1047,11 @@ function applySettings() {
   }
   const bind = (id, key, get) => { $(id).onchange = () => { ST[key] = get($(id)); saveST(); applySettings(); if (key === "wake") { if (ST.wake) wake(); else if (wl && wl.release) wl.release().catch(() => {}); } }; };
   bind("#s_calls", "showCalls", (e) => e.checked); bind("#s_pat", "showPat", (e) => e.checked);
+  bind("#s_board", "showBoard", (e) => e.checked); bind("#s_tell", "showTell", (e) => e.checked); bind("#s_edge", "minEdge", (e) => clamp(parseFloat(e.value) || 3, 0.5, 15));
   bind("#s_look", "look", (e) => e.value); bind("#s_minn", "minN", (e) => clamp(parseInt(e.value, 10) || 8, 3, 40));
   bind("#s_conf", "confirmSell", (e) => e.checked); bind("#s_vib", "vibrate", (e) => e.checked); bind("#s_wake", "wake", (e) => e.checked);
   bind("#s_bal", "startBal", (e) => clamp(parseFloat(e.value) || 1000, 100, 1e7));
+  $("#resetBoard").onclick = () => { if (confirm("Clear the live pattern record?")) { PB.stats = {}; PB.pend = []; PB.seen = {}; savePB(); lastAn = 0; toast("Live pattern record cleared"); } };
   $("#export").onclick = () => {
     const rows = [["id", "time", "side", "contracts", "entry_cents", "cost", "fee", "status", "sold_cents", "pnl", "target", "final"]];
     for (const q of A.pos) rows.push([q.id, new Date(q.t * 1000).toISOString(), q.side, q.n, q.c, q.cost.toFixed(2), q.fee.toFixed(2), q.status, q.sold != null ? q.sold : "", q.pnl != null ? q.pnl.toFixed(2) : "", q.strike != null ? q.strike.toFixed(2) : "", q.final != null ? q.final.toFixed(2) : ""]);
