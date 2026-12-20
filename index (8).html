@@ -1,0 +1,492 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b0f14">
+<title>BTC 15m Paper Trader Suite</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="shell">
+  <!-- GLOBAL HEADER -->
+  <header class="topbar">
+    <div class="brand"><span class="logo">₿</span> BTC 15 min <span class="tag">SUITE</span></div>
+    <nav class="nav-desktop" id="navDesktop" aria-label="Primary navigation">
+      <button class="nav-btn on" data-view="home">Home</button>
+      <button class="nav-btn" data-view="trade">Trade</button>
+      <button class="nav-btn" data-view="journal">Journal</button>
+      <button class="nav-btn" data-view="plugins">Plugins</button>
+      <button class="nav-btn" data-view="account">Account</button>
+    </nav>
+    <div class="hr">
+      <span id="ks" class="tag">KALSHI</span>
+      <span id="dot"></span>
+      <span id="status">connecting</span>
+      <button id="install" hidden>Install</button>
+    </div>
+  </header>
+
+  <div class="risk-banner" id="riskBanner" hidden>
+    <span><b>Trading paused:</b> <span id="riskBannerTxt"></span></span>
+    <button class="btn-sec" id="riskOverrideBtn" type="button" style="padding:5px 10px;font-size:12px">Clear cooldown</button>
+  </div>
+
+  <!-- ==================== VIEW 1: HOME DASHBOARD ==================== -->
+  <section id="view-home" class="view active">
+    <div class="status-strip">
+      <span class="st-item"><span class="st-dot" id="stCbDot"></span> Coinbase WS: <b id="stCbTxt" style="color:var(--txt)">Connecting</b></span>
+      <span class="st-item"><span class="st-dot" id="stKsDot"></span> Kalshi API: <b id="stKsTxt" style="color:var(--txt)">Polling</b></span>
+      <span class="st-item"><span class="st-dot" id="stAtDot"></span> Auto Trader: <b id="stAtTxt" style="color:var(--txt)">Off</b></span>
+      <span class="st-item"><span class="st-dot ok" id="stRiskDot"></span> Guardrails: <b id="stRiskTxt" style="color:var(--txt)">Clear</b></span>
+      <span class="st-item" style="margin-left:auto">Wallet: <b id="stWalletName" style="color:var(--accent)">Main Paper</b></span>
+    </div>
+
+    <div class="home-hero">
+      <div class="card top">
+        <div>
+          <div class="lbl">BTC-USD Live Price</div>
+          <div id="hPrice" class="big">—</div>
+          <div id="hDelta" class="sub">&nbsp;</div>
+        </div>
+        <div>
+          <div class="lbl">Window Target</div>
+          <div id="hStrike" class="mid-v">—</div>
+          <div id="hStrikeNote" class="tiny">&nbsp;</div>
+        </div>
+        <div class="ringwrap">
+          <div id="hRing"><div id="hCd">--:--</div></div>
+          <div class="tiny" id="hCloseAt">&nbsp;</div>
+        </div>
+      </div>
+
+      <div class="card" style="display:flex;flex-direction:column;justify-content:space-between;gap:10px">
+        <div>
+          <div class="lbl">Active Teller Verdict</div>
+          <div id="hVerdict" class="vt m" style="margin-top:4px">WAITING</div>
+          <div id="hVerdictSub" class="vs">Connecting to live odds &amp; pattern engines…</div>
+        </div>
+        <div class="qa-row">
+          <button class="btn-pri" data-go="trade">Open Live Trade</button>
+          <button class="btn-sec" data-go="journal">View Journal</button>
+          <button class="btn-sec" data-go="plugins">Manage Plugins</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi"><div class="lbl">Account Balance</div><div class="val" id="hBal">$1,000.00</div><div class="sub" id="hWalletSub">Local paper wallet</div></div>
+      <div class="kpi"><div class="lbl">Total P&amp;L (Live)</div><div class="val" id="hPnl">$0.00</div><div class="sub" id="hPnlSub">realized $0.00 · open $0.00</div></div>
+      <div class="kpi"><div class="lbl">Record</div><div class="val" id="hRec">0W–0L</div><div class="sub" id="hWinRate">0% win rate</div></div>
+      <div class="kpi"><div class="lbl">Open Positions</div><div class="val" id="hOpen">0</div><div class="sub" id="hTotalTrades">0 total trades</div></div>
+    </div>
+
+    <div class="card">
+      <div class="sec-h">
+        <div><div class="sec-t">Recent Trades</div><div class="sec-s">Your last five paper fills</div></div>
+        <button class="btn-sec" data-go="journal" style="padding:5px 10px;font-size:12px">Full journal</button>
+      </div>
+      <div id="hRecent"><div class="empty">No trades yet. Open the Live Trade terminal to place your first paper bet.</div></div>
+    </div>
+  </section>
+
+  <!-- ==================== VIEW 2: LIVE TRADE TERMINAL ==================== -->
+  <section id="view-trade" class="view">
+    <div id="app">
+      <div class="col">
+        <div class="card top">
+          <div>
+            <div class="lbl">BTC-USD · live</div>
+            <div id="price" class="big">&mdash;</div>
+            <div id="delta" class="sub">&nbsp;</div>
+          </div>
+          <div>
+            <div class="lbl">Target (strike)</div>
+            <div id="strike" class="mid-v">&mdash;</div>
+            <div id="strikeNote" class="tiny">&nbsp;</div>
+          </div>
+          <div class="ringwrap">
+            <div id="ring"><div id="cd">--:--</div></div>
+            <div class="tiny" id="closeAt">&nbsp;</div>
+          </div>
+        </div>
+
+        <div class="card chartcard">
+          <div class="chart-head">
+            <div><div class="sec-t" id="chartNow">LIVE</div><div class="chart-sub" id="chartMove">&nbsp;</div></div>
+            <div class="chart-legend"><span><i class="legend-live"></i>Price</span><span><i class="legend-strike"></i>Strike</span></div>
+          </div>
+          <canvas id="chart"></canvas>
+          <div class="cz"><button id="czIn" aria-label="Zoom in">+</button><button id="czOut" aria-label="Zoom out">&minus;</button><button id="czNow" hidden>Now</button></div>
+          <div class="chips" id="ranges">
+            <button data-r="5">5 min</button>
+            <button data-r="15" class="on">Window</button>
+            <button data-r="60">1 hour</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="two">
+            <button class="bet up" id="up" disabled><span class="bs">BUY UP</span><span id="upc">&mdash;</span><span class="tiny" id="upp">&nbsp;</span></button>
+            <button class="bet dn" id="down" disabled><span class="bs">BUY DOWN</span><span id="dnc">&mdash;</span><span class="tiny" id="dnp">&nbsp;</span></button>
+          </div>
+          <div class="stakes" id="stakes">
+            <span class="lbl" style="margin-right:2px">Stake $</span>
+            <button data-s="5">5</button>
+            <button data-s="10" class="on">10</button>
+            <button data-s="25">25</button>
+            <button data-s="50">50</button>
+            <input id="stake" type="number" min="1" step="1" value="10" inputmode="decimal" aria-label="Stake in dollars">
+          </div>
+          <div class="opts">
+            <label>Scalp +<input id="tp" type="number" min="1" max="40" step="1" value="5">&cent;</label>
+            <label>Entry limit<input id="entry" type="number" min="1" max="99" step="1" placeholder="ask">&cent;</label>
+            <label><input id="fee" type="checkbox" checked> Kalshi fees</label>
+          </div>
+          <div class="set-note">Paper money only. No real orders are ever placed.</div>
+        </div>
+
+        <div class="card">
+          <div class="sum">
+            <div><div class="lbl">Balance</div><b id="bal">$1,000.00</b></div>
+            <div><div class="lbl">P&amp;L</div><b id="pnl">$0.00</b><div class="tiny" id="pnls">&nbsp;</div></div>
+            <div><div class="lbl">Record</div><b id="rec">0W&ndash;0L</b></div>
+          </div>
+          <div class="tabs" style="margin-top:12px">
+            <button data-t="open" class="on">Open</button>
+            <button data-t="history">Settled</button>
+          </div>
+          <div id="list"><div class="empty">No open bets. Tap BUY UP or BUY DOWN.</div></div>
+        </div>
+      </div>
+
+      <div class="col">
+        <div class="card" id="callCard">
+          <div class="sec-h"><div><div class="sec-t">Call Maker</div><div class="sec-s" id="cmSub">Waiting for live data&hellip;</div></div><span class="chip" id="cmChip">&mdash;</span></div>
+          <div id="calls"><div class="empty">Waiting for live data&hellip;</div></div>
+        </div>
+
+        <div class="card" id="tellCard">
+          <div class="sec-h"><div><div class="sec-t">Entry &amp; Exit Teller</div><div class="sec-s" id="tellSub">Waiting for live data&hellip;</div></div><span class="chip" id="tellChip">&mdash;</span></div>
+          <div id="tell"><div class="empty">Waiting for live data&hellip;</div></div>
+        </div>
+
+        <div class="card" id="autoCard">
+          <div class="sec-h"><div><div class="sec-t">Auto Trader</div><div class="sec-s" id="autoSub">Off</div></div><input type="checkbox" class="sw" id="autoOn" aria-label="Auto trader on or off"></div>
+          <div id="auto"></div>
+        </div>
+
+        <div class="card" id="patCard">
+          <div class="sec-h"><div><div class="sec-t">Pattern Recognizer</div><div class="sec-s" id="patSub">Loading&hellip;</div></div><span class="chip" id="patChip">&mdash;</span></div>
+          <div id="pat"><div class="empty">Loading price history&hellip;</div></div>
+        </div>
+
+        <div class="card" id="boardCard">
+          <div class="sec-h"><div><div class="sec-t">Pattern Scoreboard</div><div class="sec-s" id="boardSub">Loading&hellip;</div></div><span class="chip" id="boardChip">&mdash;</span></div>
+          <div id="board"><div class="empty">Loading price history&hellip;</div></div>
+        </div>
+
+        <div class="card" id="whaleCard">
+          <div class="sec-h"><div><div class="sec-t">Whale Watch</div><div class="sec-s" id="whaleSub">Big Coinbase buys and sells</div></div><span class="chip" id="whaleChip">&mdash;</span></div>
+          <div id="whale"><div class="empty">Waiting for the live trade stream&hellip;</div></div>
+        </div>
+
+        <details class="card" id="settingsCard">
+          <summary>Settings</summary>
+          <div class="set">
+            <div class="set-g">Modules</div>
+            <label class="srow"><span>Call Maker<small>Win odds and hold vs scalp</small></span><input type="checkbox" class="sw" id="s_calls"></label>
+            <label class="srow"><span>Entry &amp; Exit Teller<small>GO / WAIT / STAY OUT verdicts</small></span><input type="checkbox" class="sw" id="s_tell"></label>
+            <label class="srow"><span>Pattern Recognizer</span><input type="checkbox" class="sw" id="s_pat"></label>
+            <label class="srow"><span>Pattern Scoreboard</span><input type="checkbox" class="sw" id="s_board"></label>
+            <label class="srow"><span>Whale Watch</span><input type="checkbox" class="sw" id="s_wcard"></label>
+
+            <div class="set-g">Signals</div>
+            <label class="srow"><span>Minimum edge<small>Cents per contract needed for GO</small></span><input type="number" id="s_edge" min="0.5" max="15" step="0.5"></label>
+            <label class="srow"><span>Pattern look-ahead<small>Minutes ahead to test patterns</small></span>
+              <select id="s_look"><option value="auto">Auto (time left)</option><option value="1">1 min</option><option value="2">2 min</option><option value="3">3 min</option><option value="5">5 min</option><option value="10">10 min</option><option value="15">15 min</option></select></label>
+            <label class="srow"><span>Minimum past cases<small>Fewer than this = &ldquo;too few to trust&rdquo;</small></span><input type="number" id="s_minn" min="3" max="40" step="1"></label>
+            <div class="set-sub">Patterns to track</div>
+            <div id="s_pats"></div>
+
+            <div class="set-g">Auto trader</div>
+            <label class="srow"><span>Max auto bets per window<small>1 to 12</small></span><input type="number" id="s_amax" min="1" max="12" step="1"></label>
+            <label class="srow"><span>Auto entry pullback<small>Cents below the recent ask before an entry</small></span><input type="number" id="s_adip" min="0" max="20" step="1"></label>
+            <label class="srow"><span>Auto cooldown (sec)<small>Minimum seconds between auto entries</small></span><input type="number" id="s_acool" min="0" max="300" step="1"></label>
+            <label class="srow"><span>Auto minimum time left (sec)<small>Do not open auto bets below this many seconds</small></span><input type="number" id="s_amin" min="10" max="300" step="5"></label>
+            <label class="srow"><span>Auto mode<small>How auto bets are placed and closed</small></span><select id="s_amode"><option value="signal">Signal picks (scalp or hold)</option><option value="scalp">Scalp only</option><option value="hold">Hold to the close</option><option value="trend">Trend follow (hold)</option><option value="late">Late entry (hold)</option></select></label>
+            <label class="srow"><span>Stop-loss (¢)<small>Sell if the bid falls this far below entry. 0 = off</small></span><input type="number" id="s_asl" min="0" max="60" step="1"></label>
+            <label class="srow"><span>Trailing stop (¢)<small>Sell if the bid drops this far from its peak. 0 = off</small></span><input type="number" id="s_atrail" min="0" max="60" step="1"></label>
+            <label class="srow"><span>Reversal exit ($)<small>Sell if BTC moves this far against your side. 0 = off</small></span><input type="number" id="s_arev" min="0" max="5000" step="5"></label>
+            <label class="srow"><span>Take-profit in hold modes (¢)<small>Gain at which hold modes sell early. 0 = hold to close</small></span><input type="number" id="s_atp" min="0" max="60" step="1"></label>
+            <label class="srow"><span>Trend lookback (min)<small>Trend follow only enters with BTC moving your way</small></span><input type="number" id="s_atrend" min="1" max="15" step="1"></label>
+            <label class="srow"><span>Late entry window (sec)<small>Late entry only opens bets with this many seconds left or fewer</small></span><input type="number" id="s_alate" min="30" max="600" step="10"></label>
+            <label class="srow"><span>Late entry min win chance (%)<small>Skip unless the model gives your side at least this</small></span><input type="number" id="s_alprob" min="55" max="99" step="1"></label>
+            <label class="srow"><span>Block entries against BTC<small>No bet on a side that is clearly losing to the strike</small></span><input type="checkbox" class="sw" id="s_aguard"></label>
+            <label class="srow"><span>Block threshold (σ)<small>Higher = only block when clearly losing</small></span><input type="number" id="s_aguardz" min="0" max="3" step="0.1"></label>
+            <label class="srow"><span>After a stop-out, wait for next window<small>Stops auto re-entering the same window</small></span><input type="checkbox" class="sw" id="s_astopw"></label>
+
+            <div class="set-g">Whale watch</div>
+            <label class="srow"><span>Whale size<small>Burst size in USD that counts as a whale</small></span><input type="number" id="s_whale" min="100000" max="100000000" step="50000"></label>
+
+            <div class="set-g">Risk guardrails</div>
+            <label class="srow"><span>Daily loss limit<small>Pause trading after losing this much today</small></span><input type="checkbox" class="sw" id="s_rlOn"></label>
+            <label class="srow"><span>Daily loss amount ($)</span><input type="number" id="s_rlAmt" min="5" step="5"></label>
+            <label class="srow"><span>Max open positions<small>0 = no cap</small></span><input type="number" id="s_maxOpen" min="0" max="20" step="1"></label>
+            <label class="srow"><span>Loss streak cooldown<small>Consecutive losses before pausing (0 = off)</small></span><input type="number" id="s_streakN" min="0" max="10" step="1"></label>
+            <label class="srow"><span>Cooldown length (min)</span><input type="number" id="s_streakMin" min="1" max="120" step="1"></label>
+
+            <div class="set-g">Chart</div>
+            <label class="srow"><span>Prediction arrow<small>Floats ahead of the chart and points to where the bot expects price at the close. Uses only past price movement</small></span><input type="checkbox" class="sw" id="s_cone"></label>
+            <label class="srow"><span>Pattern influence<small>0 = off, 1 = max. How much pattern signals tilt the arrow</small></span><input type="number" id="s_tilt" min="0" max="1" step="0.1"></label>
+            <label class="srow"><span>Sawtooth readout<small>Badge on the chart: snap-back count, current setup, arrow track record</small></span><input type="checkbox" class="sw" id="s_saw"></label>
+            <label class="srow"><span>Patterns nudge the odds<small>Lets pattern signals shift the UP/DOWN win chances a little, fading toward the close</small></span><input type="checkbox" class="sw" id="s_blend"></label>
+            <label class="srow"><span>Chart type</span><select id="s_charttype"><option value="area">Area</option><option value="line">Line</option><option value="candle">Candles</option></select></label>
+            <label class="srow"><span>Show strike line</span><input type="checkbox" class="sw" id="s_strike"></label>
+            <label class="srow"><span>Show grid</span><input type="checkbox" class="sw" id="s_grid"></label>
+            <label class="srow"><span>Show trade markers</span><input type="checkbox" class="sw" id="s_markers"></label>
+            <label class="srow"><span>Line width</span><input type="number" id="s_chartwidth" min="1" max="4" step="0.5"></label>
+            <label class="srow"><span>Chart height (px)</span><input type="number" id="s_chartheight" min="180" max="520" step="20"></label>
+
+            <div class="set-g">Appearance</div>
+            <label class="srow"><span>Theme</span><select id="s_theme"><option value="midnight">Midnight</option><option value="slate">Slate</option><option value="light">Light</option><option value="oled">OLED black</option></select></label>
+            <label class="srow"><span>UP colour</span><input type="color" id="s_upcolor"></label>
+            <label class="srow"><span>DOWN colour</span><input type="color" id="s_dncolor"></label>
+            <label class="srow"><span>Accent colour</span><input type="color" id="s_accent"></label>
+            <div><button class="btn2" id="s_colorreset" type="button">Reset colours to default</button></div>
+
+            <div class="set-g">Behaviour</div>
+            <label class="srow"><span>Confirm before selling<small>Tap twice to sell</small></span><input type="checkbox" class="sw" id="s_conf"></label>
+            <label class="srow"><span>Vibrate on buy</span><input type="checkbox" class="sw" id="s_vib"></label>
+            <label class="srow"><span>Keep screen awake</span><input type="checkbox" class="sw" id="s_wake"></label>
+            <label class="srow"><span>Starting balance ($)<small>Used by resets and new wallets</small></span><input type="number" id="s_bal" min="100" step="100"></label>
+
+            <div class="set-g">Recorder</div>
+            <label class="srow"><span>Recording<small>Cloud recorder logs prices and windows while the app is closed</small></span><input type="checkbox" class="sw" id="s_rec"></label>
+            <label class="srow"><span>Use saved windows in predictions<small>Blends past window results into volatility and the starting odds</small></span><input type="checkbox" class="sw" id="s_uhist"></label>
+            <div class="tiny" id="s_hstat" style="margin:0 2px 8px"></div>
+            <label class="srow"><span>Access token<small>The TOKEN secret you set in Cloudflare</small></span><input type="password" id="s_rtok" class="field" autocomplete="off"></label>
+            <div class="tiny" id="s_rstat">&mdash;</div>
+            <div><button class="btn2" id="s_rsync" type="button">Sync recorded windows</button></div>
+
+            <div class="set-g">Data</div>
+            <div>
+              <button class="btn2" id="export" type="button">Export trades CSV</button>
+              <button class="btn2" id="exportHist" type="button">Export window history</button>
+              <button id="resetBoard" type="button">Clear live records</button>
+              <button id="reset" type="button">Reset paper account</button>
+            </div>
+          </div>
+        </details>
+      </div>
+
+      <div class="foot">Paper trading only &middot; prices from Coinbase, quotes from Kalshi&rsquo;s public API &middot; not financial advice. Data stays in this browser.</div>
+    </div>
+  </section>
+
+  <!-- ==================== VIEW 3: JOURNAL & ANALYTICS ==================== -->
+  <section id="view-journal" class="view">
+    <div class="card">
+      <div class="sec-h">
+        <div><div class="sec-t">Trading Journal</div><div class="sec-s" id="jSubtitle">&mdash;</div></div>
+        <button class="btn-sec" id="jExportBtn" type="button" style="padding:6px 12px;font-size:12px">Export CSV</button>
+      </div>
+      <div class="kpi-grid cols-6">
+        <div class="kpi"><div class="lbl">Net P&amp;L</div><div class="val" id="jTotalPnl">$0.00</div></div>
+        <div class="kpi"><div class="lbl">Win rate</div><div class="val" id="jWinRate">0%</div></div>
+        <div class="kpi"><div class="lbl">Profit factor</div><div class="val" id="jProfitFactor">&mdash;</div></div>
+        <div class="kpi"><div class="lbl">Expectancy / trade</div><div class="val" id="jExpectancy">$0.00</div></div>
+        <div class="kpi"><div class="lbl">Total fees</div><div class="val" id="jTotalFees">$0.00</div></div>
+        <div class="kpi"><div class="lbl">Max drawdown</div><div class="val" id="jDrawdown">$0.00</div></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="sec-h"><div><div class="sec-t">Equity Curve</div><div class="sec-s">Balance after each closed trade</div></div><span class="chip" id="jEqChip">&mdash;</span></div>
+      <canvas id="eqChart"></canvas>
+      <div class="sec-s" style="margin-top:12px">Profit and loss per trade &middot; last 30 closed</div>
+      <div id="jBars"></div>
+    </div>
+
+    <div class="card">
+      <div class="sec-h"><div><div class="sec-t">Fee Drag</div><div class="sec-s">How much of your edge the fees eat</div></div></div>
+      <div class="kpi-grid">
+        <div class="kpi"><div class="lbl">Gross P&amp;L</div><div class="val" id="jGrossPnl">$0.00</div></div>
+        <div class="kpi"><div class="lbl">Fees paid</div><div class="val" id="jFeeDrag">$0.00</div></div>
+        <div class="kpi"><div class="lbl">Net P&amp;L</div><div class="val" id="jNetPnl">$0.00</div></div>
+        <div class="kpi"><div class="lbl">Fees &divide; gross</div><div class="val" id="jFeeRatio">&mdash;</div></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="sec-h"><div><div class="sec-t">Entry Timing</div><div class="sec-s">Results by how much time was left when you bought</div></div></div>
+      <table class="bkt-table">
+        <thead><tr><th>Time left</th><th class="r">Trades</th><th class="r">Win %</th><th class="r">Net</th></tr></thead>
+        <tbody id="jBuckets"></tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <div class="sec-h">
+        <div><div class="sec-t">Trade Log &amp; Notes</div><div class="sec-s">Filter fills, review provenance, and save local notes</div></div>
+        <input id="jSearch" class="field" type="search" placeholder="Search notes, tags, side…" style="max-width:220px">
+      </div>
+      <div class="toolbar">
+        <div class="chips" id="jFilters" style="margin-top:0">
+          <button data-jf="all" class="on">All</button>
+          <button data-jf="manual">Manual</button>
+          <button data-jf="auto">Auto</button>
+          <button data-jf="UP">UP</button>
+          <button data-jf="DOWN">DOWN</button>
+          <button data-jf="won">Won</button>
+          <button data-jf="lost">Lost</button>
+          <button data-jf="sold">Sold</button>
+        </div>
+      </div>
+      <div id="jList"><div class="empty">No trades yet.</div></div>
+    </div>
+  </section>
+
+  <!-- ==================== VIEW 4: PLUGINS & INTEGRATIONS ==================== -->
+  <section id="view-plugins" class="view">
+    <div class="card">
+      <div class="sec-h">
+        <div><div class="sec-t">Data Feeds &amp; Connectors</div><div class="sec-s">Live market sources powering pricing and settlement</div></div>
+      </div>
+      <div class="pg-grid">
+        <div class="pg-card">
+          <div class="pg-head">
+            <div style="display:flex;gap:10px;align-items:center"><div class="pg-ico">📡</div><div><b>Coinbase Exchange</b><div class="tiny" id="pgCbStatus">Connecting…</div></div></div>
+            <span class="chip" id="pgCbChip">poll</span>
+          </div>
+          <div class="pg-desc">Streams BTC-USD ticker ticks, 1-minute candles, and match fills for Whale Watch.<div class="tiny" id="pgCbLat" style="margin-top:6px">Waiting…</div></div>
+          <div class="pg-foot"><span class="tiny">WebSocket + REST</span><button class="btn-sec" id="pgCbReconnect" style="padding:5px 10px;font-size:12px">Reconnect</button></div>
+        </div>
+        <div class="pg-card">
+          <div class="pg-head">
+            <div style="display:flex;gap:10px;align-items:center"><div class="pg-ico">🏛️</div><div><b>Kalshi Public API</b><div class="tiny" id="pgKsStatus">Checking…</div></div></div>
+            <span class="chip" id="pgKsChip">idle</span>
+          </div>
+          <div class="pg-desc">Fetches live <code>KXBTC15M</code> strikes, quotes, and official settlements when reachable.<div class="tiny" id="pgKsLat" style="margin-top:6px">Never</div></div>
+          <div class="pg-foot"><span class="tiny">Read-only</span><button class="btn-sec" id="pgKsRefresh" style="padding:5px 10px;font-size:12px">Refresh</button></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="sec-h">
+        <div><div class="sec-t">Built-in Analysis Modules</div><div class="sec-s">Toggle modules visible inside the Live Trade terminal</div></div>
+      </div>
+      <div class="pg-grid" id="pgModules"></div>
+    </div>
+
+    <div class="card">
+      <div class="sec-h">
+        <div><div class="sec-t">Local Webhook Alert</div><div class="sec-s">Send rate-limited notifications from your browser to Discord/Telegram</div></div>
+      </div>
+      <div class="pg-grid">
+        <div class="pg-card">
+          <div class="pg-head">
+            <div style="display:flex;gap:10px;align-items:center"><div class="pg-ico">💬</div><div><b>Discord / Telegram Webhook</b><div class="tiny" id="intHookState">Not configured</div></div></div>
+            <span class="chip a">local</span>
+          </div>
+          <div class="pg-desc">Triggers on trade fills, settlements, or manual dry-run tests. Rate-limited to prevent alert spam during rapid auto-trader scalps.</div>
+          <div class="pg-foot">
+            <button class="btn-sec" id="pgTestHookBtn" style="padding:5px 10px;font-size:12px">Test Payload</button>
+            <button class="btn-sec" data-modal="modalWebhook" style="padding:5px 10px;font-size:12px">Configure</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== VIEW 5: ACCOUNT & SOLO WORKSPACE ==================== -->
+  <section id="view-account" class="view">
+    <div class="acc-grid">
+      <div class="card" style="display:flex;flex-direction:column;gap:14px">
+        <div style="display:flex;gap:12px;align-items:center">
+          <div class="avatar" id="accAvatar">TR</div>
+          <div style="min-width:0;flex:1">
+            <div style="font-size:18px;font-weight:800" id="accName">Solo Trader</div>
+            <div class="tiny" id="accHandle">Local-only workspace · schemaVersion 2</div>
+            <div style="margin-top:6px"><span class="chip g">Single-User Local Mode</span></div>
+          </div>
+        </div>
+        <div class="srow" style="padding:8px 0 0">
+          <span>Display Name<small>Saved locally on this device</small></span>
+          <input id="accNameInput" class="field" type="text" placeholder="Your name" style="max-width:170px">
+        </div>
+        <div class="set-note">All wallets, trade notes, settings, and live records stay 100% in your browser's localStorage. Export a JSON backup anytime to move between devices.</div>
+      </div>
+
+      <div class="card" style="display:flex;flex-direction:column;gap:10px">
+        <div class="sec-h" style="margin-bottom:2px">
+          <div><div class="sec-t">Paper Wallets</div><div class="sec-s">Isolated balances and trade histories stored locally</div></div>
+          <button class="btn-pri" id="createWalletBtn" style="padding:6px 12px;font-size:12px">+ Create Wallet</button>
+        </div>
+        <div id="walletList" style="display:flex;flex-direction:column;gap:8px"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="sec-h"><div><div class="sec-t">Appearance &amp; Data Management</div><div class="sec-s">Quick theme switcher and backups</div></div></div>
+      <div class="srow" style="border-top:0">
+        <span>Theme</span>
+        <select id="accTheme" class="field">
+          <option value="midnight">Midnight</option>
+          <option value="slate">Slate</option>
+          <option value="light">Light</option>
+          <option value="oled">OLED black</option>
+        </select>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+        <button class="btn-sec" id="accExportJson">Export JSON Backup</button>
+        <button class="btn-sec" id="accImportJsonBtn">Import JSON Backup</button>
+        <input id="accImportFile" type="file" accept="application/json" hidden>
+        <button class="btn-sec" id="accExportCsv">Export Trades CSV</button>
+        <button class="btn-danger" id="accResetWallet" style="margin-top:0">Reset Active Wallet</button>
+      </div>
+    </div>
+  </section>
+</div>
+
+<!-- MOBILE BOTTOM NAV -->
+<nav class="nav-mobile" id="navMobile" aria-label="Mobile navigation">
+  <button class="nav-m-btn on" data-view="home"><span class="ico">🏠</span>Home</button>
+  <button class="nav-m-btn" data-view="trade"><span class="ico">📈</span>Trade</button>
+  <button class="nav-m-btn" data-view="journal"><span class="ico">📓</span>Journal</button>
+  <button class="nav-m-btn" data-view="plugins"><span class="ico">🔌</span>Plugins</button>
+  <button class="nav-m-btn" data-view="account"><span class="ico">👤</span>Account</button>
+</nav>
+
+<!-- MODAL: AUTH (RELEASE-READY MOCKUP) -->
+<div class="modal-bg" id="modalAuth">
+  <div class="modal">
+    <div class="m-head"><h3>Account Sign In</h3><button class="m-close" data-close="modalAuth">&times;</button></div>
+    <div class="tiny">Preview of your future public login flow. Cloud sync is not connected yet, so this saves a local session flag on your device.</div>
+    <input id="authEmail" class="field" type="email" placeholder="Email address">
+    <input id="authPass" class="field" type="password" placeholder="Password">
+    <button class="btn-pri" id="authSubmitBtn">Sign In / Create Local Session</button>
+    <button class="btn-sec" id="authGoogleBtn">Continue with Google (Mock)</button>
+  </div>
+</div>
+
+<!-- MODAL: WEBHOOK CONFIG -->
+<div class="modal-bg" id="modalWebhook">
+  <div class="modal">
+    <div class="m-head"><h3>Discord / Telegram Webhook</h3><button class="m-close" data-close="modalWebhook">&times;</button></div>
+    <div class="tiny">Paste a webhook URL to send local alerts. Saved strictly in your browser's localStorage.</div>
+    <input id="webhookUrl" class="field" type="url" placeholder="https://discord.com/api/webhooks/...">
+    <label class="srow" style="border-top:0;padding:4px 0"><span>Enable Alert Hook</span><input type="checkbox" class="sw" id="webhookOn"></label>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button class="btn-sec" data-close="modalWebhook">Cancel</button>
+      <button class="btn-pri" id="webhookSaveBtn">Save</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
