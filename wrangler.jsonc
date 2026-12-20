@@ -5,6 +5,6 @@
   "assets": { "directory": "./", "run_worker_first": ["/api/*"] },
   "triggers": { "crons": ["* * * * *"] },
   "d1_databases": [
-    { "binding": "DB", "database_name": "btc15", "database_id": "PASTE-YOUR-D1-ID-HERE" }
+    { "binding": "DB", "database_name": "btc15", "database_id": "5b4f45db-b89f-4af7-a873-a706a539e66b" }
   ]
 }
