@@ -2883,19 +2883,24 @@ function maybeAutoAskAI(now) {
 // falls back to calling the endpoint directly from the client.
 async function runAutoAI(now) {
   if (!PROF.aiOn || !PROF.aiEndpoint) return null;
+  if (AI.busy) return null;
+  if (AI.autoWindow === S.close) return null;               // one call per 15-minute window
+  if (AI.lastAutoAt && now - AI.lastAutoAt < 30) return null; // hard floor between calls
   const m = model(now);
   if (!m) return null;
-  if (AI.busy) return null;
+  AI.autoWindow = S.close;
+  AI.lastAutoAt = now;
+  AI.busy = true;
   try {
     const data = await callAIViaWorker(m, now);
-    if (data && data.err) { AI.err = data.err; renderAI(); return null; }
+    if (data && data.err) { AI.err = data.err; return null; }
     if (!data || !data.call) return null;
-    AI.busy = false; AI.err = "";
+    AI.err = "";
     AI.last = {call: data.call, confidence: clamp(parseInt(data.confidence, 10) || 50, 0, 100), reason: String(data.reason || "").slice(0, 180), at: nowS(), close: S.close};
     AI.lastWindow = S.close;
-    renderAI();
     return AI.last;
   } catch (_) { return null; }
+  finally { AI.busy = false; renderAI(); }
 }
 async function askAI(manual) {
   const now = nowS(), m = model(now);
