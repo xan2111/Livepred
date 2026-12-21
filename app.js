@@ -2948,10 +2948,11 @@ async function callAIViaWorker(m, now) {
   const model = PROF.aiModel || "gpt-4o-mini";
   const apiKey = PROF.aiApiKey || "";
   const snap = buildAiPrompt(m, now);
+  const token = localStorage.getItem("btc15_rec_token") || "";
   try {
     const res = await fetch("/api/ai-call", {
       method: "POST",
-      headers: {"Content-Type": "application/json"},
+      headers: {"Content-Type": "application/json", "Authorization": "Bearer " + token},
       body: JSON.stringify({
         endpoint,
         model,
@@ -2973,6 +2974,19 @@ async function callAIViaWorker(m, now) {
   }
 }
 
+// Push the AI config to the Worker so its cron can poll while the tab is closed.
+async function syncAiConfigToWorker() {
+  const token = localStorage.getItem("btc15_rec_token") || "";
+  if (!token || !PROF.aiEndpoint) return;
+  try {
+    await fetch("/api/ai-config", {
+      method: "POST",
+      headers: {"Content-Type": "application/json", "Authorization": "Bearer " + token},
+      body: JSON.stringify({endpoint: PROF.aiEndpoint, model: PROF.aiModel, apiKey: PROF.aiApiKey, on: !!PROF.aiOn})
+    });
+  } catch (_) {}
+}
+
 if ($("#aiAskBtn")) $("#aiAskBtn").onclick = () => askAI(true);
 if ($("#pgTestAiBtn")) $("#pgTestAiBtn").onclick = () => askAI(true);
 if ($("#aiSaveBtn")) $("#aiSaveBtn").onclick = () => {
@@ -2990,6 +3004,7 @@ if ($("#aiSaveBtn")) $("#aiSaveBtn").onclick = () => {
   PROF.aiOn = !!$("#aiOn").checked;
   PROF.aiAutoPoll = !!$("#aiAutoPoll").checked;
   saveProf();
+  syncAiConfigToWorker();
   $("#modalAI").classList.remove("open");
   renderAI();
   toast("AI Prediction API saved locally");
