@@ -119,9 +119,10 @@
         <div class="card chartcard">
           <div class="chart-head">
             <div><div class="sec-t" id="chartNow">LIVE</div><div class="chart-sub" id="chartMove">&nbsp;</div></div>
-            <div class="chart-legend"><span><i class="legend-live"></i>Price</span><span><i class="legend-strike"></i>Strike</span></div>
+            <div class="chart-legend"><span><i class="legend-live"></i>Price</span><span><i class="legend-strike"></i>Strike</span><span id="legendPred"><i class="legend-pred"></i>Predicted candles</span></div>
           </div>
           <canvas id="chart"></canvas>
+          <div class="tiny prediction-status" id="predictionStatus">Waiting for saved BTC windows…</div>
           <div class="cz"><button id="czIn" aria-label="Zoom in">+</button><button id="czOut" aria-label="Zoom out">&minus;</button><button id="czNow" hidden>Now</button></div>
           <div class="chips" id="ranges">
             <button data-r="5">5 min</button>
@@ -177,6 +178,20 @@
           <div id="tell"><div class="empty">Waiting for live data&hellip;</div></div>
         </div>
 
+        <div class="card" id="coachCard">
+          <div class="sec-h"><div><div class="sec-t">Trade Coach</div><div class="sec-s">Plain-English explanation · paper trading only</div></div><span class="chip">LEARN</span></div>
+          <div class="tiny" id="tradeCoachText">Waiting for live BTC data…</div>
+        </div>
+
+        <div class="card" id="aiCard">
+          <div class="sec-h"><div><div class="sec-t">AI Prediction Advisor</div><div class="sec-s" id="aiSub">Not configured · optional model boost</div></div><span class="chip" id="aiChip">OFF</span></div>
+          <div id="aiBody" class="tiny" style="line-height:1.5">Connect an OpenAI-compatible API endpoint in <b>Plugins → AI Prediction API</b> to blend external AI reasoning with live odds and patterns.</div>
+          <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">
+            <button class="btn-sec" id="aiAskBtn" type="button" style="padding:5px 10px;font-size:12px">Ask AI Now</button>
+            <button class="btn-sec" data-modal="modalAI" type="button" style="padding:5px 10px;font-size:12px">Configure</button>
+          </div>
+        </div>
+
         <div class="card" id="autoCard">
           <div class="sec-h"><div><div class="sec-t">Auto Trader</div><div class="sec-s" id="autoSub">Off</div></div><input type="checkbox" class="sw" id="autoOn" aria-label="Auto trader on or off"></div>
           <div id="auto"></div>
@@ -207,6 +222,8 @@
             <label class="srow"><span>Pattern Scoreboard<small>Live graded hit rates</small></span><input type="checkbox" class="sw" id="s_board"></label>
             <label class="srow"><span>Whale Watch<small>Large Coinbase buy/sell bursts</small></span><input type="checkbox" class="sw" id="s_wcard"></label>
             <label class="srow"><span>Auto Trader card<small>Show the auto module in the side panel</small></span><input type="checkbox" class="sw" id="s_showAuto"></label>
+            <label class="srow"><span>Trade Coach<small>Plain-English window explanation</small></span><input type="checkbox" class="sw" id="s_showCoach"></label>
+            <label class="srow"><span>AI Prediction Advisor<small>Optional external model card</small></span><input type="checkbox" class="sw" id="s_showAI"></label>
             <label class="srow"><span>Compact module cards<small>Tighter padding in the side panel</small></span><input type="checkbox" class="sw" id="s_compactMod"></label>
             <label class="srow"><span>Start modules collapsed<small>New sessions open modules folded</small></span><input type="checkbox" class="sw" id="s_startCollapsed"></label>
             <div style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 10px">
@@ -260,6 +277,7 @@
 
             <div class="set-g">Chart overlays</div>
             <label class="srow"><span>Prediction arrow<small>Points to expected price at the close</small></span><input type="checkbox" class="sw" id="s_cone"></label>
+            <label class="srow"><span>Predicted candles<small>Model-generated next-window overlay</small></span><input type="checkbox" class="sw" id="s_predcand"></label>
             <label class="srow"><span>Pattern influence<small>0 = off, 1 = max tilt on the arrow</small></span><input type="number" id="s_tilt" min="0" max="1" step="0.1"></label>
             <label class="srow"><span>Sawtooth readout<small>Snap-back badge on the chart</small></span><input type="checkbox" class="sw" id="s_saw"></label>
             <label class="srow"><span>Patterns nudge the odds<small>Shift UP/DOWN chances slightly</small></span><input type="checkbox" class="sw" id="s_blend"></label>
@@ -481,6 +499,17 @@
             <button class="btn-sec" data-modal="modalWebhook" style="padding:5px 10px;font-size:12px">Configure</button>
           </div>
         </div>
+        <div class="pg-card">
+          <div class="pg-head">
+            <div style="display:flex;gap:10px;align-items:center"><div class="pg-ico">🧠</div><div><b>AI Prediction API</b><div class="tiny" id="intAiState">Not configured</div></div></div>
+            <span class="chip a">BYO key</span>
+          </div>
+          <div class="pg-desc">Connect any OpenAI-compatible chat completions endpoint (OpenAI, OpenRouter, Ollama, LM Studio, or your own proxy). Sends a live market snapshot and returns a structured UP / DOWN / WAIT call with confidence and rationale.</div>
+          <div class="pg-foot">
+            <button class="btn-sec" id="pgTestAiBtn" style="padding:5px 10px;font-size:12px">Test AI Call</button>
+            <button class="btn-sec" data-modal="modalAI" style="padding:5px 10px;font-size:12px">Configure</button>
+          </div>
+        </div>
       </div>
     </div>
   </section>
@@ -554,8 +583,8 @@
     <div class="tiny">Preview of your future public login flow. Cloud sync is not connected yet, so this saves a local session flag on your device.</div>
     <input id="authEmail" class="field" type="email" placeholder="Email address">
     <input id="authPass" class="field" type="password" placeholder="Password">
-    <button class="btn-pri" id="authSubmitBtn">Sign In / Create Local Session</button>
-    <button class="btn-sec" id="authGoogleBtn">Continue with Google (Mock)</button>
+    <button class="btn-pri" id="authSubmitBtn" type="button">Save Local Session</button>
+    <button class="btn-sec" id="authGoogleBtn" type="button">Continue as Solo Trader</button>
   </div>
 </div>
 
@@ -569,6 +598,27 @@
     <div style="display:flex;gap:8px;justify-content:flex-end">
       <button class="btn-sec" data-close="modalWebhook">Cancel</button>
       <button class="btn-pri" id="webhookSaveBtn">Save</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: AI PREDICTION API CONFIG -->
+<div class="modal-bg" id="modalAI">
+  <div class="modal">
+    <div class="m-head"><h3>AI Prediction API</h3><button class="m-close" data-close="modalAI">&times;</button></div>
+    <div class="tiny">OpenAI-compatible endpoint (e.g. <code>https://api.openai.com/v1/chat/completions</code> or local <code>http://localhost:11434/v1/chat/completions</code>). API key stays strictly in your browser&rsquo;s localStorage and is never included in JSON backups.</div>
+    <div class="tiny" style="margin-top:6px">Browser CORS can block OpenAI-compatible hosts. If calls fail, use local Ollama/LM Studio or a small HTTPS proxy that forwards requests.</div>
+    <label class="tiny" for="aiEndpoint">Endpoint URL</label>
+    <input id="aiEndpoint" class="field" type="url" placeholder="https://api.openai.com/v1/chat/completions" style="max-width:none">
+    <label class="tiny" for="aiModel">Model name</label>
+    <input id="aiModel" class="field" type="text" placeholder="gpt-4o-mini" style="max-width:none">
+    <label class="tiny" for="aiApiKey">API Key (optional for local Ollama/LM Studio)</label>
+    <input id="aiApiKey" class="field" type="password" autocomplete="off" placeholder="sk-..." style="max-width:none">
+    <label class="srow" style="border-top:0;padding:4px 0"><span>Enable AI Advisor</span><input type="checkbox" class="sw" id="aiOn"></label>
+    <label class="srow" style="border-top:0;padding:4px 0"><span>Auto-poll on each new window</span><input type="checkbox" class="sw" id="aiAutoPoll"></label>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button class="btn-sec" data-close="modalAI" type="button">Cancel</button>
+      <button class="btn-pri" id="aiSaveBtn" type="button">Save</button>
     </div>
   </div>
 </div>

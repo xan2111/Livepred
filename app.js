@@ -42,36 +42,51 @@ let W = loadWallets();
 let activeWallet = W.list.find(x => x.id === W.activeId) || W.list[0];
 let A = activeWallet.data;
 
+let _storageWarned = false;
+function warnStorage(e) {
+  if (_storageWarned) return;
+  _storageWarned = true;
+  setTimeout(() => { _storageWarned = false; }, 10000);
+  try { toast("Storage full or blocked — export a backup (" + (e && e.name ? e.name : "error") + ")"); } catch (_) {}
+}
 const save = () => {
   activeWallet.data = A;
   W.schemaVersion = SCHEMA_VERSION;
   try {
     localStorage.setItem(WKEY, JSON.stringify(W));
     if (activeWallet.id === "main") localStorage.setItem(KEY, JSON.stringify(A));
-  } catch (e) {}
+  } catch (e) { warnStorage(e); }
 };
 
 // Local single-user profile & webhook preferences
 const loadProfile = () => {
-  try { const p = JSON.parse(localStorage.getItem(PKEY)); if (p) return Object.assign({name: "Solo Trader", webhookUrl: "", webhookOn: false}, p); } catch (e) {}
-  return {name: "Solo Trader", webhookUrl: "", webhookOn: false};
+  const def = {name: "Solo Trader", webhookUrl: "", webhookOn: false, aiEndpoint: "", aiModel: "gpt-4o-mini", aiApiKey: "", aiOn: false, aiAutoPoll: false};
+  try { const p = JSON.parse(localStorage.getItem(PKEY)); if (p) return Object.assign(def, p); } catch (e) {}
+  return def;
 };
 let PROF = loadProfile();
-const saveProf = () => { try { localStorage.setItem(PKEY, JSON.stringify(PROF)); } catch (e) {} };
+const saveProf = () => { try { localStorage.setItem(PKEY, JSON.stringify(PROF)); } catch (e) { warnStorage(e); } };
 
 const SKEY = "btc15_settings_v1";
-const ST = Object.assign({showCalls: true, showPat: true, look: "auto", minN: 8, confirmSell: true, vibrate: true, wake: true, startBal: 1000, pats: {}, showBoard: true, showTell: true, minEdge: 3, auto: false, autoMax: 4, autoDip: 2, autoCooldown: 25, autoMinLeft: 45, autoMode: "signal", autoSL: 0, autoTrail: 0, autoRev: 0, autoTP: 0, autoTrendMin: 3, autoLateSec: 150, autoLateProb: 80, autoGuard: true, autoGuardZ: 0.5, autoStopWait: true, useHist: true, autoMinPw: 0, autoStakePct: 0, useCalib: true, memFrom: 0, fps: 30, bgUrl: "", bgDim: 45, bgBlur: 0, bgFit: "cover", cardAlpha: 100, cc: false, arrowUp: "#2ee59d", arrowDn: "#ff5a5f", arrowFontColor: "#ffffff", lineColor: "#ffffff", strikeColor: "#f7931a", gridColor: "#1c2733", axisColor: "#8593a3", tagText: "#081018", arrowSize: 100, arrowFont: 11, fillAlpha: 24, axisSize: 11, strikeWidth: 1.5, strikeStyle: "dash", arrowLabel: false, showMom: true, momZ: 1.5, autoMomBlock: false, ghost: true, ghostMin: 15, ghostColor: "#b388ff", ghostFit: true,
+const ST = Object.assign({showCalls: true, showPat: true, look: "auto", minN: 8, confirmSell: true, vibrate: true, wake: true, startBal: 1000, pats: {}, showBoard: true, showTell: true, minEdge: 3, auto: false, autoMax: 6, autoDip: 0, autoCooldown: 12, autoMinLeft: 45, autoMode: "signal", autoSL: 0, autoTrail: 0, autoRev: 0, autoTP: 0, autoTrendMin: 3, autoLateSec: 150, autoLateProb: 80, autoGuard: true, autoGuardZ: 0.5, autoStopWait: true, useHist: true, autoMinPw: 0, autoStakePct: 0, useCalib: true, memFrom: 0, fps: 30, bgUrl: "", bgDim: 45, bgBlur: 0, bgFit: "cover", cardAlpha: 100, cc: false, arrowUp: "#2ee59d", arrowDn: "#ff5a5f", arrowFontColor: "#ffffff", lineColor: "#ffffff", strikeColor: "#f7931a", gridColor: "#1c2733", axisColor: "#8593a3", tagText: "#081018", arrowSize: 100, arrowFont: 11, fillAlpha: 24, axisSize: 11, strikeWidth: 1.5, strikeStyle: "dash", arrowLabel: false, showMom: true, momZ: 1.5, autoMomBlock: false, ghost: true, ghostMin: 15, ghostColor: "#b388ff", ghostFit: true,
   showWhale: true, whale: 500000, collapsed: {},
   theme: "midnight", upColor: "#2ee59d", dnColor: "#ff5a5f", accentColor: "#f7931a",
   chartType: "area", chartStrike: true, chartGrid: true, chartMarkers: true, chartWidth: 2, chartHeight: 300,
   dailyLossOn: false, dailyLossLimit: 50, maxOpenPos: 0, lossStreakN: 0, lossStreakMin: 15, cooldownUntil: 0,
-  showAuto: true, compactMod: false, startCollapsed: false, patConf: true, showKdiff: true, autoTape: true, whaleChips: true,
+  showAuto: true, showCoach: true, showAI: true, compactMod: false, startCollapsed: false, patConf: true, showKdiff: true, autoTape: true, whaleChips: true,
   crosshair: true, winShade: true, ocMarks: true, uiCustom: false,
   candleUp: "#2ee59d", candleDn: "#ff5a5f", winShadeColor: "#8593a3", crosshairColor: "#ffffff",
   bgColor: "", cardColor: "", txtColor: "", mutColor: "", borderColor: "", sideColor: "", btnUpColor: "", btnDnColor: "",
-  reduceMotion: false, showCone: true, showSaw: true, patBlend: true, tilt: 0.5}, (() => { try { return JSON.parse(localStorage.getItem(SKEY)) || {}; } catch (e) { return {}; } })());
+  reduceMotion: false, showCone: true, showSaw: true, showPred: true, patBlend: true, tilt: 0.5}, (() => { try { return JSON.parse(localStorage.getItem(SKEY)) || {}; } catch (e) { return {}; } })());
 let curView = (() => { try { return localStorage.getItem(VKEY) || "home"; } catch (e) { return "home"; } })();
-function saveST() { try { localStorage.setItem(SKEY, JSON.stringify(ST)); } catch (e) {} }
+function saveST() { try { localStorage.setItem(SKEY, JSON.stringify(ST)); } catch (e) { warnStorage(e); } }
+// One-time migration: only replace the untouched old defaults, never user-customized values.
+if (!ST.autoFreqUpgrade) {
+  if (ST.autoMax === 4) ST.autoMax = 6;
+  if (ST.autoDip === 2) ST.autoDip = 0;
+  if (ST.autoCooldown === 25) ST.autoCooldown = 12;
+  ST.autoFreqUpgrade = true; saveST();
+}
 function setView(v) {
   if (!["home","trade","journal","plugins","account"].includes(v)) v = "home";
   curView = v;
@@ -263,7 +278,7 @@ function histRecompute() {
 }
 const PRESETS = {
   conservative: {autoMode: "hold", autoMax: 2, autoDip: 3, autoCooldown: 60, autoMinLeft: 90, autoSL: 8, autoTrail: 6, autoRev: 0, autoGuard: true, autoGuardZ: 0.4, autoStopWait: true, autoMinPw: 60},
-  balanced: {autoMode: "signal", autoMax: 4, autoDip: 2, autoCooldown: 25, autoMinLeft: 45, autoSL: 0, autoTrail: 0, autoRev: 0, autoTP: 0, autoGuard: true, autoGuardZ: 0.5, autoStopWait: true, autoMinPw: 0, autoStakePct: 0},
+  balanced: {autoMode: "signal", autoMax: 6, autoDip: 0, autoCooldown: 12, autoMinLeft: 45, autoSL: 0, autoTrail: 0, autoRev: 0, autoTP: 0, autoGuard: true, autoGuardZ: 0.5, autoStopWait: true, autoMinPw: 0, autoStakePct: 0},
   aggressive: {autoMode: "scalp", autoMax: 8, autoDip: 0, autoCooldown: 10, autoMinLeft: 20, autoSL: 0, autoTrail: 0, autoRev: 0, autoGuard: false, autoStopWait: false, autoMinPw: 0}};
 function memStatus() {
   const e = $("#s_mstat"); if (!e) return; const c = calib();
@@ -277,6 +292,81 @@ function memReset(w) {
   if (w === "pat" || w === "all") { PB.stats = {}; PB.pend = []; PB.seen = {}; savePB(); WH.stats = {buy: {w: 0, l: 0}, sell: {w: 0, l: 0}}; WH.pend = []; WH.seen = 0; saveWH(); }
   histStatus(); memStatus(); toast("Memory reset: " + names[w]);
 }
+// ---------- saved-window bootstrap forecast (synthetic OHLC candles) ----------
+const PRED_KEY = "btc15_window_prediction_v1", PRED_SCORE_KEY = "btc15_window_prediction_scores_v1";
+let PRED = null, PRED_SCORES = [];
+try { PRED = JSON.parse(localStorage.getItem(PRED_KEY) || "null"); if (!PRED || !Number.isFinite(+PRED.for) || !Array.isArray(PRED.candles) || PRED.candles.length !== 15 || PRED.candles.some(c => !c || ![c.t,c.o,c.c,c.h,c.l].every(Number.isFinite))) PRED = null; } catch (e) { PRED = null; }
+try { PRED_SCORES = JSON.parse(localStorage.getItem(PRED_SCORE_KEY) || "[]"); if (!Array.isArray(PRED_SCORES)) PRED_SCORES = []; } catch (e) { PRED_SCORES = []; }
+function buildWindowPrediction(start, anchor) {
+  const rows = WH2.rows.filter(w => Array.isArray(w.path) && w.path.length >= 12 && w.path[0] > 0 && w.path.every(v => v == null || (isFinite(v) && v > 0))).slice(-400);
+  if (rows.length < 8 || !(anchor > 0)) return null;
+  const usable = rows.map(w => {
+    const path = w.path.slice(0,16), base = path.find(v => v != null && v > 0);
+    if (!base || path.filter(v => v != null).length < 12) return null;
+    const ret = path.map(v => v == null ? null : Math.log(v / base));
+    // Fill isolated missing minutes by carrying the most recent known return forward.
+    for (let i=0;i<ret.length;i++) if (ret[i] == null) ret[i] = i ? ret[i-1] : 0;
+    return {w, ret};
+  }).filter(Boolean);
+  if (!usable.length) return null;
+  // Compare the current window's observed partial path to historical opening segments.
+  const livePath = S.open != null ? pathOf(S.open) : null;
+  const liveRet = livePath ? livePath.map(v => v == null ? null : Math.log(v / (livePath.find(x => x != null) || anchor))) : null;
+  const scored = usable.map(x => {
+    let err = 0, n = 0;
+    if (liveRet) for (let i = 1; i < Math.min(6, liveRet.length, x.ret.length); i++) if (liveRet[i] != null) { err += (liveRet[i] - x.ret[i]) ** 2; n++; }
+    return {ret:x.ret, score:n ? err/n : 0.000001, close:x.w.close};
+  }).sort((a,b) => a.score-b.score || b.close-a.close).slice(0, Math.min(18, usable.length));
+  const weights = scored.map(x => 1 / Math.max(x.score, 1e-7));
+  const sw = weights.reduce((a,b)=>a+b,0), curve = [];
+  for (let i=0;i<16;i++) {
+    let v=0, wt=0;
+    scored.forEach((x,j)=>{ if (x.ret[i] != null) { v += x.ret[i]*weights[j]; wt += weights[j]; } });
+    curve.push(wt ? v/wt : (curve[i-1] || 0));
+  }
+  // Scale historical shape to current realized volatility; never claim a point forecast is certain.
+  const histVol = Math.sqrt(curve.slice(1).reduce((a,v,i)=>a+(v-curve[i])**2,0)/15);
+  const liveVol = Math.max(SIG()*Math.sqrt(60), 0.00002);
+  const scale = clamp(liveVol / Math.max(histVol, 0.00002), 0.55, 1.8);
+  const candles=[]; let prev=anchor;
+  for(let i=0;i<15;i++) {
+    const raw = (curve[i+1]-curve[i])*scale;
+    const close = prev * Math.exp(raw);
+    const spread = Math.max(Math.abs(raw)*0.35, liveVol*0.22);
+    const high = Math.max(prev,close)*Math.exp(spread), low = Math.min(prev,close)*Math.exp(-spread);
+    candles.push({t:start+i*60,o:prev,c:close,h:high,l:low}); prev=close;
+  }
+  const dispersion = scored.reduce((a,x)=>a+x.score,0)/scored.length;
+  return {for:start, created:nowS(), anchor, candles, sample:usable.length, neighbors:scored.length,
+    confidence:clamp((usable.length/80)*Math.exp(-dispersion*2e7),0.12,0.72), method:"historical-window bootstrap"};
+}
+function scoreWindowPrediction(actualStart) {
+  if (!PRED || PRED.for !== actualStart || !Array.isArray(PRED.candles)) return;
+  const actual = pathOf(actualStart); if (!actual) return;
+  const forecast = [PRED.anchor].concat(PRED.candles.map(c=>c.c));
+  const pairs=[]; for(let i=1;i<16;i++) if(actual[i]!=null && forecast[i]!=null) pairs.push({a:actual[i],f:forecast[i]});
+  if (pairs.length >= 10) {
+    const mae = pairs.reduce((s,x)=>s+Math.abs(x.a-x.f)/x.a,0)/pairs.length;
+    const actualDir = actual[15] >= actual[0] ? 1 : -1, predDir = forecast[15] >= forecast[0] ? 1 : -1;
+    PRED_SCORES.push({t:actualStart,mae,dir:actualDir===predDir?1:0,n:pairs.length});
+    PRED_SCORES=PRED_SCORES.slice(-200); try{localStorage.setItem(PRED_SCORE_KEY,JSON.stringify(PRED_SCORES));}catch(e){}
+  }
+  PRED=null; try{localStorage.removeItem(PRED_KEY);}catch(e){}
+}
+function refreshWindowPrediction() {
+  if (S.close == null || S.price == null || WH2.rows.length < 8) return;
+  if (PRED && PRED.for === S.close) return;
+  PRED=buildWindowPrediction(S.close,S.price);
+  if(PRED) try{localStorage.setItem(PRED_KEY,JSON.stringify(PRED));}catch(e){}
+}
+function predictionStatusText() {
+  const n=PRED_SCORES.length, recent=PRED_SCORES.slice(-30);
+  if(!PRED) return "Building a forecast · need at least 8 saved windows with price paths";
+  const dir=recent.length?Math.round(100*recent.reduce((s,x)=>s+x.dir,0)/recent.length):null;
+  const mae=recent.length?100*recent.reduce((s,x)=>s+x.mae,0)/recent.length:null;
+  return "Synthetic next-window candles · " + PRED.neighbors + " similar saved windows · " + Math.round(PRED.confidence*100) + "% model confidence" + (n?" · recent direction " + dir + "% · mean path error " + mae.toFixed(3) + "%":" · awaiting first scored window");
+}
+
 function histStatus() {
   const e = $("#s_hstat"); if (!e) return;
   e.textContent = WH2.n < 40 ? WH2.n + " usable windows (needs 40 before the prior starts to help)" : WH2.n + " windows · up " + Math.round(WH2.pUp * 100) + "%" + (WH2.pAfterUp != null ? " · after UP " + Math.round(WH2.pAfterUp * 100) + "%" : "") + (WH2.pAfterDn != null ? " · after DOWN " + Math.round(WH2.pAfterDn * 100) + "%" : "");
@@ -365,9 +455,10 @@ function roll(now) {
   if (strike === null && S.price != null) { strike = S.price; src = "live"; }
   if (strike === null) return;
   const hadWindow = S.close !== null;
-  if (hadWindow && S.price != null) ghostScore();
+  if (hadWindow && S.price != null) { scoreWindowPrediction(S.open); ghostScore(); }
   if (hadWindow && S.price != null) histSave({close: S.close, open: S.open, strike: S.strike, end: S.price, up: S.price >= S.strike ? 1 : 0, sigma: S.sigma, strikeSrc: S.strikeSrc, path: pathOf(S.open), snap: V.snap && V.snap.close === S.close ? V.snap : null});
   S.open = o; S.close = c; S.strike = strike; S.strikeSrc = src;
+  setTimeout(refreshWindowPrediction, 500);
   if (hadWindow) setTimeout(loadCandles, 4000);
   setTimeout(loadKalshi, 400); setTimeout(loadKalshi, 3000);
   dirty = true;
@@ -710,7 +801,8 @@ function sideGuard(side, m) {
   return side === "UP" ? z <= -t : z >= t;
 }
 function autoTrade(m, now) {
-  if (!ST.auto || !TELL || TELL.close !== S.close) return;
+  // Fail closed: stale/offline quotes must never trigger simulated entries.
+  if (!ST.auto || !TELL || TELL.close !== S.close || now - S.lastTickAt > 8) return;
   const mode = ST.autoMode || "signal";
   for (const q of A.pos) {
     if (q.status !== "open" || !q.auto || q.close !== S.close) continue;
@@ -754,6 +846,9 @@ function autoTrade(m, now) {
   const n = Math.floor(stake / (ask / 100) + 1e-9), cost = n * ask / 100;
   const fee = $("#fee").checked ? feeFor(n, ask) : 0;
   if (n < 1 || cost + fee > A.balance + 1e-9) return;
+  // Cap combined auto exposure in one 15-minute window at 8% of available balance.
+  const windowExposure = A.pos.filter(q => q.auto && q.close === S.close && q.status === "open").reduce((s,q)=>s+(q.cost||0)+(q.fee||0),0);
+  if (windowExposure + cost + fee > Math.min(A.balance, Math.max(0, A.balance * 0.08))) return;
   const pwc = clamp(b.r.a.pw * calib().k, 0, 1);
   const ev = pwc * 100 - ask - feeCents(ask);
   if (ev < ST.minEdge) return;
@@ -1163,13 +1258,33 @@ function ui(now) {
   $("#dnc").textContent = askC("DOWN", m) + "¢"; $("#dnp").textContent = ((1 - m.p) * 100).toFixed(0) + "% chance · " + pc(od2.win) + " if win" + ksuf;
   const ok = m.left >= 10; $("#up").disabled = !ok; $("#down").disabled = !ok;
   samplePaths(m, now);
+  try { refreshWindowPrediction(); const pe = $("#predictionStatus"); if (pe) pe.textContent = predictionStatusText(); } catch(e) {}
+  try { maybeAutoAskAI(now); } catch(e) {}
+  try {
+    const coach = $("#tradeCoachText");
+    if (coach) {
+      const side = m.p >= 0.5 ? "UP" : "DOWN", prob = Math.round(Math.max(m.p,1-m.p)*100), ask = askC(side,m), edge = Math.round((Math.max(m.p,1-m.p)*100-ask)*10)/10;
+      const stale = now-S.lastTickAt>8;
+      const dist = S.price - S.strike, distTxt = fmt$(Math.abs(dist), 0) + (dist >= 0 ? " above" : " below") + " strike";
+      let patTxt = "";
+      try {
+        const pr = PS.res && PS.res.rows ? PS.res.rows.filter(r => r.dir && r.n >= ST.minN) : [];
+        if (pr.length) {
+          const top = pr.slice().sort((a,b) => (b.hit || 0) - (a.hit || 0))[0];
+          patTxt = " Top pattern: " + top.name + " " + (top.dir > 0 ? "UP" : "DOWN") + (top.hit != null ? " (" + Math.round(top.hit*100) + "% hit)" : "") + ".";
+        }
+      } catch (e) {}
+      coach.textContent = stale ? "Live BTC feed is stale. Auto entries are paused until fresh prices return." :
+        "Model leans " + side + " (" + prob + "%). Price is " + distTxt + ", " + fmtLeft(m.left) + " left." + patTxt + " Current paper ask: " + ask + "¢; edge before fees: " + edge + "¢. " + (edge < ST.minEdge ? "Edge is below your " + ST.minEdge + "¢ minimum, so waiting is safer." : "Signal clears the basic edge filter; check the opposing signals and risk limits before acting.");
+    }
+  } catch(e) {}
 
   if (now - lastAn > 3) { lastAn = now; runAnalysis(m, now); if (ST.showPat) { try { renderPatterns(now); } catch (e) {} } if (ST.showBoard) { try { renderBoard(now); } catch (e) {} } try { renderWhales(now); } catch (e) {} try { renderAuto(now); } catch (e) {} dirty = true; }
   if ((ST.showTell || ST.auto) && now - lastTell > 1) { lastTell = now; try { renderTeller(m, now); } catch (e) {} try { autoTrade(m, now); } catch (e) {} }
   if (dirty || now - lastList > 1) {
     renderLists();
     if (curView === "home") renderHome();
-    if (curView === "plugins") updatePluginFeedStatus();
+    if (curView === "plugins") { updatePluginFeedStatus(); renderAI(); }
     lastList = now; dirty = false;
   }
 }
@@ -1495,6 +1610,8 @@ $("#jList").addEventListener("change", (e) => {
 const MOD_DEFS = [
   {key: "showCalls", ico: "🎯", name: "Call Maker", desc: "Monte Carlo win chance estimates blended with Kalshi quotes and hold vs scalp EV."},
   {key: "showTell", ico: "🧭", name: "Entry & Exit Teller", desc: "Real-time GO / WAIT / STAY OUT entry verdicts and open-position exit alerts."},
+  {key: "showCoach", ico: "📘", name: "Trade Coach", desc: "Plain-English explanation of the current window, edge, and suggested plan."},
+  {key: "showAI", ico: "🧠", name: "AI Prediction Advisor", desc: "Optional OpenAI-compatible model call for UP/DOWN/WAIT with confidence."},
   {key: "auto", ico: "🤖", name: "Auto Trader", desc: "Paper-trades Teller signals on pullbacks with cooldowns, caps, and self-calibration.", special: true},
   {key: "showPat", ico: "🕯️", name: "Pattern Recognizer", desc: "Detects 1-minute candle and classic chart patterns with backtested hit rates."},
   {key: "showBoard", ico: "🏆", name: "Pattern Scoreboard", desc: "Ranks patterns by Wilson safe win rate and tracks live graded performance."},
@@ -1531,12 +1648,17 @@ $("#pgModules").addEventListener("change", (e) => {
   if (k === "showPat") $("#s_pat").checked = ST.showPat;
   if (k === "showBoard") $("#s_board").checked = ST.showBoard;
   if (k === "showWhale") $("#s_wcard").checked = ST.showWhale;
+  if (k === "showAuto") { const e = $("#s_showAuto"); if (e) e.checked = ST.showAuto; }
+  if (k === "showCoach") { const e = $("#s_showCoach"); if (e) e.checked = ST.showCoach; }
+  if (k === "showAI") { const e = $("#s_showAI"); if (e) e.checked = ST.showAI; }
   applySettings(); renderPlugins();
 });
 $("#pgCbReconnect").onclick = () => { if (ws) try { ws.close(); } catch (e) {} connect(); toast("Reconnecting Coinbase WS…"); };
 $("#pgKsRefresh").onclick = () => { loadKalshi(); toast("Refreshing Kalshi markets…"); };
 $("#webhookSaveBtn").onclick = () => {
-  PROF.webhookUrl = $("#webhookUrl").value.trim();
+  const candidate = $("#webhookUrl").value.trim();
+  if (candidate) { try { const u = new URL(candidate); if (u.protocol !== "https:") throw new Error("HTTPS required"); } catch(e) { return toast("Enter a valid HTTPS webhook URL"); } }
+  PROF.webhookUrl = candidate;
   PROF.webhookOn = $("#webhookOn").checked;
   saveProf(); $("#modalWebhook").classList.remove("open"); renderPlugins(); toast("Webhook settings saved locally");
 };
@@ -1580,16 +1702,22 @@ $("#createWalletBtn").onclick = () => {
   save(); renderAccount(); renderLists(); renderJournal(); toast("Created " + name);
 };
 
+function csvCell(v) {
+  let s = String(v == null ? "" : v);
+  if (/^[\s\u0000-\u001f]*[=+\-@]/.test(s)) s = "'" + s;
+  return '"' + s.replace(/"/g, '""') + '"';
+}
 function exportCsv() {
   const rows = [["id", "time", "side", "contracts", "entry_cents", "cost", "fee", "status", "sold_cents", "pnl", "target", "final", "auto", "left_at_entry", "kalshi_fresh", "whale_dir", "note", "tags"]];
-  for (const q of A.pos) rows.push([q.id, new Date(q.t * 1000).toISOString(), q.side, q.n, q.c, q.cost.toFixed(2), q.fee.toFixed(2), q.status, q.sold != null ? q.sold : "", q.pnl != null ? q.pnl.toFixed(2) : "", q.strike != null ? q.strike.toFixed(2) : "", q.final != null ? q.final.toFixed(2) : "", q.auto ? 1 : 0, q.leftAtEntry != null ? q.leftAtEntry : "", q.kalshiFresh != null ? (q.kalshiFresh ? 1 : 0) : "", q.whaleDir || "", '"' + String(q.note || "").replace(/"/g, '""') + '"', '"' + String(q.tags || "").replace(/"/g, '""') + '"']);
-  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([rows.map((r) => r.join(",")).join("\n")], {type: "text/csv"})); a.download = "btc15-" + activeWallet.id + "-trades.csv"; a.click();
+  for (const q of A.pos) rows.push([q.id, new Date(q.t * 1000).toISOString(), q.side, q.n, q.c, q.cost.toFixed(2), q.fee.toFixed(2), q.status, q.sold != null ? q.sold : "", q.pnl != null ? q.pnl.toFixed(2) : "", q.strike != null ? q.strike.toFixed(2) : "", q.final != null ? q.final.toFixed(2) : "", q.auto ? 1 : 0, q.leftAtEntry != null ? q.leftAtEntry : "", q.kalshiFresh != null ? (q.kalshiFresh ? 1 : 0) : "", q.whaleDir || "", q.note || "", q.tags || ""]);
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([rows.map((r) => r.map(csvCell).join(",")).join("\n")], {type: "text/csv"})); a.download = "btc15-" + activeWallet.id + "-trades.csv"; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000); toast("Exported " + A.pos.length + " trades");
 }
 $("#jExportBtn").onclick = exportCsv;
 $("#accExportCsv").onclick = exportCsv;
 $("#accExportJson").onclick = () => {
-  const payload = {schemaVersion: SCHEMA_VERSION, exportedAt: new Date().toISOString(), profile: PROF, settings: ST, wallets: W};
+  const safeProfile = Object.assign({}, PROF, {webhookUrl: "", webhookOn: false, aiApiKey: "", aiEndpoint: ""});
+  const payload = {schemaVersion: SCHEMA_VERSION, exportedAt: new Date().toISOString(), profile: safeProfile, settings: ST, wallets: W};
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], {type: "application/json"})); a.download = "btc15-suite-backup.json"; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000); toast("Exported JSON backup");
 };
@@ -1600,14 +1728,17 @@ $("#accImportFile").onchange = (e) => {
   reader.onload = () => {
     try {
       const data = JSON.parse(reader.result);
-      if (data.wallets && Array.isArray(data.wallets.list)) {
-        W = data.wallets; W.schemaVersion = SCHEMA_VERSION;
-        activeWallet = W.list.find(x => x.id === W.activeId) || W.list[0]; A = activeWallet.data;
-        if (data.profile) { PROF = Object.assign(PROF, data.profile); saveProf(); }
-        if (data.settings) { Object.assign(ST, data.settings); saveST(); applySettings(); }
+      const validWallets = data && data.wallets && Array.isArray(data.wallets.list) && data.wallets.list.length > 0 && data.wallets.list.length <= 30 && data.wallets.list.every(w => w && typeof w.id === "string" && w.id.length <= 80 && typeof w.name === "string" && w.data && Number.isFinite(+w.data.balance) && Array.isArray(w.data.pos) && w.data.pos.length <= 10000);
+      const validActive = validWallets && data.wallets.list.some(w => w.id === data.wallets.activeId);
+      if (validActive) {
+        const nextW = JSON.parse(JSON.stringify(data.wallets));
+        nextW.list.forEach(w => { w.data.balance = clamp(+w.data.balance, 0, 100000000); w.data.nid = Math.max(1, parseInt(w.data.nid,10)||1); w.data.pos = w.data.pos.filter(q => q && Number.isFinite(+q.t) && (q.side === "UP" || q.side === "DOWN") && Number.isFinite(+q.n) && +q.n >= 0 && +q.n <= 1000000); });
+        W = nextW; W.schemaVersion = SCHEMA_VERSION; activeWallet = W.list.find(x => x.id === W.activeId); A = activeWallet.data;
+        if (data.profile && typeof data.profile === "object") { PROF = Object.assign(PROF, {name:String(data.profile.name||PROF.name).slice(0,80)}); saveProf(); }
+        if (data.settings && typeof data.settings === "object" && !Array.isArray(data.settings)) { const safeSettings = {}; Object.keys(data.settings).slice(0,300).forEach(k => { if (k in ST && typeof data.settings[k] === typeof ST[k]) safeSettings[k] = data.settings[k]; }); Object.assign(ST, safeSettings); saveST(); applySettings(); }
         $("#fee").checked = A.fee !== false;
-        save(); dirty = true; renderAccount(); renderLists(); renderJournal(); toast("Workspace backup imported!");
-      } else toast("Invalid backup file format");
+        save(); dirty = true; renderAccount(); renderLists(); renderJournal(); toast("Workspace backup imported safely!");
+      } else toast("Invalid backup: wallet structure or values failed validation");
     } catch (err) { toast("Could not parse JSON backup"); }
   };
   reader.readAsText(file);
@@ -1748,6 +1879,7 @@ function draw() {
   let lo = S.strike, hi = S.strike;
   for (const [t, p] of pts) if (t >= t0 && t <= t1) { if (p < lo) lo = p; if (p > hi) hi = p; }
   const GH = ghostForecast(now);
+  if (ST.showPred !== false && PRED && PRED.candles) for (const c of PRED.candles) if (c.t >= t0 && c.t <= t1) { lo=Math.min(lo,c.l); hi=Math.max(hi,c.h); }
   if (GH && ST.ghostFit !== false) for (const p of GH) if (p.t >= t0 && p.t <= t1) { lo = Math.min(lo, p.c - p.d1); hi = Math.max(hi, p.c + p.d1); }
   const pad = Math.max((hi - lo) * 0.14, S.strike * 0.0002);
   const yc0 = (lo + hi) / 2, yh0 = (hi - lo + 2 * pad) / 2 / V.yz, tl = yc0 - yh0, th = yc0 + yh0;
@@ -1811,6 +1943,20 @@ function draw() {
       g.fillStyle = grad; g.globalAlpha = CC("fillAlpha", 24) / 100; g.fill(path); g.globalAlpha = 1;
     }
     g.strokeStyle = CC("lineColor", col); g.lineWidth = clamp(+ST.chartWidth || 2, 1, 4); g.lineJoin = "round"; g.lineCap = "round"; g.stroke();
+  }
+  if (ST.showPred !== false && PRED && Array.isArray(PRED.candles)) {
+    const pcw = clamp(PW / 18 * .55, 3, 8);
+    g.save(); g.globalAlpha = 0.62; g.setLineDash([3,3]); g.strokeStyle = ST.ghostColor || "#b388ff";
+    g.beginPath(); g.moveTo(X(PRED.for),T); g.lineTo(X(PRED.for),T+PH); g.stroke(); g.setLineDash([]);
+    for (const c of PRED.candles) {
+      if (c.t+60<t0 || c.t>t1) continue;
+      const x=X(c.t+30), rise=c.c>=c.o, cc=rise?upCol:dnCol;
+      g.strokeStyle=cc; g.fillStyle=cc; g.lineWidth=1.2;
+      g.beginPath(); g.moveTo(x,Y(c.h)); g.lineTo(x,Y(c.l)); g.stroke();
+      g.globalAlpha=0.52; g.fillRect(x-pcw/2,Math.min(Y(c.o),Y(c.c)),pcw,Math.max(1.5,Math.abs(Y(c.c)-Y(c.o)))); g.globalAlpha=0.62;
+    }
+    g.globalAlpha=0.95; g.fillStyle=ST.ghostColor||"#b388ff"; g.font="bold 10px system-ui"; g.textAlign="left"; g.textBaseline="top";
+    g.fillText("MODEL-GENERATED NEXT WINDOW",Math.max(L+4,X(PRED.for)+4),T+4); g.restore();
   }
   if (GH) {
     const gc = ST.ghostColor || "#b388ff", line = () => { g.beginPath(); GH.forEach((p, i) => { const x = X(p.t), y = Y(p.c); i ? g.lineTo(x, y) : g.moveTo(x, y); }); };
@@ -1939,7 +2085,7 @@ let wl = null; const wake = async () => { try { if (ST.wake && navigator.wakeLoc
 
 // Independent collapse/expand state for analysis modules.
 (function setupModules() {
-  document.querySelectorAll("#callCard,#tellCard,#autoCard,#patCard,#boardCard,#whaleCard").forEach(card => {
+  document.querySelectorAll("#callCard,#tellCard,#coachCard,#aiCard,#autoCard,#patCard,#boardCard,#whaleCard").forEach(card => {
     card.classList.add("module");
     const header = card.querySelector(".sec-h");
     if (!header) return;
@@ -1949,7 +2095,8 @@ let wl = null; const wake = async () => { try { if (ST.wake && navigator.wakeLoc
     card.appendChild(body);
     const btn = document.createElement("button");
     btn.type = "button"; btn.className = "module-toggle";
-    const collapsed = !!ST.collapsed[card.id];
+    const narrow = !!(window.matchMedia && window.matchMedia("(max-width: 1099px)").matches);
+    const collapsed = ST.collapsed[card.id] != null ? !!ST.collapsed[card.id] : (!!ST.startCollapsed || (narrow && (card.id === "coachCard" || card.id === "aiCard")));
     card.classList.toggle("collapsed", collapsed);
     btn.textContent = collapsed ? "Expand" : "Collapse";
     btn.setAttribute("aria-expanded", String(!collapsed));
@@ -2013,6 +2160,8 @@ function applySettings() {
   applyVisualSettings();
   $("#callCard").hidden = !ST.showCalls; $("#patCard").hidden = !ST.showPat; $("#boardCard").hidden = !ST.showBoard; $("#tellCard").hidden = !ST.showTell; $("#whaleCard").hidden = !ST.showWhale;
   const ac = $("#autoCard"); if (ac) ac.hidden = ST.showAuto === false;
+  const cc = $("#coachCard"); if (cc) cc.hidden = ST.showCoach === false;
+  const aic = $("#aiCard"); if (aic) aic.hidden = ST.showAI === false;
   if (ST.showPat || ST.showBoard) PS.key = "";
   lastAn = 0; lastTell = 0;
 }
@@ -2033,8 +2182,27 @@ function applySettings() {
   ['arrowUp', 'arrowDn', 'arrowFontColor', 'lineColor', 'strikeColor', 'gridColor', 'axisColor', 'tagText'].forEach((k) => { visualBind("#s_c_" + k, k, e => e.value); $("#s_c_" + k).value = ST[k]; });
   [["arrowSize", 30, 250], ["arrowFont", 8, 24], ["fillAlpha", 0, 60], ["axisSize", 8, 16], ["strikeWidth", 1, 4], ["momZ", 0.5, 4]].forEach(([k, lo, hi]) => { visualBind("#s_n_" + k, k, e => clamp(parseFloat(e.value) || ST[k], lo, hi)); $("#s_n_" + k).value = ST[k]; });
   $("#s_cc").checked = !!ST.cc; $("#s_arrowLabel").checked = !!ST.arrowLabel; $("#s_showMom").checked = ST.showMom !== false; $("#s_autoMomBlock").checked = !!ST.autoMomBlock; $("#s_strikeStyle").value = ST.strikeStyle || "dash";
-  const CP = {classic: {cc: false}, neon: {cc: true, lineColor: "#00e5ff", arrowUp: "#39ff14", arrowDn: "#ff2bd6", arrowFontColor: "#ffffff", strikeColor: "#ffe600", gridColor: "#16324a", axisColor: "#7fdcff", tagText: "#001018", fillAlpha: 35, strikeStyle: "dot"}, minimal: {cc: true, lineColor: "#e6e6e6", arrowUp: "#9ad1a5", arrowDn: "#d19a9a", strikeColor: "#888888", gridColor: "#222222", axisColor: "#777777", fillAlpha: 0, strikeWidth: 1, strikeStyle: "solid"}};
-  $("#s_cpreset").onchange = (e) => { const p = CP[e.target.value]; if (p) { Object.assign(ST, p); saveST(); setTimeout(() => location.reload(), 150); } };
+  const CP = {
+    classic: {cc: false},
+    neon: {cc: true, lineColor: "#00e5ff", arrowUp: "#39ff14", arrowDn: "#ff2bd6", arrowFontColor: "#ffffff", strikeColor: "#ffe600", gridColor: "#16324a", axisColor: "#7fdcff", tagText: "#001018", fillAlpha: 35, strikeStyle: "dot"},
+    minimal: {cc: true, lineColor: "#e6e6e6", arrowUp: "#9ad1a5", arrowDn: "#d19a9a", strikeColor: "#888888", gridColor: "#222222", axisColor: "#777777", fillAlpha: 0, strikeWidth: 1, strikeStyle: "solid"},
+    ocean: {cc: true, lineColor: "#7dd3fc", arrowUp: "#34d399", arrowDn: "#f87171", arrowFontColor: "#e0f2fe", strikeColor: "#38bdf8", gridColor: "#0c4a6e", axisColor: "#7dd3fc", tagText: "#082f49", fillAlpha: 28, strikeStyle: "dash", ghostColor: "#a78bfa"},
+    ember: {cc: true, lineColor: "#fdba74", arrowUp: "#4ade80", arrowDn: "#fb7185", arrowFontColor: "#fff7ed", strikeColor: "#f97316", gridColor: "#431407", axisColor: "#fdba74", tagText: "#1c0a00", fillAlpha: 30, strikeStyle: "solid", ghostColor: "#c084fc"}
+  };
+  $("#s_cpreset").onchange = (e) => {
+    const p = CP[e.target.value];
+    if (!p) return;
+    Object.assign(ST, p);
+    ["lineColor","strikeColor","gridColor","axisColor","tagText","arrowUp","arrowDn","arrowFontColor"].forEach(k => {
+      const el = $("#s_c_" + k); if (el && ST[k] != null) el.value = ST[k];
+    });
+    if ($("#s_ghostColor") && ST.ghostColor) $("#s_ghostColor").value = ST.ghostColor;
+    if ($("#s_strikeStyle") && ST.strikeStyle) $("#s_strikeStyle").value = ST.strikeStyle;
+    if ($("#s_n_fillAlpha") && ST.fillAlpha != null) $("#s_n_fillAlpha").value = ST.fillAlpha;
+    if ($("#s_n_strikeWidth") && ST.strikeWidth != null) $("#s_n_strikeWidth").value = ST.strikeWidth;
+    if ($("#s_cc")) $("#s_cc").checked = !!ST.cc;
+    saveST(); applySettings(); toast("Chart preset applied: " + e.target.value);
+  };
   visualBind("#s_bgurl", "bgUrl", e => e.value.trim()); visualBind("#s_bgdim", "bgDim", e => clamp(parseInt(e.value, 10) || 0, 0, 90)); visualBind("#s_bgblur", "bgBlur", e => clamp(parseInt(e.value, 10) || 0, 0, 20));
   visualBind("#s_bgfit", "bgFit", e => e.value); visualBind("#s_calpha", "cardAlpha", e => clamp(parseInt(e.value, 10) || 100, 30, 100)); visualBind("#s_fps", "fps", e => parseInt(e.value, 10) || 30);
   $("#s_bgurl").value = ST.bgUrl || ""; $("#s_bgdim").value = ST.bgDim; $("#s_bgblur").value = ST.bgBlur; $("#s_bgfit").value = ST.bgFit || "cover"; $("#s_calpha").value = ST.cardAlpha; $("#s_fps").value = String(ST.fps || 30);
@@ -2123,6 +2291,8 @@ $("#s_colorreset").onclick = () => {
   };
 
   setCheck("#s_showAuto", "showAuto", true);
+  setCheck("#s_showCoach", "showCoach", true);
+  setCheck("#s_showAI", "showAI", true);
   setCheck("#s_compactMod", "compactMod", false);
   setCheck("#s_startCollapsed", "startCollapsed", false);
   setCheck("#s_patConf", "patConf", true);
@@ -2148,10 +2318,10 @@ $("#s_colorreset").onclick = () => {
   setColor("#s_c_btnUp", "btnUpColor", "#2ee59d");
   setColor("#s_c_btnDn", "btnDnColor", "#ff5a5f");
 
-  const modCards = ["#callCard","#tellCard","#autoCard","#patCard","#boardCard","#whaleCard"];
+  const modCards = ["#callCard","#tellCard","#coachCard","#aiCard","#autoCard","#patCard","#boardCard","#whaleCard"];
   const setAllMods = (on) => {
-    ST.showCalls = ST.showTell = ST.showPat = ST.showBoard = ST.showWhale = ST.showAuto = on;
-    ["#s_calls","#s_tell","#s_pat","#s_board","#s_wcard","#s_showAuto"].forEach(id => { const e = g(id); if (e) e.checked = on; });
+    ST.showCalls = ST.showTell = ST.showPat = ST.showBoard = ST.showWhale = ST.showAuto = ST.showCoach = ST.showAI = on;
+    ["#s_calls","#s_tell","#s_pat","#s_board","#s_wcard","#s_showAuto","#s_showCoach","#s_showAI"].forEach(id => { const e = g(id); if (e) e.checked = on; });
     saveST(); applySettings(); toast(on ? "All modules enabled" : "All modules hidden");
   };
   if (g("#s_modAllOn")) g("#s_modAllOn").onclick = () => setAllMods(true);
@@ -2203,26 +2373,21 @@ $("#s_colorreset").onclick = () => {
     saveST(); applyVisualSettings(); toast("UI colours reset to theme");
   };
 
-  // Extend chart presets
-  const CP2 = {
-    ocean: {cc: true, lineColor: "#7dd3fc", arrowUp: "#34d399", arrowDn: "#f87171", arrowFontColor: "#e0f2fe",
-      strikeColor: "#38bdf8", gridColor: "#0c4a6e", axisColor: "#7dd3fc", tagText: "#082f49", fillAlpha: 28, strikeStyle: "dash", ghostColor: "#a78bfa"},
-    ember: {cc: true, lineColor: "#fdba74", arrowUp: "#4ade80", arrowDn: "#fb7185", arrowFontColor: "#fff7ed",
-      strikeColor: "#f97316", gridColor: "#431407", axisColor: "#fdba74", tagText: "#1c0a00", fillAlpha: 30, strikeStyle: "solid", ghostColor: "#c084fc"}
-  };
-  const presetEl = g("#s_cpreset");
-  if (presetEl) {
-    const prev = presetEl.onchange;
-    presetEl.onchange = (e) => {
-      const p = CP2[e.target.value];
-      if (p) { Object.assign(ST, p); saveST(); setTimeout(() => location.reload(), 150); }
-      else if (typeof prev === "function") prev(e);
-    };
-  }
+  // Chart presets are unified in buildSettings() above.
 })();
 
 // settings: collapsible categories, cone options, history export
 $("#s_cone").checked = ST.showCone !== false; $("#s_cone").onchange = () => { ST.showCone = $("#s_cone").checked; saveST(); };
+const predCandEl = $("#s_predcand"), legendPredEl = $("#legendPred");
+if (predCandEl) {
+  predCandEl.checked = ST.showPred !== false;
+  if (legendPredEl) legendPredEl.hidden = !predCandEl.checked;
+  predCandEl.onchange = () => {
+    ST.showPred = predCandEl.checked;
+    if (legendPredEl) legendPredEl.hidden = !predCandEl.checked;
+    saveST(); dirty = true;
+  };
+}
 $("#s_tilt").value = ST.tilt != null ? ST.tilt : 0.5; $("#s_tilt").onchange = () => { ST.tilt = clamp(parseFloat($("#s_tilt").value) || 0, 0, 1); saveST(); };
 $("#s_saw").checked = ST.showSaw !== false; $("#s_saw").onchange = () => { ST.showSaw = $("#s_saw").checked; saveST(); };
 $("#s_blend").checked = ST.patBlend !== false; $("#s_blend").onchange = () => { ST.patBlend = $("#s_blend").checked; saveST(); lastAn = 0; };
@@ -2266,6 +2431,145 @@ $("#exportHist").onclick = () => {
     d.ontoggle = () => { ST.setOpen[name] = d.open; saveST(); };
   });
 })();
+
+// ---------- AI Prediction API (OpenAI-compatible BYO endpoint) ----------
+const AI = {busy: false, last: null, lastWindow: null, autoWindow: null, lastAutoAt: 0, err: ""};
+function buildAiPrompt(m, now) {
+  const activePats = (PS.res && PS.res.rows) ? PS.res.rows.filter(r => r.dir).map(r => r.name + " (" + (r.dir > 0 ? "UP" : "DOWN") + (r.hit != null ? ", " + Math.round(r.hit * 100) + "% hit" : "") + ")") : [];
+  const mo = momentum();
+  const snap = {
+    asset: "BTC-USD",
+    windowCloseInSec: Math.round(m.left),
+    livePrice: +S.price.toFixed(2),
+    strikePrice: +S.strike.toFixed(2),
+    deltaFromStrike: +(S.price - S.strike).toFixed(2),
+    modelProbUp: +m.p.toFixed(3),
+    kalshiAskUpCents: askC("UP", m),
+    kalshiAskDownCents: askC("DOWN", m),
+    momentum: mo ? mo.tag + " (" + mo.z.toFixed(2) + " sigma)" : "unknown",
+    activePatterns: activePats,
+    whaleDir: WL.dir || "none",
+    historicalSampleSize: WH2.n,
+    recentBootstrapForecast: PRED ? {direction: PRED.candles[14].c >= PRED.anchor ? "UP" : "DOWN", confidence: +PRED.confidence.toFixed(2)} : null
+  };
+  return "You are a quantitative BTC 15-minute binary contract analyst. Return ONLY valid JSON with keys: \"call\" (\"UP\", \"DOWN\", or \"WAIT\"), \"confidence\" (integer 0-100), and \"reason\" (max 25 words). Snapshot: " + JSON.stringify(snap);
+}
+function renderAI() {
+  const chip = $("#aiChip"), sub = $("#aiSub"), body = $("#aiBody"), state = $("#intAiState");
+  const configured = !!(PROF.aiEndpoint && PROF.aiOn);
+  if (state) state.textContent = !PROF.aiEndpoint ? "Not configured" : !PROF.aiOn ? "Configured (paused)" : AI.busy ? "Querying model…" : AI.err ? "Error: " + AI.err : "Ready (" + (PROF.aiModel || "default") + ")";
+  if ($("#aiEndpoint")) $("#aiEndpoint").value = PROF.aiEndpoint || "";
+  if ($("#aiModel")) $("#aiModel").value = PROF.aiModel || "gpt-4o-mini";
+  if ($("#aiApiKey")) $("#aiApiKey").value = PROF.aiApiKey || "";
+  if ($("#aiOn")) $("#aiOn").checked = !!PROF.aiOn;
+  if ($("#aiAutoPoll")) $("#aiAutoPoll").checked = !!PROF.aiAutoPoll;
+  if (!chip || !sub || !body) return;
+  if (!configured) {
+    chip.textContent = "OFF"; chip.className = "chip";
+    sub.textContent = PROF.aiEndpoint ? "Paused · enable in Configure" : "Not configured · optional model boost";
+    body.textContent = "Connect an OpenAI-compatible API endpoint in Plugins → AI Prediction API to blend external AI reasoning with live odds and patterns.";
+    return;
+  }
+  if (AI.busy) { chip.textContent = "…"; chip.className = "chip a"; sub.textContent = "Asking " + (PROF.aiModel || "model") + "…"; return; }
+  if (AI.err) { chip.textContent = "ERR"; chip.className = "chip r"; sub.textContent = AI.err; return; }
+  if (AI.last) {
+    const c = AI.last.call;
+    chip.textContent = c + " " + AI.last.confidence + "%";
+    chip.className = "chip " + (c === "UP" ? "g" : c === "DOWN" ? "r" : "a");
+    sub.textContent = (PROF.aiModel || "AI") + " · " + agoT(nowS() - AI.last.at);
+    body.textContent = AI.last.reason;
+  } else {
+    chip.textContent = "READY"; chip.className = "chip a";
+    sub.textContent = PROF.aiModel || "Connected";
+    body.textContent = "Click \"Ask AI Now\" to request a live prediction from your configured model.";
+  }
+}
+function maybeAutoAskAI(now) {
+  if (!PROF.aiOn || !PROF.aiAutoPoll || S.close == null || AI.busy) return;
+  if (AI.autoWindow === S.close) return;
+  if (AI.lastAutoAt && now - AI.lastAutoAt < 60) return;
+  AI.autoWindow = S.close;
+  AI.lastAutoAt = now;
+  askAI(false);
+}
+async function askAI(manual) {
+  const now = nowS(), m = model(now);
+  if (!PROF.aiEndpoint || (!PROF.aiOn && !manual)) { if (manual) toast("Configure and enable the AI Prediction API first"); return; }
+  if (!m) { if (manual) toast("Waiting for live BTC price…"); return; }
+  if (AI.busy) return;
+  try {
+    const u = new URL(PROF.aiEndpoint);
+    const localHost = ["localhost", "127.0.0.1"].includes(u.hostname);
+    if (u.protocol !== "https:" && !(u.protocol === "http:" && localHost)) throw new Error("Use HTTPS (or localhost HTTP)");
+  } catch (e) { AI.err = e.message || "Invalid URL"; renderAI(); if (manual) toast(AI.err); return; }
+  AI.busy = true; AI.err = ""; renderAI();
+  try {
+    const headers = {"Content-Type": "application/json"};
+    if (PROF.aiApiKey) headers["Authorization"] = "Bearer " + PROF.aiApiKey;
+    const res = await fetch(PROF.aiEndpoint, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        model: PROF.aiModel || "gpt-4o-mini",
+        temperature: 0.2,
+        messages: [
+          {role: "system", content: "You analyze short-term BTC binary prediction markets. Respond strictly in JSON."},
+          {role: "user", content: buildAiPrompt(m, now)}
+        ]
+      })
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    const raw = (data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || "";
+    const match = raw.match(/\{[\s\S]*\}/);
+    const parsed = match ? JSON.parse(match[0]) : null;
+    if (!parsed) throw new Error("Model did not return JSON");
+    const call = ["UP", "DOWN", "WAIT"].includes(String(parsed.call || "").toUpperCase()) ? String(parsed.call).toUpperCase() : "WAIT";
+    AI.last = {call, confidence: clamp(parseInt(parsed.confidence, 10) || 50, 0, 100), reason: String(parsed.reason || "").slice(0, 180), at: nowS(), close: S.close};
+    AI.lastWindow = S.close;
+    if (manual) toast("AI call: " + call + " (" + AI.last.confidence + "%)");
+  } catch (e) {
+    const msg = e && e.message ? e.message : "";
+    AI.err = /Failed to fetch|NetworkError|CORS/i.test(msg) ? "Network or CORS blocked. Use local Ollama/LM Studio or an HTTPS proxy." : (msg || "Request failed");
+    if (manual) toast("AI API error: " + AI.err);
+  } finally {
+    AI.busy = false; renderAI();
+  }
+}
+if ($("#aiAskBtn")) $("#aiAskBtn").onclick = () => askAI(true);
+if ($("#pgTestAiBtn")) $("#pgTestAiBtn").onclick = () => askAI(true);
+if ($("#aiSaveBtn")) $("#aiSaveBtn").onclick = () => {
+  const ep = ($("#aiEndpoint").value || "").trim();
+  if (ep) {
+    try {
+      const u = new URL(ep);
+      const localHost = ["localhost", "127.0.0.1"].includes(u.hostname);
+      if (u.protocol !== "https:" && !(u.protocol === "http:" && localHost)) throw new Error("HTTPS required");
+    } catch (e) { return toast("Enter a valid HTTPS URL (or localhost HTTP)"); }
+  }
+  PROF.aiEndpoint = ep;
+  PROF.aiModel = ($("#aiModel").value || "").trim() || "gpt-4o-mini";
+  PROF.aiApiKey = ($("#aiApiKey").value || "").trim();
+  PROF.aiOn = !!$("#aiOn").checked;
+  PROF.aiAutoPoll = !!$("#aiAutoPoll").checked;
+  saveProf();
+  $("#modalAI").classList.remove("open");
+  renderAI();
+  toast("AI Prediction API saved locally");
+};
+// Wire modalAuth buttons so there are no dead controls
+if ($("#authSubmitBtn")) $("#authSubmitBtn").onclick = () => {
+  const em = ($("#authEmail").value || "").trim();
+  if (em) { PROF.name = em.split("@")[0] || PROF.name; saveProf(); renderAccount(); }
+  $("#modalAuth").classList.remove("open");
+  toast("Local session saved (no cloud sync)");
+};
+if ($("#authGoogleBtn")) $("#authGoogleBtn").onclick = () => {
+  $("#modalAuth").classList.remove("open");
+  toast("Continuing in local Solo Trader mode");
+};
+renderAI();
+
 renderLists();
 setView(curView);
 connect(); loadCandles(); loadKalshi();

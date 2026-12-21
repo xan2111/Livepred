@@ -1211,3 +1211,8 @@ body.reduce-motion * {
 }
 
 /* Custom UI color vars applied via JS to :root */
+
+/* Upgraded forecast + learning surfaces */
+.legend-pred{display:inline-block;width:12px;height:3px;border-top:2px dashed #b388ff;vertical-align:middle;margin-right:4px}
+.prediction-status{padding:8px 10px 2px;color:var(--mut);line-height:1.45;border-top:1px solid var(--line)}
+#coachCard .tiny{line-height:1.55;font-size:12px}
