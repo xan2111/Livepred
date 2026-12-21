@@ -1619,3 +1619,20 @@ body.compact .tcard { padding: 9px; gap: 7px; }
 .ps { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .quiet { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
 .side-toggle { right: max(12px, env(safe-area-inset-right)); }
+
+/* Layout: modules sit to the right of the chart from tablet width up; the round button hides/shows them */
+@media (min-width: 700px) {
+  #view-trade #app { display: grid !important; grid-template-columns: minmax(0, 1fr) clamp(290px, 36vw, 390px) !important; align-items: start; }
+  #view-trade .col:last-child { position: sticky !important; top: var(--nav-h); right: auto !important; bottom: auto !important; width: auto !important; transform: none !important; z-index: 1; max-height: calc(100vh - var(--nav-h)); max-height: calc(100dvh - var(--nav-h)); overflow-y: auto; background: transparent; padding: 12px; }
+  .side-toggle { display: flex !important; }
+  body.mods-off #view-trade #app { grid-template-columns: minmax(0, 1fr) !important; }
+  body.mods-off #view-trade .col:last-child { display: none !important; }
+}
+/* Balance card */
+.balhero { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding-bottom: 12px; }
+.bal-big { font-size: clamp(28px, 4vw, 38px); font-weight: 800; letter-spacing: -.5px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+#balSpark { width: min(42%, 150px); height: 46px; flex: none; }
+.baltiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.baltiles > div { background: rgba(255,255,255,.04); border: 1px solid var(--line); border-radius: 12px; padding: 9px 10px; min-width: 0; }
+.baltiles .lbl { margin-bottom: 3px; }
+.baltiles b { font-size: 16px; font-weight: 800; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }

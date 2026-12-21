@@ -153,12 +153,9 @@
         </div>
 
         <div class="card">
-          <div class="sum">
-            <div><div class="lbl">Balance</div><b id="bal">$1,000.00</b></div>
-            <div><div class="lbl">P&amp;L</div><b id="pnl">$0.00</b><div class="tiny" id="pnls">&nbsp;</div></div>
-            <div><div class="lbl">Record</div><b id="rec">0W&ndash;0L</b></div>
-          </div>
-          <div class="tabs" style="margin-top:12px">
+          <div class="balhero"><div><div class="lbl" id="balWallet">Wallet</div><div class="bal-big" id="bal">$1,000.00</div><div class="tiny" id="balEq">&nbsp;</div></div><svg id="balSpark" viewBox="0 0 120 40" preserveAspectRatio="none" aria-label="Realized P&amp;L trend"></svg></div>
+          <div class="baltiles"><div><div class="lbl">P&amp;L</div><b id="pnl">$0.00</b><div class="tiny" id="pnls">&nbsp;</div></div><div><div class="lbl">Record</div><b id="rec">0W&ndash;0L</b></div><div><div class="lbl">In play</div><b id="balPlay">$0.00</b></div></div>
+          <div class="tabs" style="margin-top:14px">
             <button data-t="open" class="on">Open</button>
             <button data-t="history">Settled</button>
           </div>
@@ -286,6 +283,7 @@
             <div class="set-g">Chart overlays</div>
             <label class="srow"><span>Prediction arrow<small>Points to expected price at the close</small></span><input type="checkbox" class="sw" id="s_cone"></label>
             <label class="srow"><span>Predicted candles<small>Model-generated next-window overlay</small></span><input type="checkbox" class="sw" id="s_predcand"></label>
+            <label class="srow"><span>Keep past forecasts<small>Leave each saved forecast on the chart to show its accuracy</small></span><input type="checkbox" class="sw" id="s_predhist"></label>
             <label class="srow"><span>Pattern influence<small>0 = off, 1 = max tilt on the arrow</small></span><input type="number" id="s_tilt" min="0" max="1" step="0.1"></label>
             <label class="srow"><span>Sawtooth readout<small>Snap-back badge on the chart</small></span><input type="checkbox" class="sw" id="s_saw"></label>
             <label class="srow"><span>Patterns nudge the odds<small>Shift UP/DOWN chances slightly</small></span><input type="checkbox" class="sw" id="s_blend"></label>
@@ -635,20 +633,14 @@
 
 <script src="app.js"></script>
 <script>
-/* Side panel toggle for tablet widths */
+/* Modules panel show/hide (tablet and up) */
 (function () {
-  const btn = document.getElementById("sideToggle");
-  const panel = document.getElementById("sidePanel");
-  if (!btn || !panel) return;
+  const btn = document.getElementById("sideToggle"); if (!btn) return;
+  try { if (localStorage.getItem("btc15_mods_off") === "1") document.body.classList.add("mods-off"); } catch (e) {}
   btn.addEventListener("click", () => {
-    panel.classList.toggle("open");
-    btn.textContent = panel.classList.contains("open") ? "✕" : "☰";
-  });
-  document.addEventListener("click", (e) => {
-    if (panel.classList.contains("open") && !panel.contains(e.target) && e.target !== btn) {
-      panel.classList.remove("open");
-      btn.textContent = "☰";
-    }
+    const off = document.body.classList.toggle("mods-off");
+    try { localStorage.setItem("btc15_mods_off", off ? "1" : "0"); } catch (e) {}
+    window.dispatchEvent(new Event("resize"));
   });
 })();
 </script>

@@ -308,6 +308,9 @@ const PRED_KEY = "btc15_window_prediction_v1", PRED_SCORE_KEY = "btc15_window_pr
 let PRED = null, PRED_SCORES = [];
 try { PRED = JSON.parse(localStorage.getItem(PRED_KEY) || "null"); if (!PRED || !Number.isFinite(+PRED.for) || !Array.isArray(PRED.candles) || PRED.candles.length !== 15 || PRED.candles.some(c => !c || ![c.t,c.o,c.c,c.h,c.l].every(Number.isFinite))) PRED = null; } catch (e) { PRED = null; }
 try { PRED_SCORES = JSON.parse(localStorage.getItem(PRED_SCORE_KEY) || "[]"); if (!Array.isArray(PRED_SCORES)) PRED_SCORES = []; } catch (e) { PRED_SCORES = []; }
+const PH_KEY = "btc15_forecast_hist_v1"; let PRED_HIST = [];
+try { PRED_HIST = JSON.parse(localStorage.getItem(PH_KEY) || "[]"); if (!Array.isArray(PRED_HIST)) PRED_HIST = []; PRED_HIST = PRED_HIST.filter(f => f && Number.isFinite(+f.for) && Array.isArray(f.candles) && f.candles.length === 15); } catch (e) { PRED_HIST = []; }
+const savePH = () => { PRED_HIST = PRED_HIST.slice(-48); try { localStorage.setItem(PH_KEY, JSON.stringify(PRED_HIST)); } catch (e) {} };
 function buildWindowPrediction(start, anchor) {
   const rows = WH2.rows.filter(w => Array.isArray(w.path) && w.path.length >= 12 && w.path[0] > 0 && w.path.every(v => v == null || (isFinite(v) && v > 0))).slice(-400);
   if (rows.length < 8 || !(anchor > 0)) return null;
@@ -352,23 +355,22 @@ function buildWindowPrediction(start, anchor) {
     confidence:clamp((usable.length/80)*Math.exp(-dispersion*2e7),0.12,0.72), method:"historical-window bootstrap"};
 }
 function scoreWindowPrediction(actualStart) {
-  if (!PRED || PRED.for !== actualStart || !Array.isArray(PRED.candles)) return;
+  const f = PRED_HIST.find(x => x.for === actualStart); if (!f || f.res) return;
   const actual = pathOf(actualStart); if (!actual) return;
-  const forecast = [PRED.anchor].concat(PRED.candles.map(c=>c.c));
-  const pairs=[]; for(let i=1;i<16;i++) if(actual[i]!=null && forecast[i]!=null) pairs.push({a:actual[i],f:forecast[i]});
-  if (pairs.length >= 10) {
-    const mae = pairs.reduce((s,x)=>s+Math.abs(x.a-x.f)/x.a,0)/pairs.length;
-    const actualDir = actual[15] >= actual[0] ? 1 : -1, predDir = forecast[15] >= forecast[0] ? 1 : -1;
-    PRED_SCORES.push({t:actualStart,mae,dir:actualDir===predDir?1:0,n:pairs.length});
-    PRED_SCORES=PRED_SCORES.slice(-200); try{localStorage.setItem(PRED_SCORE_KEY,JSON.stringify(PRED_SCORES));}catch(e){}
-  }
-  PRED=null; try{localStorage.removeItem(PRED_KEY);}catch(e){}
+  const forecast = [f.anchor].concat(f.candles.map(c => c.c));
+  const pairs = []; for (let i = 1; i < 16; i++) if (actual[i] != null && forecast[i] != null) pairs.push({a: actual[i], f: forecast[i]});
+  if (pairs.length < 10) return;
+  const mae = pairs.reduce((s, x) => s + Math.abs(x.a - x.f) / x.a, 0) / pairs.length;
+  const hit = (actual[15] >= actual[0]) === (forecast[15] >= forecast[0]) ? 1 : 0;
+  PRED_SCORES.push({t: actualStart, mae, dir: hit, n: pairs.length});
+  PRED_SCORES = PRED_SCORES.slice(-200); try { localStorage.setItem(PRED_SCORE_KEY, JSON.stringify(PRED_SCORES)); } catch (e) {}
+  f.res = {mae, dir: hit, end: (forecast[15] - actual[15]) / actual[15]}; savePH();
 }
 function refreshWindowPrediction() {
   if (S.close == null || S.price == null || WH2.rows.length < 8) return;
   if (PRED && PRED.for === S.close) return;
   PRED=buildWindowPrediction(S.close,S.price);
-  if(PRED) try{localStorage.setItem(PRED_KEY,JSON.stringify(PRED));}catch(e){}
+  if (PRED) { try { localStorage.setItem(PRED_KEY, JSON.stringify(PRED)); } catch (e) {} PRED_HIST = PRED_HIST.filter(x => x.for !== PRED.for).concat([PRED]); savePH(); }
 }
 function predictionStatusText() {
   const n=PRED_SCORES.length, recent=PRED_SCORES.slice(-30);
@@ -1940,6 +1942,7 @@ function draw() {
   for (const [t, p] of pts) if (t >= t0 && t <= t1) { if (p < lo) lo = p; if (p > hi) hi = p; }
   const GH = ghostForecast(now);
   if (ST.showPred !== false && PRED && PRED.candles) for (const c of PRED.candles) if (c.t >= t0 && c.t <= t1) { lo=Math.min(lo,c.l); hi=Math.max(hi,c.h); }
+  if (ST.showPred !== false && ST.predHist !== false) for (const f of PRED_HIST) if (f !== PRED) for (const c of f.candles) if (c.t >= t0 && c.t <= t1) { lo = Math.min(lo, c.l); hi = Math.max(hi, c.h); }
   if (GH && ST.ghostFit === true) for (const p of GH) if (p.t >= t0 && p.t <= Math.min(t1, S.close)) { lo = Math.min(lo, p.c - p.d1 * 0.5); hi = Math.max(hi, p.c + p.d1 * 0.5); }
   const pad = Math.max((hi - lo) * 0.14, S.strike * 0.0002);
   const yc0 = (lo + hi) / 2, yh0 = (hi - lo + 2 * pad) / 2 / V.yz, tl = yc0 - yh0, th = yc0 + yh0;
@@ -2003,6 +2006,23 @@ function draw() {
       g.fillStyle = grad; g.globalAlpha = CC("fillAlpha", 24) / 100; g.fill(path); g.globalAlpha = 1;
     }
     g.strokeStyle = CC("lineColor", col); g.lineWidth = clamp(+ST.chartWidth || 2, 1, 4); g.lineJoin = "round"; g.lineCap = "round"; g.stroke();
+  }
+  if (ST.showPred !== false && ST.predHist !== false) {
+    const hw = clamp(PW / 18 * .55, 3, 8);
+    for (const f of PRED_HIST) {
+      if (f === PRED || f.for + 900 < t0 || f.for > t1) continue;
+      g.save(); g.globalAlpha = 0.85; g.setLineDash([2, 2]); g.lineWidth = 1.2;
+      for (const c of f.candles) {
+        if (c.t + 60 < t0 || c.t > t1) continue;
+        const x = X(c.t + 30); g.strokeStyle = c.c >= c.o ? upCol : dnCol;
+        g.beginPath(); g.moveTo(x, Y(c.h)); g.lineTo(x, Y(c.l)); g.stroke();
+        g.strokeRect(x - hw / 2, Math.min(Y(c.o), Y(c.c)), hw, Math.max(1.5, Math.abs(Y(c.c) - Y(c.o))));
+      }
+      g.setLineDash([]);
+      const label = f.res ? (f.res.dir ? "OK " : "MISS ") + (w < 520 ? "" : "FORECAST ") + (f.res.end >= 0 ? "+" : "") + (f.res.end * 100).toFixed(3) + "%" : "FORECAST · live";
+      drawChartLabel(g, label, X(f.for) + 4, T + PH - 20, ST.ghostColor || "#b388ff", L, PW);
+      g.restore();
+    }
   }
   if (ST.showPred !== false && PRED && Array.isArray(PRED.candles)) {
     const pcw = clamp(PW / 18 * .55, 3, 8);
@@ -2487,6 +2507,7 @@ $("#s_colorreset").onclick = () => {
 
 // settings: collapsible categories, cone options, history export
 $("#s_cone").checked = ST.showCone !== false; $("#s_cone").onchange = () => { ST.showCone = $("#s_cone").checked; saveST(); };
+const phEl = $("#s_predhist"); if (phEl) { phEl.checked = ST.predHist !== false; phEl.onchange = () => { ST.predHist = phEl.checked; saveST(); dirty = true; }; }
 const predCandEl = $("#s_predcand"), legendPredEl = $("#legendPred");
 if (predCandEl) {
   predCandEl.checked = ST.showPred !== false;
