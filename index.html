@@ -283,7 +283,7 @@
             <div class="set-g">Chart overlays</div>
             <label class="srow"><span>Prediction arrow<small>Points to expected price at the close</small></span><input type="checkbox" class="sw" id="s_cone"></label>
             <label class="srow"><span>Predicted candles<small>Model-generated next-window overlay</small></span><input type="checkbox" class="sw" id="s_predcand"></label>
-            <label class="srow"><span>Keep past forecasts<small>Leave each saved forecast on the chart to show its accuracy</small></span><input type="checkbox" class="sw" id="s_predhist"></label>
+            <label class="srow"><span>Keep forecast on current window<small>Preserve each forecast through its window and afterwards so accuracy can be graded</small></span><input type="checkbox" class="sw" id="s_predhist"></label>
             <label class="srow"><span>Pattern influence<small>0 = off, 1 = max tilt on the arrow</small></span><input type="number" id="s_tilt" min="0" max="1" step="0.1"></label>
             <label class="srow"><span>Sawtooth readout<small>Snap-back badge on the chart</small></span><input type="checkbox" class="sw" id="s_saw"></label>
             <label class="srow"><span>Patterns nudge the odds<small>Shift UP/DOWN chances slightly</small></span><input type="checkbox" class="sw" id="s_blend"></label>
@@ -479,6 +479,20 @@
           <div class="pg-desc">Optional support data: live <code>KXBTC15M</code> strikes, quotes, and official settlements when reachable. Coinbase/model remains the core feed.<div class="tiny" id="pgKsLat" style="margin-top:6px">Never</div></div>
           <div class="pg-foot"><label class="tiny">Mode <select id="pgKsMode"><option value="optional">Optional</option><option value="required">Required</option><option value="off">Off</option></select></label><button class="btn-sec" id="pgKsRefresh" style="padding:5px 10px;font-size:12px">Refresh</button></div>
         </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="sec-h">
+        <div><div class="sec-t">Feed Diagnostics</div><div class="sec-s">Why a panel is waiting: candle count, trade-print count, Kalshi support state, and swallowed panel errors. Export/copy a bug report to share for debugging (no keys, tokens, webhook, or backdrop URL included)</div></div>
+        <span class="chip" id="dbgChip">checking</span>
+      </div>
+      <div id="dbgBox"><div class="empty">Checking feeds…</div></div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:10px">
+        <button class="btn2" id="dbgRetry" type="button">Retry candles + feeds</button>
+        <button class="btn2" id="dbgExport" type="button">Export bug report</button>
+        <button class="btn2" id="dbgCopy" type="button">Copy bug report</button>
+        <button class="btn2" id="dbgClear" type="button">Clear error log</button>
       </div>
     </div>
 

@@ -118,6 +118,14 @@ document.querySelectorAll(".modal-bg").forEach(bg => bg.addEventListener("click"
 const S = {price: null, disp: null, ticks: [], candles: [], sigma: 7e-5, open: null, close: null,
            strike: null, strikeSrc: "", lastTickAt: 0, wsOk: false, range: 15, tab: "open", jFilter: "all", jSearch: ""};
 let dirty = true, lastCandleFetch = 0;
+const DBG = {errors: [], candleErr: "", candleAt: 0, candleTry: 0, candleBusy: false, matchCount: 0, lastMatchAt: 0, wsErr: ""};
+function logErr(where, e) {
+  const msg = e && e.message ? e.message : String(e || "unknown error");
+  DBG.errors.unshift({t: nowS(), where, msg}); DBG.errors = DBG.errors.slice(0, 8);
+  try { console.warn("[btc15]", where, e); } catch (x) {}
+}
+window.addEventListener("error", (e) => logErr("window", e.message || e.error || "script error"));
+window.addEventListener("unhandledrejection", (e) => logErr("promise", e.reason || "unhandled rejection"));
 const AUTO_TAPE = {UP: [], DOWN: []};
 let autoLastEntry = 0, autoLastWindow = null;
 
@@ -207,7 +215,7 @@ function connect() {
   };
   sock.onmessage = (ev) => {
     if (ws !== sock) return;
-    try { const m = JSON.parse(ev.data); if (m.type === "ticker" && m.price) { S.wsOk = true; S.cbErr = ""; onPrice(parseFloat(m.price)); } else if (m.type === "match") onMatch(m); } catch (e) {}
+    try { const m = JSON.parse(ev.data); if (m.type === "ticker" && m.price) { S.wsOk = true; S.cbErr = ""; DBG.wsErr = ""; onPrice(parseFloat(m.price)); } else if (m.type === "match") onMatch(m); else if (m.type === "error") { DBG.wsErr = m.message || "Coinbase WS error"; logErr("coinbase-ws", DBG.wsErr); } } catch (e) { logErr("coinbase-ws-message", e); }
   };
   sock.onclose = sock.onerror = () => {
     if (ws !== sock) return;
@@ -247,12 +255,17 @@ async function loadHistCandle(close) {
   return run;
 }
 async function loadCandles() {
-  lastCandleFetch = nowS();
+  if (DBG.candleBusy) return;
+  DBG.candleBusy = true; DBG.candleTry = nowS(); lastCandleFetch = DBG.candleTry;
   try {
     const r = await fetch("https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=60");
+    if (!r.ok) throw new Error("Coinbase candles HTTP " + r.status);
     const d = await r.json();
-    if (!Array.isArray(d)) return;
-    S.candles = d.map((c) => [+c[0], +c[3], +c[4], +c[2], +c[1]]).sort((a, b) => a[0] - b[0]);
+    if (!Array.isArray(d) || !d.length) throw new Error("Coinbase candles returned no rows");
+    const map = new Map(S.candles.map((c) => [c[0], c]));
+    for (const c of d) if (Array.isArray(c) && c.length >= 5) map.set(+c[0], [+c[0], +c[3], +c[4], +c[2], +c[1]]);
+    S.candles = [...map.values()].filter((c) => c.every(Number.isFinite)).sort((a, b) => a[0] - b[0]).slice(-600);
+    DBG.candleErr = ""; DBG.candleAt = nowS();
     const cl = S.candles.slice(-120).map((c) => c[2]);
     if (cl.length > 15) {
       const rets = [];
@@ -264,7 +277,11 @@ async function loadCandles() {
       const c = S.candles.find((x) => x[0] === S.open);
       if (c) applyStrike(c[1], "candle");
     }
-  } catch (e) {}
+    dirty = true;
+  } catch (e) {
+    DBG.candleErr = e && e.message ? e.message : "Coinbase candles blocked";
+    logErr("candles", e);
+  } finally { DBG.candleBusy = false; }
 }
 
 // ---------- windows, model, settlement ----------
@@ -309,8 +326,28 @@ let PRED = null, PRED_SCORES = [];
 try { PRED = JSON.parse(localStorage.getItem(PRED_KEY) || "null"); if (!PRED || !Number.isFinite(+PRED.for) || !Array.isArray(PRED.candles) || PRED.candles.length !== 15 || PRED.candles.some(c => !c || ![c.t,c.o,c.c,c.h,c.l].every(Number.isFinite))) PRED = null; } catch (e) { PRED = null; }
 try { PRED_SCORES = JSON.parse(localStorage.getItem(PRED_SCORE_KEY) || "[]"); if (!Array.isArray(PRED_SCORES)) PRED_SCORES = []; } catch (e) { PRED_SCORES = []; }
 const PH_KEY = "btc15_forecast_hist_v1"; let PRED_HIST = [];
-try { PRED_HIST = JSON.parse(localStorage.getItem(PH_KEY) || "[]"); if (!Array.isArray(PRED_HIST)) PRED_HIST = []; PRED_HIST = PRED_HIST.filter(f => f && Number.isFinite(+f.for) && Array.isArray(f.candles) && f.candles.length === 15); } catch (e) { PRED_HIST = []; }
-const savePH = () => { PRED_HIST = PRED_HIST.slice(-48); try { localStorage.setItem(PH_KEY, JSON.stringify(PRED_HIST)); } catch (e) {} };
+try { PRED_HIST = JSON.parse(localStorage.getItem(PH_KEY) || "[]"); if (!Array.isArray(PRED_HIST)) PRED_HIST = []; PRED_HIST = PRED_HIST.filter(f => f && Number.isFinite(+f.for) && Array.isArray(f.candles) && f.candles.length >= 1 && f.candles.length <= 15 && f.candles.every(c => c && [c.t,c.o,c.c,c.h,c.l].every(Number.isFinite))); } catch (e) { PRED_HIST = []; }
+function dedupeForecasts(list) {
+  const by = new Map();
+  for (const f of list || []) if (f && Number.isFinite(+f.for)) by.set(f.for, f);
+  return [...by.values()].sort((a, b) => a.for - b.for);
+}
+PRED_HIST = dedupeForecasts(PRED_HIST);
+if (PRED && !PRED_HIST.some((f) => f.for === PRED.for)) PRED_HIST = dedupeForecasts(PRED_HIST.concat([PRED]));
+const savePH = () => { PRED_HIST = dedupeForecasts(PRED_HIST).slice(-64); try { localStorage.setItem(PH_KEY, JSON.stringify(PRED_HIST)); } catch (e) {} };
+function forecastCalibration() {
+  const graded = PRED_HIST.filter((f) => f.res && !f.partial && Number.isFinite(f.res.end)).slice(-30);
+  const n = graded.length;
+  if (!n) return {n: 0, hit: null, mae: null, bias: 0, shrink: 1, correction: 0};
+  const hit = graded.reduce((s, f) => s + (f.res.dir ? 1 : 0), 0) / n;
+  const mae = graded.reduce((s, f) => s + (f.res.mae || 0), 0) / n;
+  const bias = clamp(graded.reduce((s, f) => s + f.res.end, 0) / n, -0.0015, 0.0015);
+  // Learn from preserved forecasts: correct repeated end bias, and shrink the path
+  // when direction calls have been weak. Weight grows with graded sample size.
+  const weight = n / (n + 8);
+  const shrink = n >= 5 ? clamp(1 - weight * (1 - clamp(0.85 + 0.6 * (hit - 0.5), 0.7, 1.05)), 0.7, 1.05) : 1;
+  return {n, hit, mae, bias, shrink, correction: -bias * weight};
+}
 function buildWindowPrediction(start, anchor) {
   const rows = WH2.rows.filter(w => Array.isArray(w.path) && w.path.length >= 12 && w.path[0] > 0 && w.path.every(v => v == null || (isFinite(v) && v > 0))).slice(-400);
   if (rows.length < 8 || !(anchor > 0)) return null;
@@ -342,42 +379,94 @@ function buildWindowPrediction(start, anchor) {
   const histVol = Math.sqrt(curve.slice(1).reduce((a,v,i)=>a+(v-curve[i])**2,0)/15);
   const liveVol = Math.max(SIG()*Math.sqrt(60), 0.00002);
   const scale = clamp(liveVol / Math.max(histVol, 0.00002), 0.55, 1.8);
+  const cal = forecastCalibration();
   const candles=[]; let prev=anchor;
   for(let i=0;i<15;i++) {
-    const raw = (curve[i+1]-curve[i])*scale;
+    const raw = (curve[i+1]-curve[i])*scale*cal.shrink + cal.correction/15;
     const close = prev * Math.exp(raw);
     const spread = Math.max(Math.abs(raw)*0.35, liveVol*0.22);
     const high = Math.max(prev,close)*Math.exp(spread), low = Math.min(prev,close)*Math.exp(-spread);
     candles.push({t:start+i*60,o:prev,c:close,h:high,l:low}); prev=close;
   }
   const dispersion = scored.reduce((a,x)=>a+x.score,0)/scored.length;
+  let confidence = clamp((usable.length/80)*Math.exp(-dispersion*2e7),0.12,0.72);
+  if (cal.n >= 5) confidence = clamp(confidence * clamp(0.7 + 0.6 * cal.hit, 0.7, 1.15), 0.08, 0.72);
   return {for:start, created:nowS(), anchor, candles, sample:usable.length, neighbors:scored.length,
-    confidence:clamp((usable.length/80)*Math.exp(-dispersion*2e7),0.12,0.72), method:"historical-window bootstrap"};
+    confidence, cal, method:"historical-window bootstrap + preserved-forecast calibration"};
 }
 function scoreWindowPrediction(actualStart) {
-  const f = PRED_HIST.find(x => x.for === actualStart); if (!f || f.res) return;
-  const actual = pathOf(actualStart); if (!actual) return;
-  const forecast = [f.anchor].concat(f.candles.map(c => c.c));
-  const pairs = []; for (let i = 1; i < 16; i++) if (actual[i] != null && forecast[i] != null) pairs.push({a: actual[i], f: forecast[i]});
-  if (pairs.length < 10) return;
+  const f = PRED_HIST.find(x => x.for === actualStart); if (!f || f.res) return false;
+  const actual = pathOf(actualStart); if (!actual) return false;
+  const startIdx = f.partial ? clamp(Math.floor(((f.candles[0] && f.candles[0].t) || actualStart) - actualStart) / 60, 0, 14) : 0;
+  const forecast = [];
+  forecast[startIdx] = f.anchor;
+  f.candles.forEach((c, i) => { forecast[startIdx + i + 1] = c.c; });
+  const pairs = [];
+  for (let i = startIdx + 1; i < 16; i++) if (actual[i] != null && forecast[i] != null) pairs.push({a: actual[i], f: forecast[i]});
+  if (pairs.length < (f.partial ? 3 : 10) || actual[15] == null || forecast[15] == null || actual[startIdx] == null) return false;
   const mae = pairs.reduce((s, x) => s + Math.abs(x.a - x.f) / x.a, 0) / pairs.length;
-  const hit = (actual[15] >= actual[0]) === (forecast[15] >= forecast[0]) ? 1 : 0;
-  PRED_SCORES.push({t: actualStart, mae, dir: hit, n: pairs.length});
-  PRED_SCORES = PRED_SCORES.slice(-200); try { localStorage.setItem(PRED_SCORE_KEY, JSON.stringify(PRED_SCORES)); } catch (e) {}
-  f.res = {mae, dir: hit, end: (forecast[15] - actual[15]) / actual[15]}; savePH();
+  const hit = (actual[15] >= actual[startIdx]) === (forecast[15] >= forecast[startIdx]) ? 1 : 0;
+  const end = (forecast[15] - actual[15]) / actual[15];
+  if (!f.partial && !PRED_SCORES.some((x) => x.t === actualStart)) {
+    PRED_SCORES.push({t: actualStart, mae, dir: hit, end, n: pairs.length});
+    PRED_SCORES = PRED_SCORES.slice(-200); try { localStorage.setItem(PRED_SCORE_KEY, JSON.stringify(PRED_SCORES)); } catch (e) {}
+  }
+  f.res = {mae, dir: hit, end, partial: !!f.partial, gradedAt: nowS()}; savePH();
+  return true;
+}
+function scorePastForecasts() {
+  const now = nowS(); let changed = false;
+  for (const f of PRED_HIST.slice()) if (!f.res && f.for + 900 <= now) changed = scoreWindowPrediction(f.for) || changed;
+  return changed;
+}
+function ensureCurrentForecast() {
+  if (S.open == null || S.close == null || S.price == null || WH2.rows.length < 8) return null;
+  const existing = PRED_HIST.find((f) => f.for === S.open);
+  if (existing) return existing;
+  const left = S.close - nowS();
+  if (left < 180) return null; // too late to make an honest remainder forecast
+  const minuteStart = Math.floor(nowS() / 60) * 60;
+  const full = buildWindowPrediction(minuteStart, S.price);
+  if (!full) return null;
+  const candles = full.candles.filter((c) => c.t >= minuteStart && c.t < S.close);
+  if (candles.length < 3) return null;
+  const partial = Object.assign({}, full, {for: S.open, created: nowS(), anchor: S.price, candles, partial: true,
+    method: "live remainder forecast (made mid-window, preserved and graded separately)"});
+  PRED_HIST = dedupeForecasts(PRED_HIST.concat([partial])); savePH();
+  return partial;
 }
 function refreshWindowPrediction() {
-  if (S.close == null || S.price == null || WH2.rows.length < 8) return;
-  if (PRED && PRED.for === S.close) return;
-  PRED=buildWindowPrediction(S.close,S.price);
-  if (PRED) { try { localStorage.setItem(PRED_KEY, JSON.stringify(PRED)); } catch (e) {} PRED_HIST = PRED_HIST.filter(x => x.for !== PRED.for).concat([PRED]); savePH(); }
+  if (S.close == null || S.price == null) return;
+  scorePastForecasts();
+  if (WH2.rows.length < 8) return;
+  ensureCurrentForecast();
+  if (PRED && PRED.for === S.close) {
+    if (!PRED_HIST.some((f) => f.for === PRED.for)) { PRED_HIST = dedupeForecasts(PRED_HIST.concat([PRED])); savePH(); }
+    return;
+  }
+  const existingNext = PRED_HIST.find((f) => f.for === S.close && !f.partial);
+  if (existingNext) { PRED = existingNext; try { localStorage.setItem(PRED_KEY, JSON.stringify(PRED)); } catch (e) {} return; }
+  PRED = buildWindowPrediction(S.close, S.price);
+  if (PRED) { try { localStorage.setItem(PRED_KEY, JSON.stringify(PRED)); } catch (e) {} PRED_HIST = dedupeForecasts(PRED_HIST.concat([PRED])); savePH(); }
 }
 function predictionStatusText() {
-  const n=PRED_SCORES.length, recent=PRED_SCORES.slice(-30);
-  if(!PRED) return "Building a forecast · need at least 8 saved windows with price paths";
-  const dir=recent.length?Math.round(100*recent.reduce((s,x)=>s+x.dir,0)/recent.length):null;
-  const mae=recent.length?100*recent.reduce((s,x)=>s+x.mae,0)/recent.length:null;
-  return "Synthetic next-window candles · " + PRED.neighbors + " similar saved windows · " + Math.round(PRED.confidence*100) + "% model confidence" + (n?" · recent direction " + dir + "% · mean path error " + mae.toFixed(3) + "%":" · awaiting first scored window");
+  const saved = WH2.rows.filter((w) => Array.isArray(w.path) && w.path.length >= 12).length;
+  const cur = PRED_HIST.find((f) => f.for === S.open);
+  const next = PRED && PRED.for === S.close ? PRED : PRED_HIST.find((f) => f.for === S.close && !f.partial);
+  const cal = forecastCalibration();
+  const parts = [];
+  if (cur) {
+    const end = cur.candles[cur.candles.length - 1];
+    const drift = S.price && end ? (S.price - end.c) / end.c * 100 : null;
+    parts.push((cur.partial ? "Current remainder forecast preserved" : "Current-window forecast preserved") +
+      (end ? " · forecast end " + fmt$(end.c) : "") +
+      (drift != null ? " · live price " + (drift >= 0 ? "+" : "") + drift.toFixed(3) + "% vs forecast end" : ""));
+  } else if (saved < 8) parts.push("Forecast building · " + saved + "/8 saved windows with price paths");
+  else parts.push("Current forecast will be preserved when the next window starts");
+  if (next) parts.push("next-window forecast saved · " + next.neighbors + " similar windows · " + Math.round(next.confidence * 100) + "% confidence");
+  if (cal.n) parts.push("accuracy from " + cal.n + " graded preserved forecasts · direction " + Math.round(cal.hit * 100) + "% · path error " + (cal.mae * 100).toFixed(3) + "% · bias correction " + (cal.correction * 100 >= 0 ? "+" : "") + (cal.correction * 100).toFixed(3) + "%");
+  else parts.push("awaiting first graded forecast");
+  return parts.join(" · ");
 }
 
 function histStatus() {
@@ -421,7 +510,15 @@ function CC(k, d) { return ST.cc && ST[k] != null && ST[k] !== "" ? ST[k] : d; }
 function pathOf(open) {
   const out = []; let ok = 0;
   for (let i = 0; i <= 15; i++) { const t = open + i * 60; let best = null, bd = 46; for (let j = S.ticks.length - 1; j >= 0; j--) { const d = Math.abs(S.ticks[j][0] - t); if (d < bd) { bd = d; best = S.ticks[j][1]; } else if (S.ticks[j][0] < t - 46) break; } out.push(best == null ? null : Math.round(best * 100) / 100); if (best != null) ok++; }
-  return ok >= 12 ? out : null;
+  if (ok >= 12) return out;
+  // If the app was closed, reconstruct the minute path from Coinbase candles so preserved forecasts can still be graded.
+  const candlePath = [];
+  for (let i = 0; i <= 15; i++) {
+    const t = open + i * 60;
+    const c = i === 0 ? S.candles.find((x) => x[0] === t) : S.candles.find((x) => x[0] === t - 60);
+    candlePath.push(c ? (i === 0 ? c[1] : c[2]) : null);
+  }
+  return candlePath.filter((v) => v != null).length >= 12 ? candlePath : null;
 }
 function momentum() {
   const look = 180, now = nowS(), old = S.ticks.find(([t]) => t >= now - look - 5);
@@ -696,9 +793,13 @@ function runPatterns(now) {
   PS.key = key; PS.res = {H, n: cs.length, rows, pUp, active: rows.filter((r) => r.dir).length, lastT: cs[last].t, lastC: cs[last].c};
   return PS.res;
 }
+function candleWaitText() {
+  const n = S.candles.filter((c) => c[0] + 60 <= nowS()).length;
+  return "Price history: " + n + "/60 one-minute candles" + (DBG.candleErr ? " · last candle fetch failed: " + DBG.candleErr + " · retrying automatically" : " · fetching from Coinbase REST…");
+}
 function renderPatterns(now) {
   const box = $("#pat"), R = runPatterns(now);
-  if (!R) { box.innerHTML = '<div class="empty">Loading price history…</div>'; return; }
+  if (!R) { $("#patSub").textContent = candleWaitText(); const pc = $("#patChip"); pc.textContent = "waiting"; pc.className = "chip a"; box.innerHTML = '<div class="empty">' + escapeHtml(candleWaitText()) + '</div>'; return; }
   const {H, n, rows, pUp} = R, m = model(now), dev = Math.abs(pUp - 0.5);
   const str = dev < 0.03 ? "No clear lean" : dev < 0.07 ? "Slight lean" : dev < 0.12 ? "Moderate lean" : "Strong lean";
   const dirT = dev < 0.03 ? "Neutral" : pUp > 0.5 ? "Leans UP" : "Leans DOWN", col = dev < 0.03 ? "var(--mut)" : pUp > 0.5 ? "var(--up)" : "var(--dn)";
@@ -736,6 +837,7 @@ const agoT = (x) => x < 90 ? Math.max(0, Math.round(x)) + "s ago" : Math.round(x
 function whaleProven() { const a = WH.stats.buy, b = WH.stats.sell, w = a.w + b.w, n = w + a.l + b.l; return n >= 20 && wilson(w, n) > 0.5; }
 function onMatch(m) {
   const px = parseFloat(m.price), sz = parseFloat(m.size); if (!isFinite(px) || !isFinite(sz)) return;
+  DBG.matchCount++; DBG.lastMatchAt = nowS();
   const t = m.time ? Date.parse(m.time) / 1000 : nowS();
   WT.push([isFinite(t) ? t : nowS(), m.side === "sell" ? 1 : -1, px * sz, px]);
   if (WT.length > 8000) WT.splice(0, WT.length - 8000);
@@ -773,11 +875,16 @@ function renderWhales(now) {
   trackWhales(now, big);
   const net = big.filter((x) => x.t1 > now - 180).reduce((a, x) => a + x.d * x.usd, 0);
   WL = {dir: Math.abs(net) >= ST.whale ? (net > 0 ? "UP" : "DOWN") : null, net};
-  const live = S.wsOk && WT.length > 0, chip = $("#whaleChip");
+  const live = S.wsOk && DBG.matchCount > 0, chip = $("#whaleChip");
   chip.textContent = !live ? "no feed" : WL.dir ? (WL.dir === "UP" ? "whale buying" : "whale selling") : "quiet";
   chip.className = "chip " + (!live ? "" : WL.dir ? (WL.dir === "UP" ? "g" : "r") : "");
   $("#whaleSub").textContent = "Bursts over " + usdK(ST.whale) + " · last 15 min";
-  if (!live) { box.innerHTML = '<div class="empty">Waiting for the live trade stream. Big buys can only be seen while the live connection is up.</div>'; return; }
+  if (!live) {
+    const why = !S.wsOk ? "Coinbase websocket is down/reconnecting" + (DBG.wsErr ? ": " + DBG.wsErr : "") :
+      "Coinbase websocket is up, but no trade prints (matches) received yet this session";
+    box.innerHTML = '<div class="empty">Whale Watch waiting: ' + escapeHtml(why) + '. Trade prints seen: ' + DBG.matchCount + '. Price can be live from ticker messages while this panel is still empty.</div>';
+    return;
+  }
   const f1 = flow(now - 60), f5 = flow(now - 300), mx = big.reduce((a, x) => !a || x.usd > a.usd ? x : a, null);
   const rec = (st) => st.w + st.l ? st.w + "/" + (st.w + st.l) : "—";
   const col = (n) => n >= 0 ? "win" : "lose";
@@ -869,7 +976,14 @@ function autoTrade(m, now) {
   autoLastEntry = now;
   bet(side, {auto: true, pw: b.r.a.pw, pa: TELL.patDir === side ? "agree" : "neutral", plan: mode === "scalp" ? "SCALP" : mode === "signal" ? b.r.pl : "HOLD", amode: mode, dip, recentHigh});
 }
+function syncAutoUI() {
+  const t = $("#autoOn"); if (t && t.checked !== !!ST.auto) t.checked = !!ST.auto;
+  const d = $("#stAtDot"), x = $("#stAtTxt");
+  if (d) d.className = "st-dot " + (ST.auto ? "ok" : "");
+  if (x) x.textContent = ST.auto ? "Active" : "Off";
+}
 function renderAuto(now) {
+  syncAutoUI();
   const box = $("#auto"), au = A.pos.filter((q) => q.auto), fin = au.filter((q) => q.status !== "open" && q.status !== "void"), open = au.filter((q) => q.status === "open").length;
   const C = calib(), pnl = fin.reduce((a, q) => a + (q.pnl || 0), 0), rec = fin.filter((q) => q.pnl != null);
   const w = rec.filter((q) => q.pnl > 0).length, l = rec.filter((q) => q.pnl < 0).length, flat = rec.length - w - l;
@@ -936,7 +1050,7 @@ function trackLive(R, now) {
 }
 function renderBoard(now) {
   const box = $("#board"), R = runPatterns(now);
-  if (!R) { box.innerHTML = '<div class="empty">Loading price history…</div>'; return; }
+  if (!R) { $("#boardSub").textContent = candleWaitText(); const bc = $("#boardChip"); bc.textContent = "waiting"; bc.className = "chip a"; box.innerHTML = '<div class="empty">' + escapeHtml(candleWaitText()) + '</div>'; return; }
   trackLive(R, now);
   const ok = (r) => r.n >= ST.minN;
   const rows = R.rows.map((r) => { const lv = PB.stats[r.id] || {w: 0, l: 0}; return Object.assign({}, r, {lb: wilson(r.hits, r.n), lw: lv.w, ll: lv.l}); });
@@ -975,8 +1089,17 @@ function maxEntry(pw, margin) { for (let c = 99; c >= 1; c--) if (pw * 100 - c -
 function sellTarget(fair, on) { for (let c = 1; c <= 99; c++) if (c - feeCents(c, on) >= fair) return c; return 99; }
 function renderTeller(m, now) {
   const box = $("#tell"), chip = $("#tellChip");
-  if (!m || !CALLS || CALLS.close !== S.close) { TELL = null; box.innerHTML = '<div class="empty">Waiting for live data…</div>'; chip.textContent = "—"; chip.className = "chip"; return; }
-  let R = null; try { R = runPatterns(now); } catch (e) {}
+  if (!m || !CALLS || CALLS.close !== S.close) {
+    TELL = null;
+    const why = !m ? "waiting for Coinbase price/strike" : "waiting for Call Maker calculation";
+    const kNote = kalshiRequired() && !kFresh(now) ? " Kalshi is set to Required, so buys/auto wait, but analysis should still render." :
+      kalshiOff() ? " Kalshi support is off; this uses Coinbase/model." :
+      !kFresh(now) ? " Kalshi support is offline; this still uses Coinbase/model." : "";
+    $("#tellSub").textContent = "Waiting · " + why;
+    box.innerHTML = '<div class="empty">Teller waiting: ' + why + '.' + kNote + (DBG.errors[0] ? ' Last panel error: ' + escapeHtml(DBG.errors[0].where + ": " + DBG.errors[0].msg) : '') + '</div>';
+    chip.textContent = "waiting"; chip.className = "chip a"; return;
+  }
+  let R = null; try { R = runPatterns(now); } catch (e) { logErr("teller-patterns", e); }
   const dev = R ? Math.abs(R.pUp - 0.5) : 0, patDir = R && dev >= 0.03 ? (R.pUp > 0.5 ? "UP" : "DOWN") : null, need = ST.minEdge, closing = m.left < 10;
   const sides = CALLS.rs.map((r) => {
     const ev = Math.max(r.a.evH, r.a.evS), opp = (!!patDir && patDir !== r.side) || (whaleProven() && !!WL.dir && WL.dir !== r.side);
@@ -1228,8 +1351,8 @@ const hideToast = () => $("#toast").classList.remove("show");
 let lastList = 0, lastAn = 0, lastTell = 0;
 function ui(now) {
   const m = model(now);
-  try { renderMom(); } catch (e) {}
-  try { renderStakes(); } catch (e) {}
+  try { renderMom(); } catch (e) { logErr("momentum", e); }
+  try { renderStakes(); } catch (e) { logErr("stakes", e); }
   const age = now - S.lastTickAt;
   const live = S.wsOk && age < 5;
   $("#dot").style.background = live ? "var(--up)" : age < 8 ? "#f5a524" : "var(--dn)";
@@ -1283,7 +1406,7 @@ function ui(now) {
     kmode === "off" ? "Paper money only. Kalshi support is off; quotes are Coinbase/model estimates." :
     "Paper money only. Kalshi support is offline; Coinbase/model estimates keep the app running.";
   samplePaths(m, now);
-  try { refreshWindowPrediction(); const pe = $("#predictionStatus"); if (pe) pe.textContent = predictionStatusText(); } catch(e) {}
+  try { refreshWindowPrediction(); const pe = $("#predictionStatus"); if (pe) pe.textContent = predictionStatusText(); } catch(e) { logErr("forecast", e); }
   try { maybeAutoAskAI(now); } catch(e) {}
   try {
     const coach = $("#tradeCoachText");
@@ -1310,8 +1433,8 @@ function ui(now) {
     }
   } catch(e) {}
 
-  if (now - lastAn > 3) { lastAn = now; try { runAnalysis(m, now); } catch (e) {} if (ST.showPat) { try { renderPatterns(now); } catch (e) {} } if (ST.showBoard) { try { renderBoard(now); } catch (e) {} } try { renderWhales(now); } catch (e) {} try { renderAuto(now); } catch (e) {} dirty = true; }
-  if ((ST.showTell || ST.auto) && now - lastTell > 1) { lastTell = now; try { renderTeller(m, now); } catch (e) {} try { autoTrade(m, now); } catch (e) {} }
+  if (now - lastAn > 3) { lastAn = now; try { runAnalysis(m, now); } catch (e) { logErr("call-maker", e); } if (ST.showPat) { try { renderPatterns(now); } catch (e) { logErr("patterns", e); } } if (ST.showBoard) { try { renderBoard(now); } catch (e) { logErr("scoreboard", e); } } try { renderWhales(now); } catch (e) { logErr("whales", e); } try { renderAuto(now); } catch (e) { logErr("auto-card", e); } dirty = true; }
+  if ((ST.showTell || ST.auto) && now - lastTell > 1) { lastTell = now; try { renderTeller(m, now); } catch (e) { logErr("teller", e); } try { autoTrade(m, now); } catch (e) { logErr("auto-trade", e); } }
   if (dirty || now - lastList > 1) {
     renderLists();
     if (curView === "home") renderHome();
@@ -1371,6 +1494,11 @@ function renderLists() {
   $("#bal").textContent = fmt$(A.balance);
   const p = $("#pnl"); p.textContent = sgn$(st.tot); p.style.color = st.tot >= 0 ? "var(--up)" : "var(--dn)";
   $("#pnls").textContent = "realized " + sgn$(st.realized) + " · open " + sgn$(st.unreal);
+  { const opn = A.pos.filter(q => q.status === "open"), play = opn.reduce((t, q) => t + (q.cost || 0), 0);
+    $("#balWallet").textContent = activeWallet.name; $("#balPlay").textContent = fmt$(play);
+    $("#balEq").textContent = opn.length ? "Equity " + fmt$(A.balance + play + st.unreal) + " incl. " + opn.length + " open" : "Cash available";
+    const cl = A.pos.filter(q => q.status !== "open" && q.status !== "void" && q.pnl != null).sort((a, b) => a.t - b.t); let cum = 0; const sr = [0]; cl.forEach(q => { cum += q.pnl; sr.push(cum); });
+    const sp = $("#balSpark"); if (sp) { if (sr.length < 2) sp.innerHTML = ""; else { const lo = Math.min(...sr), r = (Math.max(...sr) - lo) || 1; sp.innerHTML = '<polyline fill="none" stroke="' + (cum >= 0 ? "var(--up)" : "var(--dn)") + '" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke" points="' + sr.map((v, i) => (i / (sr.length - 1) * 118 + 1).toFixed(1) + "," + (38 - (v - lo) / r * 36).toFixed(1)).join(" ") + '"/>'; } } }
   $("#rec").textContent = st.wins + "W–" + st.losses + "L" + (st.wins + st.losses ? " · " + st.wr + "%" : "");
 
   const el = $("#list"); el.textContent = "";
@@ -1648,6 +1776,119 @@ const MOD_DEFS = [
   {key: "showBoard", ico: "🏆", name: "Pattern Scoreboard", desc: "Ranks patterns by Wilson safe win rate and tracks live graded performance."},
   {key: "showWhale", ico: "🐋", name: "Whale Watch", desc: "Monitors Coinbase match sweeps for large buy/sell bursts and grades follow-through."}
 ];
+function renderDebug() {
+  const box = $("#dbgBox"); if (!box) return;
+  const now = nowS(), age = S.lastTickAt ? Math.max(0, Math.round(now - S.lastTickAt)) : null;
+  const candleN = S.candles.filter((c) => c[0] + 60 <= now).length;
+  const curF = PRED_HIST.find((f) => f.for === S.open), nextF = PRED && PRED.for === S.close ? PRED : PRED_HIST.find((f) => f.for === S.close);
+  const graded = PRED_HIST.filter((f) => f.res && !f.partial).length;
+  const rows = [
+    ["Coinbase websocket", S.wsOk ? "up" : "down/reconnecting" + (DBG.wsErr ? " · " + DBG.wsErr : "")],
+    ["Last ticker", age == null ? "never" : age + "s ago"],
+    ["1-min candles", candleN + " closed · patterns need 60" + (DBG.candleErr ? " · error: " + DBG.candleErr : DBG.candleAt ? " · fetched " + Math.max(0, Math.round(now - DBG.candleAt)) + "s ago" : " · not fetched yet")],
+    ["Trade prints (matches)", DBG.matchCount + " this session" + (DBG.lastMatchAt ? " · last " + Math.max(0, Math.round(now - DBG.lastMatchAt)) + "s ago" : " · none yet")],
+    ["Kalshi support", kalshiMode() + " · " + (kFresh(now) ? "synced" : K.err || "offline") + " · panels do not wait on it in Optional/Off"],
+    ["Forecast memory", WH2.rows.length + " saved windows · " + PRED_HIST.length + " preserved forecasts · " + graded + " graded"],
+    ["Current-window forecast", curF ? (curF.partial ? "live remainder forecast preserved" : "pre-window forecast preserved") : "none yet"],
+    ["Next-window forecast", nextF ? "preserved for " + fmtT(nextF.for) : "waiting for 8 saved windows"],
+    ["Auto trader", ST.auto ? "ON" : "OFF"],
+    ["Backdrop", (localStorage.getItem(BGKEY) || ST.bgUrl) ? "set · forced behind GUI" : "none"]
+  ];
+  let html = rows.map(([k, v]) => '<div class="dbg-row"><span>' + escapeHtml(k) + '</span><b>' + escapeHtml(v) + '</b></div>').join("");
+  html += '<div class="tiny" style="margin-top:8px">' + (DBG.errors.length ? "Recent swallowed errors:<br>" + DBG.errors.map((e) => escapeHtml(fmtT(e.t) + " · " + e.where + ": " + e.msg)).join("<br>") : "No swallowed panel errors recorded this session.") + '</div>';
+  box.innerHTML = html;
+  const chip = $("#dbgChip");
+  if (chip) {
+    const bad = candleN < 60 || !S.wsOk || DBG.errors.length;
+    chip.textContent = bad ? "check feeds" : "healthy";
+    chip.className = "chip " + (bad ? "a" : "g");
+  }
+}
+
+function bugText(id, max) { const el = $(id); return el ? String(el.textContent || "").replace(/\s+/g, " ").trim().slice(0, max || 300) : "(missing)"; }
+function bugReportText() {
+  const now = nowS(), candleN = S.candles.filter((c) => c[0] + 60 <= now).length;
+  const curF = PRED_HIST.find((f) => f.for === S.open), nextF = PRED && PRED.for === S.close ? PRED : PRED_HIST.find((f) => f.for === S.close);
+  const graded = PRED_HIST.filter((f) => f.res && !f.partial).length;
+  const lines = [
+    "BTC 15m Paper Trader bug report",
+    "Generated: " + new Date().toISOString(),
+    "URL: " + (location && location.href ? location.href : ""),
+    "User agent: " + (navigator && navigator.userAgent ? navigator.userAgent : ""),
+    "View: " + curView,
+    "",
+    "Window / price",
+    "- BTC price: " + (S.price == null ? "none" : fmt$(S.price)),
+    "- Strike: " + (S.strike == null ? "none" : fmt$(S.strike)) + " (" + (S.strikeSrc || "unknown source") + ")",
+    "- Window open/close: " + (S.open ? fmtT(S.open) : "?") + " / " + (S.close ? fmtT(S.close) : "?") + " · seconds left: " + (S.close ? Math.max(0, Math.round(S.close - now)) : "?"),
+    "- Header Kalshi: " + bugText("#ks", 80),
+    "- BUY UP: " + bugText("#upc", 40) + " · disabled=" + !!($("#up") && $("#up").disabled),
+    "- BUY DOWN: " + bugText("#dnc", 40) + " · disabled=" + !!($("#down") && $("#down").disabled),
+    "- Buy note: " + bugText("#buyFeedNote", 300),
+    "",
+    "Feeds",
+    "- Coinbase websocket: " + (S.wsOk ? "up" : "down/reconnecting") + (DBG.wsErr ? " · " + DBG.wsErr : ""),
+    "- Last ticker: " + (S.lastTickAt ? Math.max(0, Math.round(now - S.lastTickAt)) + "s ago" : "never"),
+    "- 1-min candles: " + candleN + " closed / 60 needed" + (DBG.candleErr ? " · error: " + DBG.candleErr : DBG.candleAt ? " · fetched " + Math.max(0, Math.round(now - DBG.candleAt)) + "s ago" : " · not fetched yet"),
+    "- Trade prints (matches): " + DBG.matchCount + " this session" + (DBG.lastMatchAt ? " · last " + Math.max(0, Math.round(now - DBG.lastMatchAt)) + "s ago" : " · none yet"),
+    "- Kalshi mode: " + kalshiMode(),
+    "- Kalshi fresh: " + kFresh(now) + " · last sync: " + (K.at ? Math.max(0, Math.round(now - K.at)) + "s ago" : "never") + " · error: " + (K.err || "none"),
+    "- Kalshi ticker: " + (K.m && K.m.ticker ? K.m.ticker : "none"),
+    "",
+    "Panels",
+    "- Prediction: " + bugText("#predictionStatus", 500),
+    "- Call Maker: " + bugText("#calls", 500),
+    "- Teller sub: " + bugText("#tellSub", 200),
+    "- Teller: " + bugText("#tell", 500),
+    "- Pattern sub: " + bugText("#patSub", 300),
+    "- Pattern: " + bugText("#pat", 500),
+    "- Scoreboard sub: " + bugText("#boardSub", 300),
+    "- Scoreboard: " + bugText("#board", 500),
+    "- Whale sub: " + bugText("#whaleSub", 200),
+    "- Whale: " + bugText("#whale", 500),
+    "- Auto sub: " + bugText("#autoSub", 300),
+    "- Auto toggle checked: " + !!($("#autoOn") && $("#autoOn").checked) + " · ST.auto=" + !!ST.auto,
+    "",
+    "Forecast memory",
+    "- Saved windows: " + WH2.rows.length,
+    "- Preserved forecasts: " + PRED_HIST.length + " · graded: " + graded,
+    "- Current-window forecast: " + (curF ? (curF.partial ? "live remainder preserved" : "pre-window preserved") : "none"),
+    "- Next-window forecast: " + (nextF ? "preserved for " + fmtT(nextF.for) : "none"),
+    "",
+    "Settings (safe subset)",
+    "- kalshiMode=" + ST.kalshiMode + " · auto=" + !!ST.auto + " · autoMode=" + ST.autoMode + " · autoMax=" + ST.autoMax + " · minEdge=" + ST.minEdge,
+    "- showCalls=" + !!ST.showCalls + " · showTell=" + !!ST.showTell + " · showPat=" + !!ST.showPat + " · showBoard=" + !!ST.showBoard + " · showWhale=" + !!ST.showWhale,
+    "- backdrop set: " + !!((() => { try { return localStorage.getItem(BGKEY); } catch (e) { return ""; } })() || ST.bgUrl),
+    "",
+    "Recent swallowed errors",
+    DBG.errors.length ? DBG.errors.map((e) => "- " + fmtT(e.t) + " · " + e.where + ": " + e.msg).join("\n") : "- none recorded this session",
+    "",
+    "Privacy note: no API keys, recorder token, webhook URL, or backdrop URL/data are included."
+  ];
+  return lines.join("\n");
+}
+function exportBugReport() {
+  try {
+    const text = bugReportText(), stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([text], {type: "text/plain"}));
+    a.download = "btc15-bug-report-" + stamp + ".txt";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => { try { URL.revokeObjectURL(a.href); } catch (e) {} }, 1000);
+    toast("Bug report exported");
+  } catch (e) { logErr("bug-report-export", e); toast("Bug report export failed — try Copy"); }
+}
+async function copyBugReport() {
+  const text = bugReportText();
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(text);
+    else {
+      const ta = document.createElement("textarea"); ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta); if (ta.select) ta.select(); if (document.execCommand) document.execCommand("copy"); ta.remove();
+    }
+    toast("Bug report copied");
+  } catch (e) { logErr("bug-report-copy", e); toast("Copy failed — use Export bug report"); }
+}
 function updatePluginFeedStatus() {
   const age = nowS() - S.lastTickAt, live = S.wsOk && age < 5;
   $("#pgCbStatus").textContent = live ? "Connected (WS)" : S.cbErr ? "REST error" : "REST Fallback";
@@ -1661,6 +1902,7 @@ function updatePluginFeedStatus() {
     "Optional support offline" + (K.err ? ": " + K.err : "") + " — app keeps running on Coinbase/model";
   $("#pgKsChip").textContent = kf ? "active" : kmode; $("#pgKsChip").className = "chip " + (kf ? "g" : kmode === "required" ? "r" : "a");
   $("#pgKsLat").textContent = kmode === "off" ? "Not fetching Kalshi" : K.at ? "Last sync: " + Math.max(0, Math.round(nowS() - K.at)) + "s ago" : "Never synced";
+  renderDebug();
 }
 function renderPlugins() {
   updatePluginFeedStatus();
@@ -1677,7 +1919,7 @@ function renderPlugins() {
 $("#pgModules").addEventListener("change", (e) => {
   const k = e.target.dataset.mod; if (!k) return;
   ST[k] = e.target.checked; saveST();
-  if (k === "auto") $("#autoOn").checked = ST.auto;
+  if (k === "auto") { syncAutoUI(); try { renderAuto(nowS()); } catch (e) { logErr("auto-card", e); } }
   if (k === "showCalls") $("#s_calls").checked = ST.showCalls;
   if (k === "showTell") $("#s_tell").checked = ST.showTell;
   if (k === "showPat") $("#s_pat").checked = ST.showPat;
@@ -1689,6 +1931,10 @@ $("#pgModules").addEventListener("change", (e) => {
   applySettings(); renderPlugins();
 });
 $("#pgCbReconnect").onclick = () => { if (ws) try { ws.close(); } catch (e) {} connect(); toast("Reconnecting Coinbase WS…"); };
+if ($("#dbgRetry")) $("#dbgRetry").onclick = () => { loadCandles(); poll(); if (!kalshiOff()) loadKalshi(); if (!ws || ws.readyState > 1) connect(); toast("Retrying candles and feeds…"); setTimeout(renderDebug, 1200); };
+if ($("#dbgClear")) $("#dbgClear").onclick = () => { DBG.errors = []; renderDebug(); toast("Error log cleared"); };
+if ($("#dbgExport")) $("#dbgExport").onclick = exportBugReport;
+if ($("#dbgCopy")) $("#dbgCopy").onclick = copyBugReport;
 function setKalshiMode(mode) {
   ST.kalshiMode = ["optional", "required", "off"].includes(mode) ? mode : "optional";
   saveST();
@@ -1942,7 +2188,7 @@ function draw() {
   for (const [t, p] of pts) if (t >= t0 && t <= t1) { if (p < lo) lo = p; if (p > hi) hi = p; }
   const GH = ghostForecast(now);
   if (ST.showPred !== false && PRED && PRED.candles) for (const c of PRED.candles) if (c.t >= t0 && c.t <= t1) { lo=Math.min(lo,c.l); hi=Math.max(hi,c.h); }
-  if (ST.showPred !== false && ST.predHist !== false) for (const f of PRED_HIST) if (f !== PRED) for (const c of f.candles) if (c.t >= t0 && c.t <= t1) { lo = Math.min(lo, c.l); hi = Math.max(hi, c.h); }
+  if (ST.showPred !== false && ST.predHist !== false) for (const f of PRED_HIST) if (!PRED || f.for !== PRED.for) for (const c of f.candles) if (c.t >= t0 && c.t <= t1) { lo = Math.min(lo, c.l); hi = Math.max(hi, c.h); }
   if (GH && ST.ghostFit === true) for (const p of GH) if (p.t >= t0 && p.t <= Math.min(t1, S.close)) { lo = Math.min(lo, p.c - p.d1 * 0.5); hi = Math.max(hi, p.c + p.d1 * 0.5); }
   const pad = Math.max((hi - lo) * 0.14, S.strike * 0.0002);
   const yc0 = (lo + hi) / 2, yh0 = (hi - lo + 2 * pad) / 2 / V.yz, tl = yc0 - yh0, th = yc0 + yh0;
@@ -2010,7 +2256,7 @@ function draw() {
   if (ST.showPred !== false && ST.predHist !== false) {
     const hw = clamp(PW / 18 * .55, 3, 8);
     for (const f of PRED_HIST) {
-      if (f === PRED || f.for + 900 < t0 || f.for > t1) continue;
+      if ((PRED && f.for === PRED.for) || f.for + 900 < t0 || f.for > t1) continue;
       g.save(); g.globalAlpha = 0.85; g.setLineDash([2, 2]); g.lineWidth = 1.2;
       for (const c of f.candles) {
         if (c.t + 60 < t0 || c.t > t1) continue;
@@ -2019,8 +2265,9 @@ function draw() {
         g.strokeRect(x - hw / 2, Math.min(Y(c.o), Y(c.c)), hw, Math.max(1.5, Math.abs(Y(c.c) - Y(c.o))));
       }
       g.setLineDash([]);
-      const label = f.res ? (f.res.dir ? "OK " : "MISS ") + (w < 520 ? "" : "FORECAST ") + (f.res.end >= 0 ? "+" : "") + (f.res.end * 100).toFixed(3) + "%" : "FORECAST · live";
-      drawChartLabel(g, label, X(f.for) + 4, T + PH - 20, ST.ghostColor || "#b388ff", L, PW);
+      const flabel = f.res ? (f.res.dir ? "✓ " : "✗ ") + (w < 520 ? "" : "FORECAST ") + (f.res.end >= 0 ? "+" : "") + (f.res.end * 100).toFixed(3) + "%" :
+        f.for === S.open ? (f.partial ? "FORECAST · current remainder" : "FORECAST · current window") : "FORECAST · preserved";
+      drawChartLabel(g, flabel, X(Math.max(f.for, f.candles[0] ? f.candles[0].t : f.for)) + 4, T + PH - 20, ST.ghostColor || "#b388ff", L, PW);
       g.restore();
     }
   }
@@ -2035,7 +2282,7 @@ function draw() {
       g.beginPath(); g.moveTo(x,Y(c.h)); g.lineTo(x,Y(c.l)); g.stroke();
       g.globalAlpha=0.52; g.fillRect(x-pcw/2,Math.min(Y(c.o),Y(c.c)),pcw,Math.max(1.5,Math.abs(Y(c.c)-Y(c.o)))); g.globalAlpha=0.62;
     }
-    drawChartLabel(g, w < 520 ? "MODEL FORECAST" : "MODEL-GENERATED NEXT WINDOW",
+    drawChartLabel(g, w < 520 ? "NEXT FORECAST" : "PRESERVED NEXT-WINDOW FORECAST",
       X(PRED.for) + 4, T + 4, ST.ghostColor || "#b388ff", L, PW);
     g.restore();
   }
@@ -2151,7 +2398,7 @@ function renderStakes() {
   let amts = ST.stakeDyn === false ? [5, 10, 25, 50] : String(ST.stakePcts || "1,2,5,10").split(",").map(Number).filter((x) => x > 0 && x <= 100).slice(0, 6).map((p) => { const a = A.balance * p / 100, st = a < 20 ? 1 : a < 100 ? 5 : a < 1000 ? 25 : 100; return Math.max(1, Math.round(a / st) * st); });
   amts = [...new Set(amts)].sort((a, b) => a - b);
   const cur = $("#stake").value, key = amts.join(",") + "|" + cur; if (key === STK) return; STK = key;
-  box.innerHTML = '<span class="lbl" style="margin-right:2px">Stake $</span>' + amts.map((a) => '<button data-s="' + a + '"' + (String(a) === cur ? ' class="on"' : "") + ">" + a + "</button>").join("");
+  const inp = $("#stake"); box.innerHTML = '<span class="lbl" style="margin-right:2px">Stake $</span>' + amts.map((a) => '<button data-s="' + a + '"' + (String(a) === cur ? ' class="on"' : "") + ">" + a + "</button>").join(""); if (inp) box.appendChild(inp);
 }
 $("#stakes").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; $("#stake").value = b.dataset.s; document.querySelectorAll("#stakes button").forEach((x) => x.classList.toggle("on", x === b)); };
 $("#stake").oninput = () => document.querySelectorAll("#stakes button").forEach((x) => x.classList.toggle("on", x.dataset.s === $("#stake").value));
@@ -2212,14 +2459,15 @@ function applyLook() {
   if (!layer) { layer = document.createElement("div"); layer.id = "bgLayer"; document.body.prepend(layer); }
   let src = ""; try { src = localStorage.getItem(BGKEY) || ""; } catch (e) {}
   src = src || ST.bgUrl || "";
+  if (src && !/^data:image\//i.test(src) && !/^https:\/\//i.test(src)) src = "";
   ui.textContent = "";
   const card = document.querySelector(".card"), mm = card ? (getComputedStyle(card).backgroundColor.match(/[\d.]+/g) || null) : null;
   const dim = clamp(+ST.bgDim >= 0 ? +ST.bgDim : 45, 0, 90) / 100, blur = clamp(+ST.bgBlur || 0, 0, 20), fit = ST.bgFit || "cover", ca = clamp(+ST.cardAlpha || 100, 30, 100) / 100;
   let css = "";
   if (src) {
-    const u = 'url("' + src.replace(/"/g, "%22") + '")';
-    layer.style.cssText = "position:fixed;inset:-" + blur * 2 + "px;z-index:0;pointer-events:none;filter:blur(" + blur + "px);background:" + (fit === "tile" ? u + " top left / auto repeat" : u + " center / " + fit + " no-repeat");
-    css += "#bgLayer::after{content:'';position:absolute;inset:0;background:rgba(0,0,0," + dim + ")}html body{background:transparent!important}#app{position:relative;z-index:1}";
+    const u = 'url("' + src.replace(/\\/g, "%5C").replace(/"/g, "%22").replace(/[\r\n]/g, "") + '")';
+    layer.style.cssText = "position:fixed;inset:-" + blur * 2 + "px;z-index:-1;pointer-events:none;overflow:hidden;filter:blur(" + blur + "px);background:" + (fit === "tile" ? u + " top left / auto repeat" : u + " center / " + fit + " no-repeat");
+    css += "#bgLayer::after{content:'';position:absolute;inset:0;background:rgba(0,0,0," + dim + ")}html{background:var(--bg)}html body{background:transparent!important}#shell{position:relative;z-index:1}#app{position:relative;z-index:1}.topbar{z-index:100}.nav-mobile{z-index:120}.modal-bg{z-index:200}#toast{z-index:300}";
     if (mm && ca < 1) css += ".card{background-color:rgba(" + mm[0] + "," + mm[1] + "," + mm[2] + "," + ca + ")!important}";
   } else layer.style.cssText = "display:none";
   ui.textContent = css;
@@ -2340,7 +2588,7 @@ function applySettings() {
     rd.onload = () => {
       const done = (u) => { try { localStorage.setItem(BGKEY, u); applyLook(); toast("Backdrop set"); } catch (x) { toast("Too big to store. Try a smaller image or paste a link."); } };
       if (f.type === "image/gif") return rd.result.length > 2e6 ? toast("That GIF is over about 1.5 MB. Use a smaller one or paste a link.") : done(rd.result);
-      const im = new Image(); im.onload = () => { const k = Math.min(1, 1280 / Math.max(im.width, im.height)), c = document.createElement("canvas"); c.width = Math.round(im.width * k); c.height = Math.round(im.height * k); c.getContext("2d").drawImage(im, 0, 0, c.width, c.height); done(c.toDataURL("image/jpeg", 0.82)); }; im.src = rd.result;
+      const im = new Image(); im.onerror = () => toast("Could not read that backdrop image"); im.onload = () => { const k = Math.min(1, 1280 / Math.max(im.width, im.height)), c = document.createElement("canvas"); c.width = Math.round(im.width * k); c.height = Math.round(im.height * k); c.getContext("2d").drawImage(im, 0, 0, c.width, c.height); done(c.toDataURL("image/jpeg", 0.82)); }; im.src = rd.result;
     }; rd.readAsDataURL(f);
   };
   visualBind("#s_strike", "chartStrike", e => e.checked); visualBind("#s_grid", "chartGrid", e => e.checked); visualBind("#s_markers", "chartMarkers", e => e.checked);
@@ -2379,7 +2627,7 @@ function applySettings() {
   $("#s_acool").value = ST.autoCooldown != null ? ST.autoCooldown : 25; $("#s_amin").value = ST.autoMinLeft != null ? ST.autoMinLeft : 45;
   $("#autoOn").checked = ST.auto; $("#s_wcard").checked = ST.showWhale; $("#s_whale").value = ST.whale;
   bind("#s_wcard", "showWhale", (e) => e.checked); bind("#s_whale", "whale", (e) => clamp(parseFloat(e.value) || 500000, 100000, 1e8));
-  $("#autoOn").onchange = () => { ST.auto = $("#autoOn").checked; saveST(); lastAn = 0; lastTell = 0; toast(ST.auto ? "Auto trader ON (paper money)" : "Auto trader OFF"); };
+  $("#autoOn").onchange = () => { ST.auto = $("#autoOn").checked; saveST(); lastAn = 0; lastTell = 0; syncAutoUI(); try { renderAuto(nowS()); } catch (e) { logErr("auto-card", e); } toast(ST.auto ? "Auto trader ON (paper money)" : "Auto trader OFF"); };
   bind("#s_look", "look", (e) => e.value); bind("#s_minn", "minN", (e) => clamp(parseInt(e.value, 10) || 8, 3, 40));
   bind("#s_conf", "confirmSell", (e) => e.checked); bind("#s_vib", "vibrate", (e) => e.checked); bind("#s_wake", "wake", (e) => e.checked);
   bind("#s_bal", "startBal", (e) => clamp(parseFloat(e.value) || 1000, 100, 1e7));
@@ -2707,6 +2955,6 @@ setView(curView);
 if ("serviceWorker" in navigator && location.protocol.startsWith("http")) navigator.serviceWorker.register("sw.js").catch(() => {});
 connect(); loadCandles(); loadKalshi();
 setInterval(poll, 2000); setInterval(loadKalshi, 3000);
-setInterval(() => { const now = nowS(); if (now - lastCandleFetch > 30) loadCandles(); settleAll(now); roll(now); ui(now); }, 250);
+setInterval(() => { const now = nowS(); const candleAge = now - lastCandleFetch; if (candleAge > 30 || (S.candles.length < 60 && candleAge > 10)) loadCandles(); settleAll(now); roll(now); ui(now); }, 250);
 requestAnimationFrame(draw);
 })();

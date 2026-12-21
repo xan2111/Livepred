@@ -1636,3 +1636,15 @@ body.compact .tcard { padding: 9px; gap: 7px; }
 .baltiles > div { background: rgba(255,255,255,.04); border: 1px solid var(--line); border-radius: 12px; padding: 9px 10px; min-width: 0; }
 .baltiles .lbl { margin-bottom: 3px; }
 .baltiles b { font-size: 16px; font-weight: 800; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+
+/* Backdrop must always sit behind the whole shell, not just #app */
+#bgLayer { position: fixed; inset: 0; z-index: -1 !important; pointer-events: none; overflow: hidden; }
+#shell { position: relative; z-index: 1; }
+.topbar { z-index: 100; }
+.nav-mobile { z-index: 120; }
+.modal-bg { z-index: 200; }
+#toast { z-index: 300; }
+.dbg-row { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+.dbg-row:last-child { border-bottom: 0; }
+.dbg-row span { color: var(--mut); }
+.dbg-row b { text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }

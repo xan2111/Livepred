@@ -50,3 +50,15 @@ Update: Kalshi optional support feed
 - Off mode does not fetch Kalshi at all.
 - Hosted builds fetch Kalshi through the same-origin Worker proxy at /api/kalshi/* because browser-direct Kalshi calls are blocked. Recorder endpoints remain token-protected.
 - PWA manifest/service worker are wired up; .assetsignore keeps worker/config/readme out of public static assets.
+
+Update: diagnostics, preserved forecast calibration, backdrop layering
+- Plugins -> Feed Diagnostics shows Coinbase websocket state, ticker age, closed 1-minute candle count vs the 60 patterns need, last candle fetch error, trade-print (match) count, Kalshi support mode/state, forecast memory, auto state, backdrop state, and recent swallowed panel errors. Retry button refetches candles/feeds.
+- Pattern Recognizer/Scoreboard, Whale Watch, and Teller now say exactly what they are waiting for instead of generic Loading/Waiting. Kalshi remains optional support by default and does not gate analysis panels in Optional/Off mode.
+- Auto Trader toggle, card status, Plugins module toggle, and Home status strip now sync from the same ST.auto state.
+- Forecasts are preserved in localStorage through their window and afterwards (Settings -> Keep forecast on current window). If the app opens mid-window with enough saved windows, a clearly labelled live remainder forecast is preserved and graded separately. Preserved pre-window forecasts are graded against the actual minute path (ticks, or Coinbase candles if the app was closed), and recent graded direction accuracy/path error/end bias feed back into the next forecast as shrink + bias correction + confidence adjustment.
+- Backdrop image/GIF layer is forced behind the whole shell (z-index -1, shell z-index 1), so Home/Journal/Plugins/Account GUI no longer disappears under the backdrop. Backdrop sources are limited to data:image or https URLs.
+
+
+## Bug report export
+
+Plugins → Feed Diagnostics includes **Export bug report** and **Copy bug report**. The report is plain text for sharing/debugging and includes feed state, candle/match counts, Kalshi mode/freshness, panel status text, forecast memory, auto state, backdrop set/not-set, and recent swallowed errors. It intentionally excludes API keys, recorder tokens, webhook URLs, and backdrop URLs/data.
