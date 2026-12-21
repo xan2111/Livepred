@@ -97,7 +97,7 @@ function setView(v) {
   if (v === "plugins") renderPlugins();
   if (v === "account") renderAccount();
   if (v === "home") renderHome();
-  window.scrollTo({top: 0, behavior: "instant"});
+  window.scrollTo(0, 0);
 }
 document.addEventListener("click", (e) => {
   const vb = e.target.closest("[data-view]");
