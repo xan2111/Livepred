@@ -68,7 +68,7 @@ let PROF = loadProfile();
 const saveProf = () => { try { localStorage.setItem(PKEY, JSON.stringify(PROF)); } catch (e) { warnStorage(e); } };
 
 const SKEY = "btc15_settings_v1";
-const ST = Object.assign({showCalls: true, showPat: true, look: "auto", minN: 8, confirmSell: true, vibrate: true, wake: true, startBal: 1000, pats: {}, showBoard: true, showTell: true, minEdge: 3, auto: false, autoMax: 6, autoDip: 0, autoCooldown: 12, autoMinLeft: 45, autoMode: "signal", autoSL: 0, autoTrail: 0, autoRev: 0, autoTP: 0, autoTrendMin: 3, autoLateSec: 150, autoLateProb: 80, autoGuard: true, autoGuardZ: 0.5, autoStopWait: true, useHist: true, autoMinPw: 0, autoStakePct: 0, useCalib: true, memFrom: 0, fps: 30, bgUrl: "", bgDim: 45, bgBlur: 0, bgFit: "cover", cardAlpha: 100, cc: false, arrowUp: "#2ee59d", arrowDn: "#ff5a5f", arrowFontColor: "#ffffff", lineColor: "#ffffff", strikeColor: "#f7931a", gridColor: "#1c2733", axisColor: "#8593a3", tagText: "#081018", arrowSize: 100, arrowFont: 11, fillAlpha: 24, axisSize: 11, strikeWidth: 1.5, strikeStyle: "dash", arrowLabel: false, showMom: true, momZ: 1.5, autoMomBlock: false, ghost: true, ghostMin: 15, ghostColor: "#b388ff", ghostFit: true,
+const ST = Object.assign({showCalls: true, showPat: true, look: "auto", minN: 8, confirmSell: true, vibrate: true, wake: true, startBal: 1000, pats: {}, showBoard: true, showTell: true, minEdge: 3, auto: false, autoMax: 6, autoDip: 0, autoCooldown: 12, autoMinLeft: 45, autoMode: "signal", autoSL: 0, autoTrail: 0, autoRev: 0, autoTP: 0, autoTrendMin: 3, autoLateSec: 150, autoLateProb: 80, autoGuard: true, autoGuardZ: 0.5, autoStopWait: true, useHist: true, autoMinPw: 0, autoStakePct: 0, useCalib: true, memFrom: 0, fps: 30, bgUrl: "", bgDim: 45, bgBlur: 0, bgFit: "cover", cardAlpha: 100, cc: false, arrowUp: "#2ee59d", arrowDn: "#ff5a5f", arrowFontColor: "#ffffff", lineColor: "#ffffff", strikeColor: "#f7931a", gridColor: "#1c2733", axisColor: "#8593a3", tagText: "#081018", arrowSize: 100, arrowFont: 11, fillAlpha: 24, axisSize: 11, strikeWidth: 1.5, strikeStyle: "dash", arrowLabel: false, showMom: true, momZ: 1.5, autoMomBlock: false, ghost: true, ghostMin: 15, ghostColor: "#b388ff", ghostFit: false,
   showWhale: true, whale: 500000, collapsed: {},
   theme: "midnight", upColor: "#2ee59d", dnColor: "#ff5a5f", accentColor: "#f7931a",
   chartType: "area", chartStrike: true, chartGrid: true, chartMarkers: true, chartWidth: 2, chartHeight: 300,
@@ -706,7 +706,7 @@ function renderPatterns(now) {
       '<span class="chip ' + (r.n < ST.minN ? "" : good ? "g" : "r") + '">' + (r.hit == null ? "no history" : (r.hit * 100).toFixed(0) + "% · " + r.n + "×") + '</span>' +
       '<div class="ps">' + P.say(r.dir) + (r.n < ST.minN ? " Too few past cases to trust." : good ? "" : " It has not been working lately.") + '</div></div>';
   }
-  if (quiet.length) html += '<div class="quiet">Quiet: ' + quiet.map((r) => r.name).join(" · ") + '</div>';
+  if (quiet.length) html += '<div class="quiet"><span class="tiny">Not firing</span>' + quiet.map((r) => '<span class="chip">' + r.name + '</span>').join("") + '</div>';
   html += '<div class="tiny" style="margin-top:10px">Chips show how often that pattern was followed by a move in its direction over the next ' + H + ' min, on recent history. Small samples and past results do not predict the future. Estimates only.</div>';
   box.innerHTML = html;
 }
@@ -948,7 +948,7 @@ function renderBoard(now) {
       '<div class="sn">' + r.name + '<span class="chip ' + tag[0] + '">' + tag[1] + '</span>' + fire + '</div>' +
       '<div class="sc">' + (r.n ? Math.round(r.lb * 100) : "—") + '<small>SAFE %</small></div>' +
       '<div class="sbar"><i style="width:' + (hp == null ? 0 : clamp(hp, 0, 100)) + '%;background:' + barC + '"></i><u></u></div>' +
-      '<div class="sd">' + past + '<br>' + live + '</div></div>';
+      '<div class="sd"><span class="chip">' + (r.n ? "Past " + hp.toFixed(0) + "% · " + r.hits + "/" + r.n : "No past cases") + '</span>' + (r.n ? '<span class="chip g">▲ ' + r.hu + '/' + r.nu + '</span><span class="chip r">▼ ' + r.hd + '/' + r.nd + '</span>' + (r.rn ? '<span class="chip">last ' + r.rn + ': ' + r.rh + '/' + r.rn + '</span>' : '') : '') + '<span class="chip ' + (r.lw + r.ll ? (r.lw >= r.ll ? "g" : "r") : "") + '">' + (r.lw + r.ll ? "Live " + r.lw + "W–" + r.ll + "L" : "Live: waiting") + '</span></div></div>';
   });
   box.innerHTML = html + '</div>';
 }
@@ -1213,6 +1213,7 @@ let lastList = 0, lastAn = 0, lastTell = 0;
 function ui(now) {
   const m = model(now);
   try { renderMom(); } catch (e) {}
+  try { renderStakes(); } catch (e) {}
   const age = now - S.lastTickAt;
   const live = S.wsOk && age < 5;
   $("#dot").style.background = live ? "var(--up)" : age < 8 ? "#f5a524" : "var(--dn)";
@@ -1274,7 +1275,13 @@ function ui(now) {
           patTxt = " Top pattern: " + top.name + " " + (top.dir > 0 ? "UP" : "DOWN") + (top.hit != null ? " (" + Math.round(top.hit*100) + "% hit)" : "") + ".";
         }
       } catch (e) {}
-      coach.textContent = stale ? "Live BTC feed is stale. Auto entries are paused until fresh prices return." :
+      coach.innerHTML = stale ? '<div class="tiny">Live BTC feed is stale. Auto entries are paused until fresh prices return.</div>' :
+        '<div class="tiles"><div class="tile"><span>Lean</span><b style="color:' + (side === "UP" ? "var(--up)" : "var(--dn)") + '">' + side + " " + prob + '%</b></div>' +
+        '<div class="tile"><span>Vs strike</span><b>' + (dist >= 0 ? "+" : "-") + fmt$(Math.abs(dist), 0) + '</b></div>' +
+        '<div class="tile"><span>Time left</span><b>' + fmtLeft(m.left) + '</b></div>' +
+        '<div class="tile"><span>Edge / min</span><b style="color:' + (edge >= ST.minEdge ? "var(--up)" : "var(--dn)") + '">' + edge + "¢ / " + ST.minEdge + '¢</b></div></div>' +
+        (patTxt ? '<div style="margin-top:6px"><span class="chip a">' + patTxt.replace(" Top pattern: ", "").replace(/\.$/, "") + '</span></div>' : "") +
+        '<div class="tiny" style="margin-top:6px">Ask ' + ask + '¢ · ' + (edge < ST.minEdge ? "edge is below your minimum, so waiting is safer." : "clears the edge filter; check the Teller before entering.") + '</div>';
         "Model leans " + side + " (" + prob + "%). Price is " + distTxt + ", " + fmtLeft(m.left) + " left." + patTxt + " Current paper ask: " + ask + "¢; edge before fees: " + edge + "¢. " + (edge < ST.minEdge ? "Edge is below your " + ST.minEdge + "¢ minimum, so waiting is safer." : "Signal clears the basic edge filter; check the opposing signals and risk limits before acting.");
     }
   } catch(e) {}
@@ -1895,7 +1902,7 @@ function draw() {
   for (const [t, p] of pts) if (t >= t0 && t <= t1) { if (p < lo) lo = p; if (p > hi) hi = p; }
   const GH = ghostForecast(now);
   if (ST.showPred !== false && PRED && PRED.candles) for (const c of PRED.candles) if (c.t >= t0 && c.t <= t1) { lo=Math.min(lo,c.l); hi=Math.max(hi,c.h); }
-  if (GH && ST.ghostFit !== false) for (const p of GH) if (p.t >= t0 && p.t <= t1) { lo = Math.min(lo, p.c - p.d1); hi = Math.max(hi, p.c + p.d1); }
+  if (GH && ST.ghostFit === true) for (const p of GH) if (p.t >= t0 && p.t <= Math.min(t1, S.close)) { lo = Math.min(lo, p.c - p.d1 * 0.5); hi = Math.max(hi, p.c + p.d1 * 0.5); }
   const pad = Math.max((hi - lo) * 0.14, S.strike * 0.0002);
   const yc0 = (lo + hi) / 2, yh0 = (hi - lo + 2 * pad) / 2 / V.yz, tl = yc0 - yh0, th = yc0 + yh0;
   if (yMin == null) { yMin = tl; yMax = th; } else { yMin += (tl - yMin) * 0.12; yMax += (th - yMax) * 0.12; }
@@ -1932,7 +1939,7 @@ function draw() {
   }
   if (ST.chartStrike !== false) {
     g.strokeStyle = CC("strikeColor", accent); g.lineWidth = CC("strikeWidth", 1.5); g.setLineDash(({solid: [], dot: [2, 4], dash: [6, 4]})[CC("strikeStyle", "dash")] || [6, 4]); g.beginPath(); g.moveTo(L, Y(S.strike)); g.lineTo(L + PW, Y(S.strike)); g.stroke(); g.setLineDash([]);
-    g.fillStyle = accent; g.textAlign = "left"; g.fillText(fmt$(S.strike) + " strike", L + 6, Y(S.strike) - 8);
+    { const tx = fmt$(S.strike) + " strike", tw = g.measureText(tx).width; g.save(); g.fillStyle = cssv("--card") || "#151d27"; g.globalAlpha = 0.85; g.fillRect(L + 3, Y(S.strike) - 16, tw + 8, 16); g.restore(); g.fillStyle = accent; g.textAlign = "left"; g.fillText(tx, L + 7, Y(S.strike) - 8); }
   }
   const chartMode = ST.chartType || "area";
   if (chartMode === "candle" && S.candles.length) {
@@ -2080,6 +2087,14 @@ function zoomAt(f, x) {
   $("#czOut").onclick = () => zoomAt(1 / 1.5, V.L + V.PW);
   $("#czNow").onclick = resetView;
 })();
+var STK = "";
+function renderStakes() {
+  const box = $("#stakes"); if (!box || !(A.balance > 0)) return;
+  let amts = ST.stakeDyn === false ? [5, 10, 25, 50] : String(ST.stakePcts || "1,2,5,10").split(",").map(Number).filter((x) => x > 0 && x <= 100).slice(0, 6).map((p) => { const a = A.balance * p / 100, st = a < 20 ? 1 : a < 100 ? 5 : a < 1000 ? 25 : 100; return Math.max(1, Math.round(a / st) * st); });
+  amts = [...new Set(amts)].sort((a, b) => a - b);
+  const cur = $("#stake").value, key = amts.join(",") + "|" + cur; if (key === STK) return; STK = key;
+  box.innerHTML = '<span class="lbl" style="margin-right:2px">Stake $</span>' + amts.map((a) => '<button data-s="' + a + '"' + (String(a) === cur ? ' class="on"' : "") + ">" + a + "</button>").join("");
+}
 $("#stakes").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; $("#stake").value = b.dataset.s; document.querySelectorAll("#stakes button").forEach((x) => x.classList.toggle("on", x === b)); };
 $("#stake").oninput = () => document.querySelectorAll("#stakes button").forEach((x) => x.classList.toggle("on", x.dataset.s === $("#stake").value));
 document.querySelector(".tabs").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; S.tab = b.dataset.t; document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x === b)); dirty = true; };
@@ -2151,6 +2166,12 @@ function applyLook() {
   } else layer.style.cssText = "display:none";
   ui.textContent = css;
 }
+function applyDensity() {
+  const t = ST.textSize || "normal";
+  document.body.classList.toggle("compact", ST.density === "compact");
+  document.documentElement.style.fontSize = ({small: "13px", large: "16px"})[t] || "";
+  document.documentElement.style.setProperty("--tile-cols", String(ST.tileCols || 2));
+}
 function applyVisualSettings() {
   const root = document.documentElement;
   root.dataset.theme = ST.theme || "midnight";
@@ -2200,7 +2221,7 @@ function applyVisualSettings() {
   }
   document.body.classList.toggle("compact-mod", !!ST.compactMod);
   document.body.classList.toggle("reduce-motion", !!ST.reduceMotion);
-  CSSV = {}; applyLook();
+  CSSV = {}; applyLook(); applyDensity();
   yMin = yMax = null;
 }
 function applySettings() {
@@ -2225,6 +2246,8 @@ function applySettings() {
   visualBind("#s_ghost", "ghost", e => e.checked); visualBind("#s_ghostFit", "ghostFit", e => e.checked); visualBind("#s_ghostColor", "ghostColor", e => e.value); visualBind("#s_ghostMin", "ghostMin", e => clamp(parseInt(e.value, 10) || 15, 1, 15));
   $("#s_ghost").checked = ST.ghost !== false; $("#s_ghostFit").checked = ST.ghostFit !== false; $("#s_ghostColor").value = ST.ghostColor || "#b388ff"; $("#s_ghostMin").value = ST.ghostMin || 15;
   $("#s_gclear").onclick = () => { if (confirm("Clear the forecast scoreboard?")) { GS.rows = []; GS.pend = []; try { localStorage.removeItem("btc15_gscore"); } catch (e) {} ghostStat(); } }; ghostStat();
+  visualBind("#s_density", "density", e => e.value); visualBind("#s_textsize", "textSize", e => e.value); visualBind("#s_tilecols", "tileCols", e => parseInt(e.value, 10) || 2);
+  $("#s_density").value = ST.density || "normal"; $("#s_textsize").value = ST.textSize || "normal"; $("#s_tilecols").value = String(ST.tileCols || 2);
   visualBind("#s_cc", "cc", e => e.checked); visualBind("#s_arrowLabel", "arrowLabel", e => e.checked); visualBind("#s_showMom", "showMom", e => e.checked); visualBind("#s_autoMomBlock", "autoMomBlock", e => e.checked); visualBind("#s_strikeStyle", "strikeStyle", e => e.value);
   ['arrowUp', 'arrowDn', 'arrowFontColor', 'lineColor', 'strikeColor', 'gridColor', 'axisColor', 'tagText'].forEach((k) => { visualBind("#s_c_" + k, k, e => e.value); $("#s_c_" + k).value = ST[k]; });
   [["arrowSize", 30, 250], ["arrowFont", 8, 24], ["fillAlpha", 0, 60], ["axisSize", 8, 16], ["strikeWidth", 1, 4], ["momZ", 0.5, 4]].forEach(([k, lo, hi]) => { visualBind("#s_n_" + k, k, e => clamp(parseFloat(e.value) || ST[k], lo, hi)); $("#s_n_" + k).value = ST[k]; });
@@ -2287,7 +2310,7 @@ function applySettings() {
   bind("#s_aguard", "autoGuard", (e) => e.checked); bind("#s_astopw", "autoStopWait", (e) => e.checked); bind("#s_uhist", "useHist", (e) => e.checked);
   [["#s_amode", "autoMode"], ["#s_asl", "autoSL"], ["#s_atrail", "autoTrail"], ["#s_arev", "autoRev"], ["#s_atp", "autoTP"], ["#s_atrend", "autoTrendMin"], ["#s_alate", "autoLateSec"], ["#s_alprob", "autoLateProb"], ["#s_aguardz", "autoGuardZ"]].forEach(([i, k]) => { $(i).value = ST[k]; });
   [["#s_aguard", "autoGuard"], ["#s_astopw", "autoStopWait"], ["#s_uhist", "useHist"]].forEach(([i, k]) => { $(i).checked = ST[k] !== false; });
-  bind("#s_aminpw", "autoMinPw", (e) => clamp(parseFloat(e.value) || 0, 0, 95)); bind("#s_astake", "autoStakePct", (e) => clamp(parseFloat(e.value) || 0, 0, 50)); bind("#s_ucal", "useCalib", (e) => e.checked);
+  bind("#s_aminpw", "autoMinPw", (e) => clamp(parseFloat(e.value) || 0, 0, 95)); bind("#s_astake", "autoStakePct", (e) => clamp(parseFloat(e.value) || 0, 0, 50)); bind("#s_spcts", "stakePcts", (e) => e.value.replace(/[^0-9.,]/g, "")); bind("#s_sdyn", "stakeDyn", (e) => e.checked); $("#s_spcts").value = ST.stakePcts || "1,2,5,10"; $("#s_sdyn").checked = ST.stakeDyn !== false; bind("#s_ucal", "useCalib", (e) => e.checked);
   $("#s_aminpw").value = ST.autoMinPw; $("#s_astake").value = ST.autoStakePct; $("#s_ucal").checked = ST.useCalib !== false;
   $("#s_apreset").onchange = (e) => { const p = PRESETS[e.target.value]; if (p && confirm("Apply the " + e.target.value + " preset? It overwrites your auto trader settings and reloads the app.")) { Object.assign(ST, p); saveST(); setTimeout(() => location.reload(), 200); } else e.target.value = ""; };
   $("#s_mtrain").onclick = () => { loadHist(); setTimeout(() => { memStatus(); const c = calib(); toast("Rebuilt from " + WH2.n + " windows and " + c.n + " auto bets"); }, 500); };
@@ -2505,11 +2528,13 @@ function renderAI() {
   const chip = $("#aiChip"), sub = $("#aiSub"), body = $("#aiBody"), state = $("#intAiState");
   const configured = !!(PROF.aiEndpoint && PROF.aiOn);
   if (state) state.textContent = !PROF.aiEndpoint ? "Not configured" : !PROF.aiOn ? "Configured (paused)" : AI.busy ? "Querying model…" : AI.err ? "Error: " + AI.err : "Ready (" + (PROF.aiModel || "default") + ")";
-  if ($("#aiEndpoint")) $("#aiEndpoint").value = PROF.aiEndpoint || "";
-  if ($("#aiModel")) $("#aiModel").value = PROF.aiModel || "gpt-4o-mini";
-  if ($("#aiApiKey")) $("#aiApiKey").value = PROF.aiApiKey || "";
-  if ($("#aiOn")) $("#aiOn").checked = !!PROF.aiOn;
-  if ($("#aiAutoPoll")) $("#aiAutoPoll").checked = !!PROF.aiAutoPoll;
+  if (!($("#modalAI") && $("#modalAI").classList.contains("open"))) {
+    if ($("#aiEndpoint")) $("#aiEndpoint").value = PROF.aiEndpoint || "";
+    if ($("#aiModel")) $("#aiModel").value = PROF.aiModel || "gpt-4o-mini";
+    if ($("#aiApiKey")) $("#aiApiKey").value = PROF.aiApiKey || "";
+    if ($("#aiOn")) $("#aiOn").checked = !!PROF.aiOn;
+    if ($("#aiAutoPoll")) $("#aiAutoPoll").checked = !!PROF.aiAutoPoll;
+  }
   if (!chip || !sub || !body) return;
   if (!configured) {
     chip.textContent = "OFF"; chip.className = "chip";

@@ -260,6 +260,11 @@
             <label class="srow"><span>Preset<small>Loads a bundle of auto trader settings</small></span><select id="s_apreset"><option value="">Choose…</option><option value="conservative">Conservative</option><option value="balanced">Balanced (defaults)</option><option value="aggressive">Aggressive</option></select></label>
             <label class="srow"><span>Min win chance (%)<small>Skip entries below this model probability. 0 = off</small></span><input type="number" id="s_aminpw" min="0" max="95" step="1"></label>
             <label class="srow"><span>Stake as % of balance<small>Auto bets only. 0 = use the Stake box</small></span><input type="number" id="s_astake" min="0" max="50" step="0.5"></label>
+            <label class="srow"><span>Wallet-based stake buttons<small>Button amounts follow your balance</small></span><input type="checkbox" class="sw" id="s_sdyn"></label>
+            <label class="srow"><span>Stake button percentages<small>Percent of balance, comma separated</small></span><input type="text" id="s_spcts" placeholder="1,2,5,10"></label>
+            <label class="srow"><span>Card density</span><select id="s_density"><option value="normal">Comfortable</option><option value="compact">Compact</option></select></label>
+            <label class="srow"><span>Text size</span><select id="s_textsize"><option value="small">Small</option><option value="normal">Normal</option><option value="large">Large</option></select></label>
+            <label class="srow"><span>Stat tile columns</span><select id="s_tilecols"><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label>
             <label class="srow"><span>Show auto tape in module<small>List recent auto entries/exits</small></span><input type="checkbox" class="sw" id="s_autoTape"></label>
 
             <div class="set-g">Whale watch</div>
