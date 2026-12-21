@@ -42,3 +42,11 @@ Review pass
 - Trade Coach and AI Prediction Advisor cards start collapsed on narrow screens unless you have already chosen otherwise.
 - JSON backups now strip the AI endpoint URL as well as the API key.
 - Added tests/smoke.mjs covering askC and buildWindowPrediction. Run it with: node tests/smoke.mjs
+
+Update: Kalshi optional support feed
+- Settings -> Data feeds -> Kalshi support feed: Optional support (default), Required for buys, or Off. The same setting is mirrored in Plugins.
+- Optional mode uses Kalshi strikes/quotes/settlement when reachable, but Coinbase/model keeps chart, panels, manual paper buys, and auto trader running if Kalshi is offline. Quotes are labelled model estimates in that state.
+- Required mode disables buys and pauses auto entries until a fresh Kalshi quote arrives; analysis panels still render.
+- Off mode does not fetch Kalshi at all.
+- Hosted builds fetch Kalshi through the same-origin Worker proxy at /api/kalshi/* because browser-direct Kalshi calls are blocked. Recorder endpoints remain token-protected.
+- PWA manifest/service worker are wired up; .assetsignore keeps worker/config/readme out of public static assets.

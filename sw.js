@@ -1,7 +1,7 @@
 // Minimal offline cache for the app shell. Live market data (Coinbase / Kalshi) is cross-origin
 // and is never cached, so prices are always fresh.
-const CACHE = "btc15-shell-v2";
-const SHELL = ["./", "index.html", "styles.css", "app.js", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
+const CACHE = "btc15-shell-v3";
+const SHELL = ["./", "index.html", "styles.css", "app.js", "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-512-maskable.png"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -15,7 +15,8 @@ self.addEventListener("activate", (e) => {
 // Network-first for same-origin pages so updates show up right away; fall back to cache offline.
 self.addEventListener("fetch", (e) => {
   const req = e.request;
-  if (req.method !== "GET" || new URL(req.url).origin !== self.location.origin) return;
+  const url = new URL(req.url);
+  if (req.method !== "GET" || url.origin !== self.location.origin || url.pathname.startsWith("/api/")) return; // never cache live API/support data
   e.respondWith(
     fetch(req).then((res) => {
       const copy = res.clone();

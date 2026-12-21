@@ -1,5 +1,7 @@
-// BTC 15m recorder. A cron runs every minute but only logs while "recording" is ON.
-// /api/* needs the TOKEN secret as a Bearer token. Everything else is served as static files.
+// BTC 15m recorder + optional Kalshi support proxy.
+// /api/kalshi/* is a read-only same-origin proxy for public Kalshi market data (browser-direct
+// Kalshi calls are blocked); the app treats it as optional support and falls back to Coinbase/model.
+// Recorder /api/* endpoints still need the TOKEN secret as a Bearer token.
 const W = 900;
 let ready = false;
 async function init(db) {
@@ -44,11 +46,32 @@ async function record(env) {
   }
 }
 
+async function kalshiProxy(req, u) {
+  if (req.method !== "GET") return new Response("Method not allowed", {status: 405});
+  const rest = u.pathname.slice("/api/kalshi".length);
+  let upstream = null;
+  if (rest === "/markets") {
+    const series = u.searchParams.get("series_ticker") || "KXBTC15M";
+    const status = u.searchParams.get("status") || "open";
+    const limit = Math.min(10, Math.max(1, parseInt(u.searchParams.get("limit") || "10", 10) || 10));
+    if (series !== "KXBTC15M" || !["open", "closed", "settled"].includes(status)) return new Response("Bad request", {status: 400});
+    upstream = "https://external-api.kalshi.com/trade-api/v2/markets?series_ticker=" + encodeURIComponent(series) + "&status=" + encodeURIComponent(status) + "&limit=" + limit;
+  } else {
+    const m = rest.match(/^\/markets\/(KXBTC15M-[A-Za-z0-9-]+)$/);
+    if (!m) return new Response("Not found", {status: 404});
+    upstream = "https://external-api.kalshi.com/trade-api/v2/markets/" + encodeURIComponent(m[1]);
+  }
+  const r = await fetch(upstream, {headers: {"Accept": "application/json", "User-Agent": "btc15-paper-trader"}});
+  const body = await r.text();
+  return new Response(body, {status: r.status, headers: {"Content-Type": "application/json", "Cache-Control": "public, max-age=2"}});
+}
+
 export default {
   scheduled(event, env, ctx) { ctx.waitUntil(record(env)); },
   async fetch(req, env) {
     const u = new URL(req.url);
     if (!u.pathname.startsWith("/api/")) return new Response("Not found", {status: 404});
+    if (u.pathname.startsWith("/api/kalshi/")) return kalshiProxy(req, u);
     if (!env.TOKEN || req.headers.get("Authorization") !== "Bearer " + env.TOKEN) return new Response("Unauthorized", {status: 401});
     const db = env.DB; await init(db);
     const j = (o) => new Response(JSON.stringify(o), {headers: {"Content-Type": "application/json"}});

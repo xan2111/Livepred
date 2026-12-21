@@ -7,6 +7,8 @@
 <meta name="description" content="BTC 15-minute paper trader — live odds, pattern signals, and auto-trader for Kalshi-style windows.">
 <title>BTC 15m Paper Trader Suite</title>
 <link rel="icon" href="icon-192.png" type="image/png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -147,7 +149,7 @@
             <label>Entry limit<input id="entry" type="number" min="1" max="99" step="1" placeholder="ask">&cent;</label>
             <label><input id="fee" type="checkbox" checked> Kalshi fees</label>
           </div>
-          <div class="set-note">Paper money only. No real orders are ever placed.</div>
+          <div class="set-note" id="buyFeedNote">Paper money only. No real orders are ever placed.</div>
         </div>
 
         <div class="card">
@@ -213,6 +215,9 @@
         <details class="card" id="settingsCard">
           <summary>Settings</summary>
           <div class="set">
+            <div class="set-g">Data feeds</div>
+            <label class="srow"><span>Kalshi support feed<small>Optional = use Kalshi when reachable, otherwise Coinbase/model keeps the app running. Required = wait for fresh Kalshi quotes before buying. Off = Coinbase/model only.</small></span>
+              <select id="s_kalshiMode"><option value="optional">Optional support (default)</option><option value="required">Required for buys</option><option value="off">Off</option></select></label>
             <div class="set-g">Modules</div>
             <label class="srow"><span>Call Maker<small>Win odds and hold vs scalp EV</small></span><input type="checkbox" class="sw" id="s_calls"></label>
             <label class="srow"><span>Entry &amp; Exit Teller<small>GO / WAIT / STAY OUT verdicts</small></span><input type="checkbox" class="sw" id="s_tell"></label>
@@ -470,11 +475,11 @@
         </div>
         <div class="pg-card">
           <div class="pg-head">
-            <div style="display:flex;gap:10px;align-items:center"><div class="pg-ico">🏛️</div><div><b>Kalshi Public API</b><div class="tiny" id="pgKsStatus">Checking…</div></div></div>
+            <div style="display:flex;gap:10px;align-items:center"><div class="pg-ico">🏛️</div><div><b>Kalshi Support Feed</b><div class="tiny" id="pgKsStatus">Checking…</div></div></div>
             <span class="chip" id="pgKsChip">idle</span>
           </div>
-          <div class="pg-desc">Fetches live <code>KXBTC15M</code> strikes, quotes, and official settlements when reachable.<div class="tiny" id="pgKsLat" style="margin-top:6px">Never</div></div>
-          <div class="pg-foot"><span class="tiny">Read-only</span><button class="btn-sec" id="pgKsRefresh" style="padding:5px 10px;font-size:12px">Refresh</button></div>
+          <div class="pg-desc">Optional support data: live <code>KXBTC15M</code> strikes, quotes, and official settlements when reachable. Coinbase/model remains the core feed.<div class="tiny" id="pgKsLat" style="margin-top:6px">Never</div></div>
+          <div class="pg-foot"><label class="tiny">Mode <select id="pgKsMode"><option value="optional">Optional</option><option value="required">Required</option><option value="off">Off</option></select></label><button class="btn-sec" id="pgKsRefresh" style="padding:5px 10px;font-size:12px">Refresh</button></div>
         </div>
       </div>
     </div>

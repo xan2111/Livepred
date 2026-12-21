@@ -68,7 +68,7 @@ let PROF = loadProfile();
 const saveProf = () => { try { localStorage.setItem(PKEY, JSON.stringify(PROF)); } catch (e) { warnStorage(e); } };
 
 const SKEY = "btc15_settings_v1";
-const ST = Object.assign({showCalls: true, showPat: true, look: "auto", minN: 8, confirmSell: true, vibrate: true, wake: true, startBal: 1000, pats: {}, showBoard: true, showTell: true, minEdge: 3, auto: false, autoMax: 6, autoDip: 0, autoCooldown: 12, autoMinLeft: 45, autoMode: "signal", autoSL: 0, autoTrail: 0, autoRev: 0, autoTP: 0, autoTrendMin: 3, autoLateSec: 150, autoLateProb: 80, autoGuard: true, autoGuardZ: 0.5, autoStopWait: true, useHist: true, autoMinPw: 0, autoStakePct: 0, useCalib: true, memFrom: 0, fps: 30, bgUrl: "", bgDim: 45, bgBlur: 0, bgFit: "cover", cardAlpha: 100, cc: false, arrowUp: "#2ee59d", arrowDn: "#ff5a5f", arrowFontColor: "#ffffff", lineColor: "#ffffff", strikeColor: "#f7931a", gridColor: "#1c2733", axisColor: "#8593a3", tagText: "#081018", arrowSize: 100, arrowFont: 11, fillAlpha: 24, axisSize: 11, strikeWidth: 1.5, strikeStyle: "dash", arrowLabel: false, showMom: true, momZ: 1.5, autoMomBlock: false, ghost: true, ghostMin: 15, ghostColor: "#b388ff", ghostFit: false,
+const ST = Object.assign({kalshiMode: "optional", showCalls: true, showPat: true, look: "auto", minN: 8, confirmSell: true, vibrate: true, wake: true, startBal: 1000, pats: {}, showBoard: true, showTell: true, minEdge: 3, auto: false, autoMax: 6, autoDip: 0, autoCooldown: 12, autoMinLeft: 45, autoMode: "signal", autoSL: 0, autoTrail: 0, autoRev: 0, autoTP: 0, autoTrendMin: 3, autoLateSec: 150, autoLateProb: 80, autoGuard: true, autoGuardZ: 0.5, autoStopWait: true, useHist: true, autoMinPw: 0, autoStakePct: 0, useCalib: true, memFrom: 0, fps: 30, bgUrl: "", bgDim: 45, bgBlur: 0, bgFit: "cover", cardAlpha: 100, cc: false, arrowUp: "#2ee59d", arrowDn: "#ff5a5f", arrowFontColor: "#ffffff", lineColor: "#ffffff", strikeColor: "#f7931a", gridColor: "#1c2733", axisColor: "#8593a3", tagText: "#081018", arrowSize: 100, arrowFont: 11, fillAlpha: 24, axisSize: 11, strikeWidth: 1.5, strikeStyle: "dash", arrowLabel: false, showMom: true, momZ: 1.5, autoMomBlock: false, ghost: true, ghostMin: 15, ghostColor: "#b388ff", ghostFit: false,
   showWhale: true, whale: 500000, collapsed: {},
   theme: "midnight", upColor: "#2ee59d", dnColor: "#ff5a5f", accentColor: "#f7931a",
   chartType: "area", chartStrike: true, chartGrid: true, chartMarkers: true, chartWidth: 2, chartHeight: 300,
@@ -78,6 +78,7 @@ const ST = Object.assign({showCalls: true, showPat: true, look: "auto", minN: 8,
   candleUp: "#2ee59d", candleDn: "#ff5a5f", winShadeColor: "#8593a3", crosshairColor: "#ffffff",
   bgColor: "", cardColor: "", txtColor: "", mutColor: "", borderColor: "", sideColor: "", btnUpColor: "", btnDnColor: "",
   reduceMotion: false, showCone: true, showSaw: true, showPred: true, patBlend: true, tilt: 0.5}, (() => { try { return JSON.parse(localStorage.getItem(SKEY)) || {}; } catch (e) { return {}; } })());
+if (!["optional", "required", "off"].includes(ST.kalshiMode)) ST.kalshiMode = "optional";
 let curView = (() => { try { return localStorage.getItem(VKEY) || "home"; } catch (e) { return "home"; } })();
 function saveST() { try { localStorage.setItem(SKEY, JSON.stringify(ST)); } catch (e) { warnStorage(e); } }
 // One-time migration: only replace the untouched old defaults, never user-customized values.
@@ -121,7 +122,12 @@ const AUTO_TAPE = {UP: [], DOWN: []};
 let autoLastEntry = 0, autoLastWindow = null;
 
 // ---------- Kalshi public market data ----------
-const KAPI = "https://api.elections.kalshi.com/trade-api/v2";
+// Kalshi is support data only. Browser-direct Kalshi calls are blocked by CORS/Origin handling,
+// so hosted builds ask the same-origin Worker proxy; optional mode falls back to Coinbase/model.
+const KAPI = "/api/kalshi";
+const kalshiMode = () => ["optional", "required", "off"].includes(ST.kalshiMode) ? ST.kalshiMode : "optional";
+const kalshiOff = () => kalshiMode() === "off";
+const kalshiRequired = () => kalshiMode() === "required";
 const K = {m: null, at: 0, ok: false, err: ""}, AN = new Map(), busy = new Set(), W_MODEL = 0.5;
 const kc = (d) => { const v = parseFloat(d); return isFinite(v) ? v * 100 : null; };
 function applyStrike(strike, src) {
@@ -138,7 +144,11 @@ function applyStrike(strike, src) {
   }
   return changed;
 }
+let kalshiBusy = false;
 async function loadKalshi() {
+  if (kalshiOff()) { K.ok = false; K.err = "Off"; return; }
+  if (kalshiBusy) return;
+  kalshiBusy = true;
   try {
     const r = await fetch(KAPI + "/markets?series_ticker=KXBTC15M&status=open&limit=10");
     if (!r.ok) throw new Error("HTTP " + r.status);
@@ -150,6 +160,7 @@ async function loadKalshi() {
     K.m = ms[0]; K.at = now; K.ok = true; K.err = "";
     if (S.close != null && Math.abs(K.m.close - S.close) < 5 && K.m.strike > 0) applyStrike(K.m.strike, "kalshi");
   } catch (e) { K.ok = false; K.err = e && e.message ? e.message : "Kalshi request blocked"; }
+  finally { kalshiBusy = false; }
 }
 const kFresh = (now) => K.ok && K.m && now - K.at < 15 && S.close != null && Math.abs(K.m.close - S.close) < 5;
 function askC(side, m) {
@@ -803,6 +814,7 @@ function sideGuard(side, m) {
 function autoTrade(m, now) {
   // Fail closed: stale/offline quotes must never trigger simulated entries.
   if (!ST.auto || !TELL || TELL.close !== S.close || now - S.lastTickAt > 8) return;
+  if (kalshiRequired() && !kFresh(now)) return; // optional/off: Coinbase/model prices are enough
   const mode = ST.autoMode || "signal";
   for (const q of A.pos) {
     if (q.status !== "open" || !q.auto || q.close !== S.close) continue;
@@ -865,6 +877,7 @@ function renderAuto(now) {
   else {
     const risk = checkRiskGuardrail(), mm = model(now);
     if (risk) autoSub = "On · paused: " + risk;
+    else if (kalshiRequired() && !kFresh(now)) autoSub = "On · waiting for required Kalshi feed";
     else if (!mm || !TELL || TELL.close !== S.close) autoSub = "On · waiting for live signals";
     else if (mm.left < Math.max(10, +ST.autoMinLeft || 45)) autoSub = "On · waiting for the next window";
     else if (autoLastWindow === S.close && now - autoLastEntry < Math.max(0, +ST.autoCooldown || 0)) autoSub = "On · auto cooldown active";
@@ -1048,7 +1061,7 @@ function finalPx(close) {
   return c ? {px: c[2], src: "candle"} : null;
 }
 async function kalshiResult(q) {
-  if (busy.has(q.id)) return;
+  if (kalshiOff() || busy.has(q.id)) return;
   busy.add(q.id);
   try {
     const r = await fetch(KAPI + "/markets/" + encodeURIComponent(q.ticker));
@@ -1162,6 +1175,7 @@ function bet(side, opts) {
   const now = nowS(), m = model(now);
   if (!m) return toast("Waiting for live price…");
   if (m.left < 10) return toast("Window closing. Wait for the next one.");
+  if (kalshiRequired() && !kFresh(now)) return toast("Kalshi is set to Required — waiting for a fresh Kalshi quote.");
   const block = checkRiskGuardrail();
   if (block) return toast("Blocked: " + block);
   const stake = (opts && opts.auto && +ST.autoStakePct > 0) ? Math.max(1, A.balance * ST.autoStakePct / 100) : parseFloat($("#stake").value);
@@ -1180,7 +1194,7 @@ function bet(side, opts) {
   const q = {
     id: A.nid++, side, n, c, cost, fee, feeOn, feeTotal: fee, strike: S.strike, close: S.close, t: now, btc: S.price, status: "open", pnl: null,
     ticker: kFresh(now) ? K.m.t : null, p: +m.p.toFixed(3), tp, goal, sp, note: "", tags: "",
-    leftAtEntry: Math.round(m.left), sigmaAtEntry: +S.sigma.toExponential(2), kalshiFresh: kFresh(now),
+    leftAtEntry: Math.round(m.left), sigmaAtEntry: +S.sigma.toExponential(2), kalshiFresh: kFresh(now), kalshiMode: kalshiMode(), quoteSource: kFresh(now) ? "kalshi" : "model",
     activePatterns: patList, whaleDir: WL.dir || null
   };
   if (opts && opts.auto) {
@@ -1218,13 +1232,15 @@ function ui(now) {
   const live = S.wsOk && age < 5;
   $("#dot").style.background = live ? "var(--up)" : age < 8 ? "#f5a524" : "var(--dn)";
   $("#status").textContent = live ? "LIVE" : age < 8 ? "POLLING" : "OFFLINE";
-  const kf = kFresh(now); $("#ks").classList.toggle("on", kf); $("#ks").textContent = kf ? "KALSHI ✓" : "KALSHI —";
+  const kf = kFresh(now), kmode = kalshiMode();
+  $("#ks").classList.toggle("on", kf);
+  $("#ks").textContent = kf ? "KALSHI ✓" : kmode === "off" ? "KALSHI OFF" : kmode === "required" ? "KALSHI —" : "KALSHI OPT";
 
   // Update status strip
   $("#stCbDot").className = "st-dot " + (live ? "ok" : age < 8 ? "warn" : "err");
   $("#stCbTxt").textContent = live ? "Live" : age < 8 ? "Polling" : "Offline";
-  $("#stKsDot").className = "st-dot " + (kf ? "ok" : "warn");
-  $("#stKsTxt").textContent = kf ? "Synced" : "Fallback";
+  $("#stKsDot").className = "st-dot " + (kf ? "ok" : kmode === "required" ? "err" : "warn");
+  $("#stKsTxt").textContent = kf ? "Synced" : kmode === "off" ? "Off" : kmode === "required" ? "Required offline" : "Optional offline";
   $("#stAtDot").className = "st-dot " + (ST.auto ? "ok" : "");
   $("#stAtTxt").textContent = ST.auto ? "Active" : "Off";
   const riskMsg = checkRiskGuardrail();
@@ -1253,11 +1269,17 @@ function ui(now) {
   $("#hStrike").textContent = fmt$(S.strike); $("#hStrikeNote").textContent = sNote;
   $("#hCd").textContent = cdTxt; $("#hRing").style.setProperty("--deg", deg); $("#hCloseAt").textContent = closeTxt;
 
-  const ksuf = kf ? " · Kalshi ask" : "";
+  const ksuf = kf ? " · Kalshi ask" : kmode === "off" ? " · model est." : " · model est. (Kalshi support offline)";
   $("#upc").textContent = askC("UP", m) + "¢"; const stk = parseFloat($("#stake").value) || 10, ou = odds("UP", askC("UP", m), stk), od2 = odds("DOWN", askC("DOWN", m), stk);
   $("#upp").textContent = (m.p * 100).toFixed(0) + "% chance · " + pc(ou.win) + " if win" + ksuf;
   $("#dnc").textContent = askC("DOWN", m) + "¢"; $("#dnp").textContent = ((1 - m.p) * 100).toFixed(0) + "% chance · " + pc(od2.win) + " if win" + ksuf;
-  const ok = m.left >= 10; $("#up").disabled = !ok; $("#down").disabled = !ok;
+  const ok = m.left >= 10 && (!kalshiRequired() || kf);
+  $("#up").disabled = !ok; $("#down").disabled = !ok;
+  const buyNote = $("#buyFeedNote");
+  if (buyNote) buyNote.textContent = kalshiRequired() && !kf ? "Kalshi is set to Required, so buys wait for a fresh Kalshi quote. Paper money only." :
+    kf ? "Paper money only. Quotes are using Kalshi support data." :
+    kmode === "off" ? "Paper money only. Kalshi support is off; quotes are Coinbase/model estimates." :
+    "Paper money only. Kalshi support is offline; Coinbase/model estimates keep the app running.";
   samplePaths(m, now);
   try { refreshWindowPrediction(); const pe = $("#predictionStatus"); if (pe) pe.textContent = predictionStatusText(); } catch(e) {}
   try { maybeAutoAskAI(now); } catch(e) {}
@@ -1286,7 +1308,7 @@ function ui(now) {
     }
   } catch(e) {}
 
-  if (now - lastAn > 3) { lastAn = now; runAnalysis(m, now); if (ST.showPat) { try { renderPatterns(now); } catch (e) {} } if (ST.showBoard) { try { renderBoard(now); } catch (e) {} } try { renderWhales(now); } catch (e) {} try { renderAuto(now); } catch (e) {} dirty = true; }
+  if (now - lastAn > 3) { lastAn = now; try { runAnalysis(m, now); } catch (e) {} if (ST.showPat) { try { renderPatterns(now); } catch (e) {} } if (ST.showBoard) { try { renderBoard(now); } catch (e) {} } try { renderWhales(now); } catch (e) {} try { renderAuto(now); } catch (e) {} dirty = true; }
   if ((ST.showTell || ST.auto) && now - lastTell > 1) { lastTell = now; try { renderTeller(m, now); } catch (e) {} try { autoTrade(m, now); } catch (e) {} }
   if (dirty || now - lastList > 1) {
     renderLists();
@@ -1629,10 +1651,14 @@ function updatePluginFeedStatus() {
   $("#pgCbStatus").textContent = live ? "Connected (WS)" : S.cbErr ? "REST error" : "REST Fallback";
   $("#pgCbChip").textContent = live ? "live" : "poll"; $("#pgCbChip").className = "chip " + (live ? "g" : "a");
   $("#pgCbLat").textContent = S.cbErr ? "Error: " + S.cbErr : S.lastTickAt ? "Last tick: " + Math.max(0, Math.round(age)) + "s ago" : "Waiting…";
-  const kf = kFresh(nowS());
-  $("#pgKsStatus").textContent = kf ? "Synced (KXBTC15M)" : K.err ? "Fallback: " + K.err : "Using Coinbase fallback";
-  $("#pgKsChip").textContent = kf ? "active" : "idle"; $("#pgKsChip").className = "chip " + (kf ? "g" : "");
-  $("#pgKsLat").textContent = K.at ? "Last sync: " + Math.max(0, Math.round(nowS() - K.at)) + "s ago" : "Never";
+  const kf = kFresh(nowS()), kmode = kalshiMode();
+  const modeSel = $("#pgKsMode"); if (modeSel && modeSel.value !== kmode) modeSel.value = kmode;
+  $("#pgKsStatus").textContent = kf ? "Synced support feed (KXBTC15M)" :
+    kmode === "off" ? "Off — Coinbase/model only" :
+    kmode === "required" ? "Required but offline" + (K.err ? ": " + K.err : "") :
+    "Optional support offline" + (K.err ? ": " + K.err : "") + " — app keeps running on Coinbase/model";
+  $("#pgKsChip").textContent = kf ? "active" : kmode; $("#pgKsChip").className = "chip " + (kf ? "g" : kmode === "required" ? "r" : "a");
+  $("#pgKsLat").textContent = kmode === "off" ? "Not fetching Kalshi" : K.at ? "Last sync: " + Math.max(0, Math.round(nowS() - K.at)) + "s ago" : "Never synced";
 }
 function renderPlugins() {
   updatePluginFeedStatus();
@@ -1661,7 +1687,19 @@ $("#pgModules").addEventListener("change", (e) => {
   applySettings(); renderPlugins();
 });
 $("#pgCbReconnect").onclick = () => { if (ws) try { ws.close(); } catch (e) {} connect(); toast("Reconnecting Coinbase WS…"); };
-$("#pgKsRefresh").onclick = () => { loadKalshi(); toast("Refreshing Kalshi markets…"); };
+function setKalshiMode(mode) {
+  ST.kalshiMode = ["optional", "required", "off"].includes(mode) ? mode : "optional";
+  saveST();
+  const a = $("#s_kalshiMode"), b = $("#pgKsMode");
+  if (a) a.value = ST.kalshiMode;
+  if (b) b.value = ST.kalshiMode;
+  if (kalshiOff()) { K.ok = false; K.err = "Off"; }
+  else loadKalshi();
+  lastAn = 0; lastTell = 0; dirty = true;
+  toast("Kalshi support feed: " + ST.kalshiMode);
+}
+$("#pgKsRefresh").onclick = () => { if (kalshiOff()) return toast("Kalshi support feed is off"); loadKalshi(); toast("Refreshing Kalshi support feed…"); };
+if ($("#pgKsMode")) $("#pgKsMode").onchange = (e) => setKalshiMode(e.target.value);
 $("#webhookSaveBtn").onclick = () => {
   const candidate = $("#webhookUrl").value.trim();
   if (candidate) { try { const u = new URL(candidate); if (u.protocol !== "https:") throw new Error("HTTPS required"); } catch(e) { return toast("Enter a valid HTTPS webhook URL"); } }
@@ -2288,6 +2326,7 @@ function applySettings() {
   visualBind("#s_strike", "chartStrike", e => e.checked); visualBind("#s_grid", "chartGrid", e => e.checked); visualBind("#s_markers", "chartMarkers", e => e.checked);
   visualBind("#s_chartwidth", "chartWidth", e => clamp(parseFloat(e.value) || 2, 1, 4));
   visualBind("#s_chartheight", "chartHeight", e => clamp(parseInt(e.value, 10) || 300, 180, 520));
+  if ($("#s_kalshiMode")) { $("#s_kalshiMode").value = kalshiMode(); $("#s_kalshiMode").onchange = (e) => setKalshiMode(e.target.value); }
   $("#s_calls").checked = ST.showCalls; $("#s_pat").checked = ST.showPat; $("#s_board").checked = ST.showBoard; $("#s_tell").checked = ST.showTell; $("#s_edge").value = ST.minEdge; $("#s_look").value = ST.look; $("#s_minn").value = ST.minN;
   $("#s_conf").checked = ST.confirmSell; $("#s_vib").checked = ST.vibrate; $("#s_wake").checked = ST.wake; $("#s_bal").value = ST.startBal;
   const box = $("#s_pats");
@@ -2644,6 +2683,7 @@ renderAI();
 
 renderLists();
 setView(curView);
+if ("serviceWorker" in navigator && location.protocol.startsWith("http")) navigator.serviceWorker.register("sw.js").catch(() => {});
 connect(); loadCandles(); loadKalshi();
 setInterval(poll, 2000); setInterval(loadKalshi, 3000);
 setInterval(() => { const now = nowS(); if (now - lastCandleFetch > 30) loadCandles(); settleAll(now); roll(now); ui(now); }, 250);
