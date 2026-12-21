@@ -1537,3 +1537,85 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
 }
+
+/* ===== GUI fixes: styles that the markup used but the stylesheet was missing ===== */
+html { overflow-x: hidden; }
+.card, .module, .chartcard { max-width: 100%; }
+.module input, .module select, .module .field { max-width: 100%; box-sizing: border-box; }
+.module p, .module .tiny, .module .sec-s { overflow-wrap: anywhere; }
+.module.collapsed { padding-bottom: 14px; }
+.module.collapsed .sec-h { margin-bottom: 0; }
+
+/* chart zoom buttons: sit beside the price labels, not on top of them */
+.cz { right: 76px !important; flex-direction: row !important; }
+.cz button { width: 34px; height: 34px; }
+.cz button[hidden] { display: none; }
+#czNow { width: auto !important; padding: 0 10px; font-size: 12px; }
+
+/* Pattern Recognizer */
+.lean { margin: 2px 0 12px; }
+.lean-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.lean-top b { font-size: 17px; }
+.lbar { position: relative; height: 8px; border-radius: 99px; background: var(--bg); border: 1px solid var(--line); }
+.lbar i { position: absolute; top: 0; bottom: 0; border-radius: 99px; }
+.lbar u { position: absolute; left: 50%; top: -3px; bottom: -3px; width: 2px; background: var(--mut); text-decoration: none; }
+.lend { display: flex; justify-content: space-between; font-size: 10px; letter-spacing: .06em; color: var(--mut2); margin-top: 4px; }
+.prow { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: 4px 10px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
+.pdot { width: 28px; height: 28px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 12px; }
+.pdot.u { background: color-mix(in srgb, var(--up) 18%, transparent); color: var(--up); }
+.pdot.d { background: color-mix(in srgb, var(--dn) 18%, transparent); color: var(--dn); }
+.pn { font-weight: 700; font-size: 13px; min-width: 0; }
+.ps { grid-column: 2 / -1; font-size: 12px; color: var(--mut); line-height: 1.4; }
+.quiet { font-size: 11px; color: var(--mut2); margin-top: 8px; line-height: 1.6; }
+
+/* Pattern Scoreboard */
+.sbrd { display: flex; flex-direction: column; }
+.srk { display: grid; grid-template-columns: 26px minmax(0, 1fr) 54px; grid-template-areas: "rk sn sc" "rk sbar sc" ". sd sd"; gap: 4px 10px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
+.rk { grid-area: rk; width: 24px; height: 24px; border-radius: 50%; background: var(--card2); color: var(--mut); display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 800; }
+.rk.g1 { background: var(--accent); color: #081018; }
+.sn { grid-area: sn; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-weight: 700; font-size: 13px; min-width: 0; }
+.sc { grid-area: sc; text-align: right; font-size: 18px; font-weight: 800; line-height: 1; }
+.sc small { display: block; font-size: 8px; letter-spacing: .08em; color: var(--mut2); font-weight: 600; margin-top: 3px; }
+.sbar { grid-area: sbar; position: relative; height: 6px; border-radius: 99px; background: var(--bg); overflow: hidden; }
+.sbar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 99px; }
+.sbar u { position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: var(--mut); opacity: .6; text-decoration: none; }
+.sd { grid-area: sd; font-size: 11px; color: var(--mut2); line-height: 1.5; }
+
+/* Teller / whale lists */
+.tsec { font-size: 10px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--mut2); margin: 12px 0 6px; }
+.verdict { margin-bottom: 8px; }
+.trow { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 12px; }
+.xw { flex-basis: 100%; font-size: 12px; color: var(--mut); line-height: 1.45; }
+
+/* Journal trade cards */
+.tcard { background: var(--card2); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 10px; }
+.tc-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.tc-id { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.row1 { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.badge { display: inline-block; font-size: 10px; font-weight: 800; letter-spacing: .06em; padding: 3px 7px; border-radius: 6px; }
+.badge.up { background: color-mix(in srgb, var(--up) 18%, transparent); color: var(--up); }
+.badge.dn { background: color-mix(in srgb, var(--dn) 18%, transparent); color: var(--dn); }
+.tc-pl { text-align: right; font-size: 20px; font-weight: 800; line-height: 1.1; white-space: nowrap; }
+.tc-pl small { display: block; font-size: 11px; font-weight: 600; opacity: .8; }
+.spark, .jbars { width: 100%; height: 48px; display: block; }
+.sp-lab { display: flex; justify-content: space-between; gap: 8px; font-size: 10px; color: var(--mut2); margin-top: 2px; }
+.rtrack { position: relative; height: 8px; border-radius: 99px; background: var(--bg); border: 1px solid var(--line); }
+.rtrack .fill { position: absolute; top: 0; bottom: 0; border-radius: 99px; opacity: .85; }
+.rtrack .mk { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--txt); text-decoration: none; }
+.rtrack .mk.goal { background: var(--accent); }
+.rtrack .mk.exit { background: var(--info); width: 3px; }
+.rlab { display: flex; justify-content: space-between; font-size: 10px; color: var(--mut2); margin-top: 4px; }
+.prov-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.j-edit { display: grid; gap: 6px; }
+.sd { display: flex; flex-wrap: wrap; gap: 5px; }
+#stakes button { min-width: 44px; }
+.tiles { grid-template-columns: repeat(var(--tile-cols, 2), minmax(0, 1fr)); }
+
+body.compact .card, body.compact .module { padding: 10px !important; }
+body.compact .sec-h { margin-bottom: 6px; }
+body.compact .tile { padding: 6px 8px; }
+body.compact .srk, body.compact .prow { padding: 6px 0; }
+body.compact .tcard { padding: 9px; gap: 7px; }
+.ps { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.quiet { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.side-toggle { right: max(12px, env(safe-area-inset-right)); }
