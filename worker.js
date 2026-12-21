@@ -3,6 +3,15 @@
 // Kalshi calls are blocked); the app treats it as optional support and falls back to Coinbase/model.
 // Recorder /api/* endpoints still need the TOKEN secret as a Bearer token.
 const W = 900;
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+const nowS = () => Date.now() / 1000;
+// Standard normal CDF (Abramowitz-Stegun 7.1.26 erf approximation).
+function phi(z) {
+  const s = z < 0 ? -1 : 1, x = Math.abs(z) / Math.SQRT2;
+  const t = 1 / (1 + 0.3275911 * x);
+  const erf = 1 - ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x);
+  return 0.5 * (1 + s * erf);
+}
 let ready = false;
 async function init(db) {
   if (ready) return;
@@ -10,6 +19,7 @@ async function init(db) {
     db.prepare("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)"),
     db.prepare("CREATE TABLE IF NOT EXISTS ticks (t INTEGER PRIMARY KEY, p REAL)"),
     db.prepare("CREATE TABLE IF NOT EXISTS windows (close INTEGER PRIMARY KEY, open INTEGER, strike REAL, end REAL, up INTEGER, path TEXT)"),
+    db.prepare("CREATE TABLE IF NOT EXISTS ai_calls (close INTEGER PRIMARY KEY, at INTEGER, call TEXT, confidence INTEGER, reason TEXT, err TEXT)"),
   ]);
   try { await db.prepare("ALTER TABLE windows ADD COLUMN path TEXT").run(); } catch (e) {}
   ready = true;
@@ -66,8 +76,84 @@ async function kalshiProxy(req, u) {
   return new Response(body, {status: r.status, headers: {"Content-Type": "application/json", "Cache-Control": "public, max-age=2"}});
 }
 
+// ---------- Worker-side AI loop ----------
+// Runs from the cron trigger so predictions continue with the tab closed. Configuration
+// (endpoint/model/key) is stored server-side in D1 under meta keys ai_*; the client writes
+// them via POST /api/ai-config. Delegates to the same runAiCall used by /api/ai-call.
+const aiGet = async (db, k) => (await db.prepare("SELECT v FROM meta WHERE k=?").bind(k).first("v"));
+const aiSet = (db, k, v) => db.prepare("INSERT OR REPLACE INTO meta (k,v) VALUES (?,?)").bind(k, v == null ? "" : String(v)).run();
+
+function buildAiPromptFromSnapshot(snap) {
+  return "You are a quantitative BTC 15-minute binary contract analyst. Return ONLY valid JSON with keys: \"call\" (\"UP\", \"DOWN\", or \"WAIT\"), \"confidence\" (integer 0-100), and \"reason\" (max 25 words). Snapshot: " + JSON.stringify(snap);
+}
+
+async function marketSnapshot(db) {
+  const t = await db.prepare("SELECT t,p FROM ticks ORDER BY t DESC LIMIT 1").first();
+  if (!t || !(t.p > 0)) return null;
+  const now = Math.floor(nowS());
+  if (now - t.t > 120) return null; // stale tick: do not call the model on dead data
+  const o = Math.floor(t.t / W) * W, close = o + W;
+  const w = await db.prepare("SELECT strike FROM windows WHERE close=?").bind(close).first("strike");
+  const strike = w && w.strike > 0 ? w.strike : null;
+  const hist = (await db.prepare("SELECT p FROM ticks WHERE t BETWEEN ? AND ? ORDER BY t ASC").bind(now - 900, now).all()).results || [];
+  let first = null, hi = t.p, lo = t.p;
+  for (const r of hist) { if (!(r.p > 0)) continue; if (first == null) first = r.p; if (r.p > hi) hi = r.p; if (r.p < lo) lo = r.p; }
+  return {
+    asset: "BTC-USD",
+    windowCloseInSec: Math.max(0, close - now),
+    livePrice: +t.p.toFixed(2),
+    strikePrice: strike != null ? +strike.toFixed(2) : null,
+    deltaFromStrike: strike != null ? +(t.p - strike).toFixed(2) : null,
+    moveLast15Min: first != null ? +(t.p - first).toFixed(2) : null,
+    rangeLast15Min: +(hi - lo).toFixed(2),
+    tickCount15Min: hist.length,
+    source: "worker-cron"
+  };
+}
+
+async function runAiCall(env, endpoint, model, apiKey, messages) {
+  const headers = {"Content-Type": "application/json"};
+  if (apiKey) headers["Authorization"] = "Bearer " + apiKey;
+  const res = await fetch(endpoint, {method: "POST", headers, body: JSON.stringify({model, temperature: 0.2, messages})});
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  const data = await res.json();
+  const raw = (data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || "";
+  const m = raw.match(/\{[\s\S]*\}/);
+  const parsed = m ? JSON.parse(m[0]) : null;
+  if (!parsed) throw new Error("Model did not return JSON");
+  const call = ["UP", "DOWN", "WAIT"].includes(String(parsed.call || "").toUpperCase()) ? String(parsed.call).toUpperCase() : "WAIT";
+  return {call, confidence: clamp(parseInt(parsed.confidence, 10) || 50, 0, 100), reason: String(parsed.reason || "").slice(0, 250)};
+}
+
+const AI_WINDOW_MIN_SEC = 420; // stop asking a new question inside the last 7 minutes of a window
+
+async function aiLoop(env) {
+  const db = env.DB; await init(db);
+  if ((await aiGet(db, "ai_on")) !== "1") return;
+  const endpoint = await aiGet(db, "ai_endpoint");
+  if (!endpoint) return;
+  const now = Math.floor(nowS()), o = Math.floor(now / W) * W, close = o + W;
+  const left = close - now;
+  if (left < AI_WINDOW_MIN_SEC) return; // too close to settlement for the call to be actionable
+  const cur = await db.prepare("SELECT close FROM ai_calls WHERE close=?").bind(close).first();
+  if (cur) return; // one prediction per 15-minute window
+  const snap = await marketSnapshot(db);
+  if (!snap) return; // no fresh price yet in this window
+  try {
+    const r = await runAiCall(env, endpoint, (await aiGet(db, "ai_model")) || "gpt-4o-mini", (await aiGet(db, "ai_key")) || "",
+      [{role: "system", content: "You analyze short-term BTC binary prediction markets. Respond strictly in JSON."},
+       {role: "user", content: buildAiPromptFromSnapshot(snap)}]);
+    await db.prepare("INSERT OR REPLACE INTO ai_calls (close, at, call, confidence, reason, err) VALUES (?,?,?,?,?,NULL)")
+      .bind(close, now, r.call, r.confidence, r.reason).run();
+  } catch (e) {
+    const msg = e && e.message ? e.message : "AI call failed";
+    await db.prepare("INSERT OR REPLACE INTO ai_calls (close, at, call, confidence, reason, err) VALUES (?,?,?,?,?,?)")
+      .bind(close, now, "WAIT", 50, "Worker AI polling failed", msg.slice(0, 200)).run();
+  }
+}
+
 export default {
-  scheduled(event, env, ctx) { ctx.waitUntil(record(env)); },
+  scheduled(event, env, ctx) { ctx.waitUntil(record(env)); ctx.waitUntil(aiLoop(env)); },
   async fetch(req, env) {
     const u = new URL(req.url);
     if (!u.pathname.startsWith("/api/")) return new Response("Not found", {status: 404});
@@ -84,6 +170,46 @@ export default {
       const b = await req.json().catch(() => ({}));
       await db.prepare("INSERT OR REPLACE INTO meta (k,v) VALUES ('rec',?)").bind(b.on ? "1" : "0").run();
       return j({on: !!b.on});
+    }
+    if (u.pathname === "/api/ai-config" && req.method === "POST") {
+      const b = await req.json().catch(() => ({}));
+      await aiSet(db, "ai_endpoint", b.endpoint);
+      await aiSet(db, "ai_model", b.model);
+      await aiSet(db, "ai_key", b.apiKey);
+      await aiSet(db, "ai_on", b.on ? "1" : "0");
+      return j({ok: true});
+    }
+    if (u.pathname === "/api/ai-call" && req.method === "POST") {
+      const b = await req.json().catch(() => ({}));
+      const endpoint = b.endpoint || "";
+      const model = b.model || "gpt-4o-mini";
+      const apiKey = b.apiKey || "";
+      const messages = b.messages || [];
+      if (!endpoint) return j({err: "No endpoint configured"});
+      try {
+        const headers = {"Content-Type": "application/json"};
+        if (apiKey) headers["Authorization"] = "Bearer " + apiKey;
+        const res = await fetch(endpoint, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            model,
+            temperature: 0.2,
+            messages
+          })
+        });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const data = await res.json();
+        const raw = (data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || "";
+        const match = raw.match(/\{[\s\S]*\}/);
+        const parsed = match ? JSON.parse(match[0]) : null;
+        if (!parsed) throw new Error("Model did not return JSON");
+        const call = ["UP", "DOWN", "WAIT"].includes(String(parsed.call || "").toUpperCase()) ? String(parsed.call).toUpperCase() : "WAIT";
+        return j({call, confidence: clamp(parseInt(parsed.confidence, 10) || 50, 0, 100), reason: String(parsed.reason || "").slice(0, 250), at: nowS()});
+      } catch (e) {
+        const msg = e && e.message ? e.message : "Request failed";
+        return j({err: /Failed to fetch|NetworkError|CORS/i.test(msg) ? "Network or CORS blocked. Use local Ollama/LM Studio or an HTTPS proxy." : msg});
+      }
     }
     if (u.pathname === "/api/ticks") {
       const since = +u.searchParams.get("since") || 0;

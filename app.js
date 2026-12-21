@@ -924,6 +924,10 @@ function autoTrade(m, now) {
   // Fail closed: stale/offline quotes must never trigger simulated entries.
   if (!ST.auto || !TELL || TELL.close !== S.close || now - S.lastTickAt > 8) return;
   if (kalshiRequired() && !kFresh(now)) return; // optional/off: Coinbase/model prices are enough
+  // Run AI prediction if enabled and not already querying
+  if (PROF.aiOn && PROF.aiEndpoint && !AI.busy && S.close != null) {
+    try { maybeAutoAskAI(now); } catch (_) {}
+  }
   const mode = ST.autoMode || "signal";
   for (const q of A.pos) {
     if (q.status !== "open" || !q.auto || q.close !== S.close) continue;
@@ -1435,6 +1439,7 @@ function ui(now) {
 
   if (now - lastAn > 3) { lastAn = now; try { runAnalysis(m, now); } catch (e) { logErr("call-maker", e); } if (ST.showPat) { try { renderPatterns(now); } catch (e) { logErr("patterns", e); } } if (ST.showBoard) { try { renderBoard(now); } catch (e) { logErr("scoreboard", e); } } try { renderWhales(now); } catch (e) { logErr("whales", e); } try { renderAuto(now); } catch (e) { logErr("auto-card", e); } dirty = true; }
   if ((ST.showTell || ST.auto) && now - lastTell > 1) { lastTell = now; try { renderTeller(m, now); } catch (e) { logErr("teller", e); } try { autoTrade(m, now); } catch (e) { logErr("auto-trade", e); } }
+  if (ST.auto && PROF.aiOn && PROF.aiEndpoint) { try { runAutoAI(now); } catch (_) {} }
   if (dirty || now - lastList > 1) {
     renderLists();
     if (curView === "home") renderHome();
@@ -2865,12 +2870,32 @@ function renderAI() {
   }
 }
 function maybeAutoAskAI(now) {
-  if (!PROF.aiOn || !PROF.aiAutoPoll || S.close == null || AI.busy) return;
+  if (!PROF.aiOn || AI.busy) return;
   if (AI.autoWindow === S.close) return;
-  if (AI.lastAutoAt && now - AI.lastAutoAt < 60) return;
+  if (AI.lastAutoAt && now - AI.lastAutoAt < 15) return;
   AI.autoWindow = S.close;
   AI.lastAutoAt = now;
   askAI(false);
+}
+
+// Runs an AI prediction against the configured endpoint. Tries the Worker proxy first
+// so it keeps working even when the page is backgrounded/closed (Worker cron), then
+// falls back to calling the endpoint directly from the client.
+async function runAutoAI(now) {
+  if (!PROF.aiOn || !PROF.aiEndpoint) return null;
+  const m = model(now);
+  if (!m) return null;
+  if (AI.busy) return null;
+  try {
+    const data = await callAIViaWorker(m, now);
+    if (data && data.err) { AI.err = data.err; renderAI(); return null; }
+    if (!data || !data.call) return null;
+    AI.busy = false; AI.err = "";
+    AI.last = {call: data.call, confidence: clamp(parseInt(data.confidence, 10) || 50, 0, 100), reason: String(data.reason || "").slice(0, 180), at: nowS(), close: S.close};
+    AI.lastWindow = S.close;
+    renderAI();
+    return AI.last;
+  } catch (_) { return null; }
 }
 async function askAI(manual) {
   const now = nowS(), m = model(now);
@@ -2916,6 +2941,38 @@ async function askAI(manual) {
     AI.busy = false; renderAI();
   }
 }
+// Client helper: POST to the Worker's /api/ai-call (used when tab is backgrounded; Worker cron also calls this)
+async function callAIViaWorker(m, now) {
+  const endpoint = PROF.aiEndpoint || "";
+  if (!endpoint) return null;
+  const model = PROF.aiModel || "gpt-4o-mini";
+  const apiKey = PROF.aiApiKey || "";
+  const snap = buildAiPrompt(m, now);
+  try {
+    const res = await fetch("/api/ai-call", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({
+        endpoint,
+        model,
+        apiKey,
+        messages: [
+          {role: "system", content: "You analyze short-term BTC binary prediction markets. Respond strictly in JSON with keys: call (UP/DOWN/WAIT), confidence (0-100 integer), reason (max 25 words)."},
+          {role: "user", content: snap}
+        ]
+      })
+    });
+    if (!res.ok) {
+      const txt = await res.text();
+      return {err: res.status === 0 ? "Network error" : res.status === 522 ? "Worker busy" : "HTTP " + res.status + ": " + (txt || "")};
+    }
+    const data = await res.json();
+    return data;
+  } catch (e) {
+    return {err: e && e.message ? e.message : "Unknown error"};
+  }
+}
+
 if ($("#aiAskBtn")) $("#aiAskBtn").onclick = () => askAI(true);
 if ($("#pgTestAiBtn")) $("#pgTestAiBtn").onclick = () => askAI(true);
 if ($("#aiSaveBtn")) $("#aiSaveBtn").onclick = () => {
