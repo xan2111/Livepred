@@ -182,7 +182,7 @@ async function backfill() {
   const last = S.ticks.length ? S.ticks[S.ticks.length - 1][0] : 0, now = nowS();
   if (!last || now - last < 8) return;
   let add = [];
-  try { const tk = localStorage.getItem("btc15_rec_token"); if (tk) { const r = await fetch("/api/ticks?since=" + last, {headers: {Authorization: "Bearer " + tk}}); if (r.ok) add = (await r.json()).map((x) => [x.t, x.p]); } } catch (e) {}
+  try { const tk = (localStorage.getItem("btc15_rec_token") || "").trim(); if (tk) { const r = await fetch("/api/ticks?since=" + last, {headers: {Authorization: "Bearer " + tk}}); if (r.ok) add = (await r.json()).map((x) => [x.t, x.p]); } } catch (e) {}
   if (!add.length) add = S.candles.filter((c) => c[0] + 60 > last && c[0] + 60 <= now - 3).flatMap((c) => [[c[0], c[1]], [c[0] + 59, c[2]]]);
   add = add.filter((x) => x[0] > last && x[0] < now - 3);
   if (!add.length) return;
@@ -1433,7 +1433,7 @@ function autoTrade(m, now) {
     else if (autoHoldQ(q)) { if (+ST.autoTP > 0 && bid >= q.c + ST.autoTP) why = "goal"; }
     else if (q.amode === "scalp" || q.plan !== "HOLD") { if (q.goal != null && bid >= q.goal) why = "goal"; }
     else if (TELL.exits[q.id] === "SELL") why = "signal";
-    if (why) { q.exitWhy = why; if (why === "stop" || why === "trail" || why === "reversal") { if (ST.autoStopWait) autoStopWindow = S.close; } sell(q.id); }
+    if (why && !q.live) { q.exitWhy = why; if (why === "stop" || why === "trail" || why === "reversal") { if (ST.autoStopWait) autoStopWindow = S.close; } sell(q.id); }
   }
   if (checkRiskGuardrail()) return;
   if (autoLastWindow !== S.close) { autoLastWindow = S.close; autoLastEntry = 0; autoGoSince = 0; AUTO_TAPE.UP.length = 0; AUTO_TAPE.DOWN.length = 0; }
@@ -1658,6 +1658,7 @@ function markC(q, m) {
 const sellPnl = (q, b) => q.n * b / 100 - (feeOnFor(q) ? feeFor(q.n, b) : 0) - (q.cost || 0) - (q.fee || 0);
 function sell(id) {
   const q = A.pos.find((x) => x.id === id && x.status === "open"), m = model(nowS());
+  if (q && q.live) return toast("Real order: sell it on Kalshi");
   const b = q ? markC(q, m) : null;
   if (b == null) return toast("Can't sell now");
   const pnl = sellPnl(q, b), exitFee = feeOnFor(q) ? feeFor(q.n, b) : 0;
@@ -1815,11 +1816,15 @@ window.__lpIsLeader = function(){
 };
 setInterval(()=>{window.__lpIsLeader();},3000);
 function kalshiMirror(q) {
-  if (!ST.kDemo || !q.ticker) return;
+  if (!ST.kDemo) return;
+  if (!q.ticker) return toast("Paper only: no fresh Kalshi quote, nothing sent");
   if (!window.__lpIsLeader()) return toast("Kalshi LIVE blocked: another Livepred tab is the leader");
-  const tk = localStorage.getItem("btc15_rec_token"); if (!tk) return toast("Kalshi LIVE: set your recorder token first");
-  fetch("/api/klive/order", {method: "POST", headers: {Authorization: "Bearer " + tk, "Content-Type": "application/json"}, body: JSON.stringify({ticker: q.ticker, side: q.side === "UP" ? "yes" : "no", count: q.n, price: q.c, ref: q.id})})
-    .then((r) => r.json().then((j) => ({ok: r.ok, j}))).then(({ok, j}) => { q.kdemo = ok ? (j.order_id || "sent") : "failed"; if (!ok) toast("Kalshi LIVE: " + (j.error || "order failed")); save(); })
+  const tk = (localStorage.getItem("btc15_rec_token") || "").trim(); if (!tk) return toast("Kalshi LIVE: set your recorder token first");
+  q.live = true; save();
+  fetch("/api/klive/order", {method: "POST", headers: {Authorization: "Bearer " + tk, "Content-Type": "application/json"}, body: JSON.stringify({ticker: q.ticker, side: q.side === "UP" ? "yes" : "no", count: q.n, price: q.c, ref: q.id + "-" + Math.floor(q.t)})})
+    .then((r) => r.json().then((j) => ({ok: r.ok, j}))).then(({ok, j}) => { q.kdemo = ok ? (j.order_id || "sent") : "failed"; if (!ok) toast("Kalshi LIVE: " + (j.error || "order failed"));
+      else if (!j.filled) { q.live = false; undo(q.id); return toast("Kalshi LIVE: not filled, bet removed"); }
+      else if (j.filled < q.n) toast("Kalshi LIVE: only " + j.filled + " of " + q.n + " filled. Check Kalshi."); save(); })
     .catch(() => toast("Kalshi LIVE: could not reach the worker"));
 }
 function bet(side, opts) {
@@ -1865,6 +1870,7 @@ function bet(side, opts) {
 function undo(id) {
   const i = A.pos.findIndex((q) => q.id === id && q.status === "open");
   if (i < 0) return;
+  if (A.pos[i].live) return toast("Real order: manage it on Kalshi");
   const q = A.pos[i]; A.balance += q.cost + q.fee; A.pos.splice(i, 1); save(); dirty = true;
 }
 let toastT = null;
@@ -2724,7 +2730,7 @@ function draw() {
 // ---- Background paper trader UI (Worker cron + D1; paper only) ----
 (function backgroundTraderUI() {
   const cb = $("#s_bgOn"), st = $("#s_bgStat"); if (!cb || !st) return;
-  const tk = () => localStorage.getItem("btc15_rec_token") || "";
+  const tk = () => (localStorage.getItem("btc15_rec_token") || "").trim();
   const api = (path, o = {}) => fetch("/api/bg/" + path, Object.assign({headers:{Authorization:"Bearer "+tk(),"Content-Type":"application/json"}},o))
     .then(r => r.json().then(j => { if (!r.ok) throw new Error(j.error || "Error " + r.status); return j; }));
   const cfg = () => ({
@@ -3677,7 +3683,7 @@ async function callAIViaWorker(m, now) {
   const model = PROF.aiModel || "gpt-4o-mini";
   const apiKey = PROF.aiApiKey || "";
   const snap = buildAiPrompt(m, now);
-  const token = localStorage.getItem("btc15_rec_token") || "";
+  const token = (localStorage.getItem("btc15_rec_token") || "").trim();
   try {
     const res = await fetch("/api/ai-call", {
       method: "POST",
@@ -3710,7 +3716,7 @@ async function callAIViaWorker(m, now) {
 
 // Push the AI config to the Worker so its cron can poll while the tab is closed.
 async function syncAiConfigToWorker() {
-  const token = localStorage.getItem("btc15_rec_token") || "";
+  const token = (localStorage.getItem("btc15_rec_token") || "").trim();
   if (!token || !PROF.aiEndpoint) return;
   try {
     await fetch("/api/ai-config", {
@@ -3775,21 +3781,37 @@ setInterval(() => { const now = nowS(); const candleAge = now - lastCandleFetch;
 // ---- Kalshi LIVE panel (real money; the worker holds the key and enforces the limits) ----
 (function kalshiDemoUI() {
   const cb = $("#s_kdemo"), st = $("#s_kstat"), kb = $("#s_kkill"), lk = $("#s_klink"); if (lk) { lk.checked = !!ST.kLinkBal; lk.onchange = () => { ST.kLinkBal = lk.checked; saveST(); if (lk.checked) check(); }; } if (!cb) return;
-  const tk = () => localStorage.getItem("btc15_rec_token") || "", api = (p, o = {}) => fetch("/api/klive/" + p, Object.assign({headers: {Authorization: "Bearer " + tk(), "Content-Type": "application/json"}}, o)).then((r) => r.json().then((j) => { if (!r.ok) throw new Error(j.error || "Error " + r.status); return j; }));
+  const tk = () => (localStorage.getItem("btc15_rec_token") || "").trim(), api = (p, o = {}) => fetch("/api/klive/" + p, Object.assign({headers: {Authorization: "Bearer " + tk(), "Content-Type": "application/json"}}, o)).then(async (r) => { const t = await r.text(); let j = {}; try { j = JSON.parse(t); } catch (e) {} if (!r.ok) throw new Error(j.error || (r.status === 401 ? "Unauthorized — access token missing/wrong. Set it in Settings → Recorder to match your Worker TOKEN secret." : t.slice(0, 120) || "Error " + r.status)); return j; });
   let killed = false;
+  const rt = $("#realToggle");
+  const paint = () => { if (!rt) return; const on = !!ST.kDemo; rt.textContent = on ? (killed ? "REAL · STOPPED" : "REAL MONEY") : "PAPER"; rt.style.color = on ? "#ff5a5f" : ""; rt.setAttribute("aria-pressed", on); cb.checked = on; };
+  if (rt) rt.onclick = async () => {
+    const on = !ST.kDemo;
+    try {
+      if (on) {
+        const x = await api("status");
+        if (!x.keyConfigured || x.authError) return toast(x.authError || "No Kalshi key configured");
+        if (!confirm("Turn on REAL MONEY mode? New bets will place real Kalshi orders and the kill switch will be turned off.")) return;
+      }
+      ST.kDemo = on; saveST(); paint();
+      await api("kill", {method: "POST", body: JSON.stringify({on: !on})});
+      killed = !on; paint(); toast(on ? "Real money mode ON" : "Paper mode");
+    } catch (e) { toast(e.message); }
+  };
+  setInterval(paint, 1000); if (ST.kDemo) setTimeout(() => check(), 1000);
   cb.checked = !!ST.kDemo; cb.onchange = () => { if (cb.checked && !confirm("Mirror paper bets to Kalshi LIVE only? This uses REAL money. Worker caps and kill switch still apply.")) { cb.checked = false; return; } ST.kDemo = cb.checked; saveST(); toast(ST.kDemo ? "Kalshi LIVE mirror on" : "Kalshi LIVE mirror off"); };
-  async function check() { try { const x = await api("status"); killed = x.killed; st.textContent = "LIVE · " + (x.keyConfigured ? "key found" : "no key configured") + " · " + (x.killed ? "KILL SWITCH ON" : "orders allowed") + (x.balance != null ? " · balance $" + (x.balance / 100).toFixed(2) : "") + " · today " + x.ordersToday + " orders, $" + x.spentToday.toFixed(2); kb.textContent = x.killed ? "Turn kill switch off" : "Kill switch: stop all orders";
+  async function check() { try { const x = await api("status"); killed = x.killed; st.textContent = "LIVE · " + (x.keyConfigured ? "key found" : "no key configured") + " · " + (x.killed ? "KILL SWITCH ON" : "orders allowed")+(x.authError?" · "+x.authError:"") + (x.balance != null ? " · balance $" + (x.balance / 100).toFixed(2) : "") + " · today " + x.ordersToday + " orders, $" + x.spentToday.toFixed(2); kb.textContent = x.killed ? "Turn kill switch off" : "Kill switch: stop all orders";
     if (ST.kLinkBal && x.balance != null) { const open = A.pos.filter((q) => q.status === "open").length;
       if (!open) { A.balance = x.balance / 100; save(); dirty = true; st.textContent += " · paper balance linked: " + fmt$(A.balance); }
       else st.textContent += " · paper link skipped: " + open + " open paper position(s)"; } } catch (e) { st.textContent = e.message; } }
-  $("#s_kcheck").onclick = check; if (ST.kLinkBal) setTimeout(check, 1500);
+  $("#s_kcheck").onclick = check; const kbtn=document.querySelector("[data-modal=modalKalshi]"); if(kbtn)kbtn.addEventListener("click",()=>{const kp=$("#kPriv"); if(kp)kp.placeholder="Private key PEM — blank after save is normal; leave blank to keep saved key"; check();}); if (ST.kLinkBal) setTimeout(check, 1500);
   kb.onclick = async () => { try { await api("kill", {method: "POST", body: JSON.stringify({on: !killed})}); check(); } catch (e) { st.textContent = e.message; } };
   const ks=$("#kSaveBtn"); if(ks) ks.onclick=async()=>{const stat=$("#kCfgStat");try{
     if($("#kMirror").checked && !confirm("Enable Kalshi LIVE mirror? Paper bets will also place REAL-money orders, subject to caps and kill switch."))return;
     const body={keyId:$("#kKeyId").value.trim(),privateKey:$("#kPriv").value.trim(),maxCount:+$("#kMaxCount").value,maxMarket:+$("#kMaxMarket").value,maxDay:+$("#kMaxDay").value};
     const x=await api("config",{method:"POST",body:JSON.stringify(body)});
-    ST.kDemo=!!$("#kMirror").checked; cb.checked=ST.kDemo; saveST();
-    $("#kPriv").value=""; stat.textContent="Saved · key "+(x.keyConfigured?"configured":"not set (use Worker secrets)")+" · caps "+x.maxCount+"/"+x.maxMarket+"/$"+x.maxDay; check();
+    ST.kDemo=false; cb.checked=false; $("#kMirror").checked=false; saveST();
+    $("#kPriv").value=""; stat.textContent="Saved · key "+(x.keyConfigured?"configured":"not set (use Worker secrets)")+" · caps "+x.maxCount+"/"+x.maxMarket+"/$"+x.maxDay+" · safety reset: mirror OFF, kill switch ON — verify balance shows, then use REAL toggle deliberately"; check();
   }catch(e){stat.textContent=e.message;}};
   const kc=$("#kClearBtn"); if(kc) kc.onclick=async()=>{try{await api("config",{method:"DELETE"});$("#kKeyId").value="";$("#kPriv").value="";$("#kCfgStat").textContent="Saved key cleared from Worker/D1. Worker secrets, if set, still apply.";check();}catch(e){$("#kCfgStat").textContent=e.message;}};
 })();

@@ -236,7 +236,7 @@ try{const bc=new BroadcastChannel("livepred_tabs");bc.onmessage=e=>{if(e.data&&e
 window.addEventListener("storage",e=>{if(e.key==="livepred_close_others"&&e.newValue){try{lpCloseSelf(JSON.parse(e.newValue).from);}catch(err){}}});
 document.addEventListener("click",async e=>{
   const t=e.target.closest&&e.target.closest("button");if(!t)return;
-  if(/Configure Kalshi API|Turn kill switch off/.test(t.textContent)&&!window.__lpAdminUnlocked()){
+  if((/Configure Kalshi API|Turn kill switch off/.test(t.textContent)||(t.id==="realToggle"&&t.textContent.trim()==="PAPER"))&&!window.__lpAdminUnlocked()){
     e.preventDefault();e.stopImmediatePropagation();if(await lpAdminLogin())t.click();
   }
 },true);

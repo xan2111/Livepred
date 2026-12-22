@@ -194,13 +194,16 @@ async function aiLoop(env) {
 // (The separate read-only /api/kalshi/* proxy above serves public market data and cannot place orders.) =====
 const KBASE = "https://external-api.kalshi.com/trade-api/v2";
 let kkey = null, kready = false;
-async function kcreds(env, db){let cfg={};try{cfg=JSON.parse((await db.prepare("SELECT v FROM meta WHERE k='kconfig'").first("v"))||"{}");}catch(e){}return{keyId:env.KALSHI_KEY_ID||cfg.keyId||"",pem:env.KALSHI_PRIVATE_KEY||cfg.privateKey||"",cfg};}
+async function kcreds(env, db){let cfg={};try{cfg=JSON.parse((await db.prepare("SELECT v FROM meta WHERE k='kconfig'").first("v"))||"{}");}catch(e){}return{keyId:(env.KALSHI_KEY_ID||cfg.keyId||"").trim(),pem:env.KALSHI_PRIVATE_KEY||cfg.privateKey||"",cfg};}
+// Wrap a PKCS#1 RSA key (Kalshi's download format) as PKCS#8, which WebCrypto requires.
+function derWrap(tag, body) { const n = body.length, len = n < 128 ? [n] : n < 256 ? [0x81, n] : [0x82, n >> 8, n & 255]; return Uint8Array.from([tag, ...len, ...body]); }
+function pkcs1to8(k) { return derWrap(0x30, [2, 1, 0, 0x30, 13, 6, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 13, 1, 1, 1, 5, 0, ...derWrap(4, k)]); }
 async function kimport(env, db) {
   const cred=await kcreds(env,db); if (kkey && kkey.pem===cred.pem) return kkey;
   const pem = (cred.pem || "").replace(/\\n/g, "\n");
   if (!pem.trim()) throw new Error("KALSHI_PRIVATE_KEY secret is not set");
-  if (/BEGIN RSA PRIVATE KEY/.test(pem)) throw new Error("Key is PKCS#1. Convert it: openssl pkcs8 -topk8 -nocrypt -in key.pem -out key8.pem");
-  const der = Uint8Array.from(atob(pem.replace(/-----[^-]+-----/g, "").replace(/\s+/g, "")), (c) => c.charCodeAt(0));
+  let der = Uint8Array.from(atob(pem.replace(/-----[^-]+-----/g, "").replace(/\s+/g, "")), (c) => c.charCodeAt(0));
+  if (/BEGIN RSA PRIVATE KEY/.test(pem)) der = pkcs1to8(der);
   try { kkey = {pem, alg: "ed", key: await crypto.subtle.importKey("pkcs8", der, {name: "Ed25519"}, false, ["sign"])}; }
   catch (e) { kkey = {pem, alg: "rsa", key: await crypto.subtle.importKey("pkcs8", der, {name: "RSA-PSS", hash: "SHA-256"}, false, ["sign"])}; }
   return kkey;
@@ -215,22 +218,22 @@ const kerr = (r) => { const e = r.j && (r.j.message || r.j.error || r.j.code); r
 async function kroute(req, env, u, db, j) {
   if (!kready) { await db.prepare("CREATE TABLE IF NOT EXISTS korders (id INTEGER PRIMARY KEY AUTOINCREMENT, t INTEGER, ticker TEXT, side TEXT, count INTEGER, price INTEGER, ref TEXT, status TEXT, resp TEXT)").run(); kready = true; }
   const err = (m, s = 400) => new Response(JSON.stringify({error: m}), {status: s, headers: {"Content-Type": "application/json"}});
-  const killVal = await db.prepare("SELECT v FROM meta WHERE k='kkill'").first("v"), killed = killVal !== "0", p = u.pathname.replace(/^\/api\/(klive|kdemo)\//,""); const cred0=await kcreds(env,db), kcfg=cred0.cfg||{};
+  const killVal = await db.prepare("SELECT v FROM meta WHERE k='kkill'").first("v"); let killed = killVal !== "0"; const forceKill = async () => { killed = true; await db.prepare("INSERT OR REPLACE INTO meta (k,v) VALUES ('kkill','1')").run(); }; const p = u.pathname.replace(/^\/api\/(klive|kdemo)\//,""); const cred0=await kcreds(env,db), kcfg=cred0.cfg||{};
   const day = Math.floor(Date.now() / 86400000) * 86400;
   try {
     if (p === "config" && req.method === "POST") { const b=await req.json().catch(()=>({}));
       const prev=kcfg, next={keyId:String(b.keyId||prev.keyId||"").slice(0,120),privateKey:String(b.privateKey||prev.privateKey||"").slice(0,8000),
       maxCount:Math.min(25,Math.max(1,+b.maxCount||5)),maxMarket:Math.min(5,Math.max(1,+b.maxMarket||2)),maxDay:Math.min(100,Math.max(1,+b.maxDay||25))};
-      await db.prepare("INSERT OR REPLACE INTO meta (k,v) VALUES ('kconfig',?)").bind(JSON.stringify(next)).run(); kkey=null;
-      return j({keyConfigured:!!((env.KALSHI_KEY_ID||next.keyId)&&(env.KALSHI_PRIVATE_KEY||next.privateKey)),maxCount:next.maxCount,maxMarket:next.maxMarket,maxDay:next.maxDay}); }
-    if (p === "config" && req.method === "DELETE") { await db.prepare("DELETE FROM meta WHERE k='kconfig'").run(); kkey=null; return j({cleared:true}); }
+      await db.prepare("INSERT OR REPLACE INTO meta (k,v) VALUES ('kconfig',?)").bind(JSON.stringify(next)).run(); kkey=null; await forceKill();
+      return j({killed:true,safetyReset:true,keyConfigured:!!((env.KALSHI_KEY_ID||next.keyId)&&(env.KALSHI_PRIVATE_KEY||next.privateKey)),maxCount:next.maxCount,maxMarket:next.maxMarket,maxDay:next.maxDay}); }
+    if (p === "config" && req.method === "DELETE") { await db.prepare("DELETE FROM meta WHERE k='kconfig'").run(); kkey=null; await forceKill(); return j({cleared:true,killed:true,safetyReset:true}); }
     if (p === "status") {
-      const t = await db.prepare("SELECT COUNT(*) n, COALESCE(SUM(count*price),0) s FROM korders WHERE t >= ? AND status='ok'").bind(day).first();
-      let balance = null; const configured = !!(cred0.keyId && cred0.pem);
-      if (configured) { const r = await kcall(env, db, "GET", "/portfolio/balance"); if (r.ok) balance = r.j.balance; }
-      return j({live: true, keyConfigured: configured, killed, balance, ordersToday: t.n, spentToday: t.s / 100});
+      const t = await db.prepare("SELECT COUNT(*) n, COALESCE(SUM(count*price),0) s FROM korders WHERE t >= ? AND status IN ('ok','pending')").bind(day).first();
+      let balance = null, authError = null; const configured = !!(cred0.keyId && cred0.pem);
+      if (configured) { const r = await kcall(env, db, "GET", "/portfolio/balance"); if (r.ok) balance = r.j.balance; else { authError = "Kalshi rejected key: " + kerr(r) + " — re-check Key ID + private key pair"; if (r.status === 401 || r.status === 403 || /auth/i.test(kerr(r))) await forceKill(); } }
+      return j({live: true, keyConfigured: configured, killed, balance, authError, ordersToday: t.n, spentToday: t.s / 100});
     }
-    if (p === "kill" && req.method === "POST") { const b = await req.json().catch(() => ({})); await db.prepare("INSERT OR REPLACE INTO meta (k,v) VALUES ('kkill',?)").bind(b.on ? "1" : "0").run(); return j({killed: !!b.on}); }
+    if (p === "kill" && req.method === "POST") { const b = await req.json().catch(() => ({})); await db.prepare("INSERT OR REPLACE INTO meta (k,v) VALUES ('kkill',?)").bind(b.on === false ? "0" : "1").run(); return j({killed: b.on !== false}); }
     if (p === "orders") return j((await db.prepare("SELECT t,ticker,side,count,price,status FROM korders ORDER BY id DESC LIMIT 20").all()).results);
     if (p === "markets") { const r = await kcall(env, db, "GET", "/markets?series_ticker=KXBTC15M&status=open&limit=5"); return r.ok ? j((r.j.markets || []).map((m) => ({ticker: m.ticker, close: m.close_time}))) : err(kerr(r), r.status); }
     if (p === "order" && req.method === "POST") {
@@ -241,16 +244,19 @@ async function kroute(req, env, u, db, j) {
       if (!/^KXBTC15M-[A-Z0-9-]+$/.test(b.ticker || "")) return err("Only KXBTC15M markets are allowed");
       if (!side || !(count >= 1) || !(price >= 1 && price <= 99)) return err("Bad order");
       if (count > maxC) return err("Count is over the limit of " + maxC);
-      const sp = await db.prepare("SELECT COALESCE(SUM(count*price),0) s FROM korders WHERE t >= ? AND status='ok'").bind(day).first("s");
-      if ((sp + count * price) / 100 > maxDay) return err("Daily live spend limit of $" + maxDay + " reached");
-      if ((await db.prepare("SELECT COUNT(*) n FROM korders WHERE ticker=? AND status='ok'").bind(b.ticker).first("n")) >= maxMk) return err("Order limit for this market reached");
       const ref = String(b.ref || "").slice(0, 80);
-      if (ref) { const prior = await db.prepare("SELECT status,resp FROM korders WHERE ref=? AND status='ok' ORDER BY id DESC LIMIT 1").bind(ref).first(); if (prior) return j({order_id: "already-sent", duplicate: true}); }
-      const cid = "lp-" + (ref.replace(/[^A-Za-z0-9]/g, "") || "x") + "-" + Date.now();
-      let r = await kcall(env, db, "POST", "/portfolio/orders", {ticker: b.ticker, client_order_id: cid, side, action: "buy", count, type: "limit", [side + "_price"]: price});
-      if (!r.ok && (r.status === 404 || r.status === 410)) r = await kcall(env, db, "POST", "/portfolio/events/orders", {ticker: b.ticker, client_order_id: cid, side: side === "yes" ? "bid" : "ask", count: count.toFixed(2), price: ((side === "yes" ? price : 100 - price) / 100).toFixed(4), time_in_force: "good_till_canceled", self_trade_prevention_type: "taker_at_cross"});
-      await db.prepare("INSERT INTO korders (t,ticker,side,count,price,ref,status,resp) VALUES (?,?,?,?,?,?,?,?)").bind(Math.floor(Date.now() / 1000), b.ticker, side, count, price, String(b.ref || ""), r.ok ? "ok" : "fail", JSON.stringify(r.j).slice(0, 500)).run();
-      return r.ok ? j({order_id: (r.j.order && r.j.order.order_id) || r.j.order_id || "sent"}) : err(kerr(r), r.status || 502);
+      if (ref && await db.prepare("SELECT id FROM korders WHERE ref=? AND status IN ('ok','pending')").bind(ref).first()) return err("This bet was already sent", 409);
+      const row = await db.prepare("INSERT INTO korders (t,ticker,side,count,price,ref,status,resp) VALUES (?,?,?,?,?,?,'pending','') RETURNING id").bind(Math.floor(Date.now() / 1000), b.ticker, side, count, price, ref).first("id");
+      const sp = await db.prepare("SELECT COALESCE(SUM(count*price),0) s FROM korders WHERE t >= ? AND status IN ('ok','pending')").bind(day).first("s");
+      const mk = await db.prepare("SELECT COUNT(*) n FROM korders WHERE ticker=? AND status IN ('ok','pending')").bind(b.ticker).first("n");
+      if (sp / 100 > maxDay || mk > maxMk) { await db.prepare("DELETE FROM korders WHERE id=?").bind(row).run(); return err(mk > maxMk ? "Order limit for this market reached" : "Daily live spend limit of $" + maxDay + " reached"); }
+      // A thrown request or a 5xx leaves the row "pending", so it still counts against the caps.
+      const r = await kcall(env, db, "POST", "/portfolio/events/orders", {ticker: b.ticker, client_order_id: crypto.randomUUID(), side: side === "yes" ? "bid" : "ask", count: count.toFixed(2), price: ((side === "yes" ? price : 100 - price) / 100).toFixed(4), time_in_force: "immediate_or_cancel", self_trade_prevention_type: "taker_at_cross"});
+      const filled = r.ok ? Number(r.j.fill_count || 0) : 0;
+      const status = r.ok ? (filled > 0 ? "ok" : "nofill") : r.status >= 500 ? "pending" : "fail";
+      await db.prepare("UPDATE korders SET status=?, count=?, resp=? WHERE id=?").bind(status, filled > 0 ? filled : count, JSON.stringify(r.j).slice(0, 500), row).run();
+      if (!r.ok && (r.status === 401 || r.status === 403 || /auth/i.test(kerr(r)))) await forceKill();
+      return r.ok ? j({order_id: r.j.order_id || "sent", filled}) : err(kerr(r), r.status || 502);
     }
   } catch (e) { return err(String(e.message || e), 500); }
   return err("Not found", 404);
@@ -361,12 +367,12 @@ async function bgStatus(db) {
 export default {
   scheduled(event, env, ctx) { ctx.waitUntil((async () => { await record(env); await aiLoop(env); await bgLoop(env); })()); },
   async fetch(req, env) {
+    const j = (o, status = 200) => new Response(JSON.stringify(o), {status, headers: {"Content-Type": "application/json"}});
     const u = new URL(req.url);
     if (!u.pathname.startsWith("/api/")) return new Response("Not found", {status: 404});
     if (u.pathname.startsWith("/api/kalshi/")) return kalshiProxy(req, u);
-    if (!env.TOKEN || req.headers.get("Authorization") !== "Bearer " + env.TOKEN) return new Response("Unauthorized", {status: 401});
+    if (!env.TOKEN || req.headers.get("Authorization") !== "Bearer " + env.TOKEN) return j({error:"Unauthorized — access token missing or does not match Worker TOKEN secret"}, 401);
     const db = env.DB; await init(db);
-    const j = (o) => new Response(JSON.stringify(o), {headers: {"Content-Type": "application/json"}});
     if (u.pathname.startsWith("/api/klive/") || u.pathname.startsWith("/api/kdemo/")) return kroute(req, env, u, db, j);
     if (u.pathname === "/api/status") {
       const n = await db.prepare("SELECT COUNT(*) n FROM windows WHERE end IS NOT NULL").first("n");

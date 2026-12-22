@@ -9,14 +9,15 @@
 <link rel="icon" href="icon-192.png" type="image/png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="styles.css?v=20261222o">
-<link rel="stylesheet" href="qol.css?v=20261222o">
+<link rel="stylesheet" href="styles.css?v=20261222v">
+<link rel="stylesheet" href="qol.css?v=20261222v">
 </head>
 <body>
 <div id="shell">
   <!-- GLOBAL HEADER -->
   <header class="topbar">
     <div class="brand"><img class="brand-logo" src="icon-192.png" alt=""> Livepred <span class="tag">BTC 15M</span></div>
+    <button id="realToggle" type="button" aria-pressed="false" style="border:1px solid currentColor;border-radius:999px;background:none;color:inherit;padding:6px 10px;font-weight:700;font-size:12px">PAPER</button>
     <nav class="nav-desktop" id="navDesktop" aria-label="Primary navigation">
       <button class="nav-btn on" data-view="home">Home</button>
       <button class="nav-btn" data-view="trade">Trade</button>
@@ -716,8 +717,8 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=20261222o"></script>
-<script src="qol.js?v=20261222o"></script>
+<script src="app.js?v=20261222v"></script>
+<script src="qol.js?v=20261222v"></script>
 <script>
 /* Modules panel show/hide (tablet and up) */
 (function () {
