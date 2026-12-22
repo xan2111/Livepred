@@ -1,0 +1,2 @@
+# Personal Claude Code overrides (per-machine permission allowlist)
+.claude/settings.local.json
