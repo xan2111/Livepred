@@ -3,15 +3,6 @@
 // Kalshi calls are blocked); the app treats it as optional support and falls back to Coinbase/model.
 // Recorder /api/* endpoints still need the TOKEN secret as a Bearer token.
 const W = 900;
-const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
-const nowS = () => Date.now() / 1000;
-// Standard normal CDF (Abramowitz-Stegun 7.1.26 erf approximation).
-function phi(z) {
-  const s = z < 0 ? -1 : 1, x = Math.abs(z) / Math.SQRT2;
-  const t = 1 / (1 + 0.3275911 * x);
-  const erf = 1 - ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x);
-  return 0.5 * (1 + s * erf);
-}
 let ready = false;
 async function init(db) {
   if (ready) return;
@@ -19,7 +10,6 @@ async function init(db) {
     db.prepare("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)"),
     db.prepare("CREATE TABLE IF NOT EXISTS ticks (t INTEGER PRIMARY KEY, p REAL)"),
     db.prepare("CREATE TABLE IF NOT EXISTS windows (close INTEGER PRIMARY KEY, open INTEGER, strike REAL, end REAL, up INTEGER, path TEXT)"),
-    db.prepare("CREATE TABLE IF NOT EXISTS ai_calls (close INTEGER PRIMARY KEY, at INTEGER, call TEXT, confidence INTEGER, reason TEXT, err TEXT)"),
   ]);
   try { await db.prepare("ALTER TABLE windows ADD COLUMN path TEXT").run(); } catch (e) {}
   ready = true;
@@ -76,159 +66,8 @@ async function kalshiProxy(req, u) {
   return new Response(body, {status: r.status, headers: {"Content-Type": "application/json", "Cache-Control": "public, max-age=2"}});
 }
 
-// ---------- Worker-side AI loop ----------
-// Runs from the cron trigger so predictions continue with the tab closed. Configuration
-// (endpoint/model/key) is stored server-side in D1 under meta keys ai_*; the client writes
-// them via POST /api/ai-config. Delegates to the same runAiCall used by /api/ai-call.
-const aiGet = async (db, k) => (await db.prepare("SELECT v FROM meta WHERE k=?").bind(k).first("v"));
-const aiSet = (db, k, v) => db.prepare("INSERT OR REPLACE INTO meta (k,v) VALUES (?,?)").bind(k, v == null ? "" : String(v)).run();
-
-function buildAiPromptFromSnapshot(snap) {
-  return "You are a quantitative BTC 15-minute binary contract analyst. Return ONLY valid JSON with keys: \"call\" (\"UP\", \"DOWN\", or \"WAIT\"), \"confidence\" (integer 0-100), \"reason\" (max 25 words), and optionally \"path\" (array of exactly 15 numbers = cumulative percent change from the live price to each successive 1-minute close of the next 15-minute window; use small realistic BTC moves, typically within ±0.8%). Prefer including path when you have a directional view. Snapshot: " + JSON.stringify(snap);
-}
-
-async function marketSnapshot(db) {
-  const t = await db.prepare("SELECT t,p FROM ticks ORDER BY t DESC LIMIT 1").first();
-  if (!t || !(t.p > 0)) return null;
-  const now = Math.floor(nowS());
-  if (now - t.t > 120) return null; // stale tick: do not call the model on dead data
-  const o = Math.floor(t.t / W) * W, close = o + W;
-  const w = await db.prepare("SELECT strike FROM windows WHERE close=?").bind(close).first("strike");
-  const strike = w && w.strike > 0 ? w.strike : null;
-  const hist = (await db.prepare("SELECT p FROM ticks WHERE t BETWEEN ? AND ? ORDER BY t ASC").bind(now - 900, now).all()).results || [];
-  let first = null, hi = t.p, lo = t.p;
-  for (const r of hist) { if (!(r.p > 0)) continue; if (first == null) first = r.p; if (r.p > hi) hi = r.p; if (r.p < lo) lo = r.p; }
-  return {
-    asset: "BTC-USD",
-    windowCloseInSec: Math.max(0, close - now),
-    livePrice: +t.p.toFixed(2),
-    strikePrice: strike != null ? +strike.toFixed(2) : null,
-    deltaFromStrike: strike != null ? +(t.p - strike).toFixed(2) : null,
-    moveLast15Min: first != null ? +(t.p - first).toFixed(2) : null,
-    rangeLast15Min: +(hi - lo).toFixed(2),
-    tickCount15Min: hist.length,
-    source: "worker-cron"
-  };
-}
-
-function parseAiPathWorker(parsed) {
-  if (!parsed || typeof parsed !== "object") return null;
-  const raw = parsed.path || parsed.pathPct || parsed.returns;
-  if (!Array.isArray(raw) || raw.length < 10) return null;
-  const nums = raw.slice(0, 15).map((v) => {
-    const n = typeof v === "number" ? v : parseFloat(v);
-    return Number.isFinite(n) ? Math.max(-3, Math.min(3, n)) : null;
-  });
-  if (nums.filter((v) => v != null).length < 10) return null;
-  for (let i = 0; i < 15; i++) if (nums[i] == null) nums[i] = i ? nums[i - 1] : 0;
-  while (nums.length < 15) nums.push(nums[nums.length - 1] || 0);
-  return nums;
-}
-
-async function runAiCall(env, endpoint, model, apiKey, messages) {
-  const headers = {"Content-Type": "application/json"};
-  if (apiKey) headers["Authorization"] = "Bearer " + apiKey;
-  const res = await fetch(endpoint, {method: "POST", headers, body: JSON.stringify({model, temperature: 0.2, messages})});
-  if (!res.ok) throw new Error("HTTP " + res.status);
-  const data = await res.json();
-  const raw = (data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || "";
-  const m = raw.match(/\{[\s\S]*\}/);
-  const parsed = m ? JSON.parse(m[0]) : null;
-  if (!parsed) throw new Error("Model did not return JSON");
-  const call = ["UP", "DOWN", "WAIT"].includes(String(parsed.call || "").toUpperCase()) ? String(parsed.call).toUpperCase() : "WAIT";
-  const path = parseAiPathWorker(parsed);
-  const out = {call, confidence: clamp(parseInt(parsed.confidence, 10) || 50, 0, 100), reason: String(parsed.reason || "").slice(0, 250)};
-  if (path) out.path = path;
-  return out;
-}
-
-const AI_WINDOW_MIN_SEC = 420; // stop asking a new question inside the last 7 minutes of a window
-
-async function aiLoop(env) {
-  const db = env.DB; await init(db);
-  if ((await aiGet(db, "ai_on")) !== "1") return;
-  const endpoint = await aiGet(db, "ai_endpoint");
-  if (!endpoint) return;
-  const now = Math.floor(nowS()), o = Math.floor(now / W) * W, close = o + W;
-  const left = close - now;
-  if (left < AI_WINDOW_MIN_SEC) return; // too close to settlement for the call to be actionable
-  const cur = await db.prepare("SELECT close FROM ai_calls WHERE close=?").bind(close).first();
-  if (cur) return; // one prediction per 15-minute window
-  const snap = await marketSnapshot(db);
-  if (!snap) return; // no fresh price yet in this window
-  try {
-    const r = await runAiCall(env, endpoint, (await aiGet(db, "ai_model")) || "gpt-4o-mini", (await aiGet(db, "ai_key")) || "",
-      [{role: "system", content: "You analyze short-term BTC binary prediction markets. Respond strictly in JSON."},
-       {role: "user", content: buildAiPromptFromSnapshot(snap)}]);
-    await db.prepare("INSERT OR REPLACE INTO ai_calls (close, at, call, confidence, reason, err) VALUES (?,?,?,?,?,NULL)")
-      .bind(close, now, r.call, r.confidence, r.reason).run();
-  } catch (e) {
-    const msg = e && e.message ? e.message : "AI call failed";
-    await db.prepare("INSERT OR REPLACE INTO ai_calls (close, at, call, confidence, reason, err) VALUES (?,?,?,?,?,?)")
-      .bind(close, now, "WAIT", 50, "Worker AI polling failed", msg.slice(0, 200)).run();
-  }
-}
-
-
-// ===== Kalshi DEMO connector (/api/kdemo/*). Orders and balance go to the DEMO address below only.
-// (The separate read-only /api/kalshi/* proxy above serves public market data and cannot place orders.) =====
-const KBASE = "https://external-api.demo.kalshi.co/trade-api/v2";
-let kkey = null, kready = false;
-async function kimport(env) {
-  if (kkey) return kkey;
-  const pem = (env.KALSHI_PRIVATE_KEY || "").replace(/\\n/g, "\n");
-  if (!pem.trim()) throw new Error("KALSHI_PRIVATE_KEY secret is not set");
-  if (/BEGIN RSA PRIVATE KEY/.test(pem)) throw new Error("Key is PKCS#1. Convert it: openssl pkcs8 -topk8 -nocrypt -in key.pem -out key8.pem");
-  const der = Uint8Array.from(atob(pem.replace(/-----[^-]+-----/g, "").replace(/\s+/g, "")), (c) => c.charCodeAt(0));
-  try { kkey = {alg: "ed", key: await crypto.subtle.importKey("pkcs8", der, {name: "Ed25519"}, false, ["sign"])}; }
-  catch (e) { kkey = {alg: "rsa", key: await crypto.subtle.importKey("pkcs8", der, {name: "RSA-PSS", hash: "SHA-256"}, false, ["sign"])}; }
-  return kkey;
-}
-async function kcall(env, method, path, body) {
-  const k = await kimport(env), ts = String(Date.now()), signed = "/trade-api/v2" + path.split("?")[0], msg = new TextEncoder().encode(ts + method + signed);
-  const sig = k.alg === "ed" ? await crypto.subtle.sign({name: "Ed25519"}, k.key, msg) : await crypto.subtle.sign({name: "RSA-PSS", saltLength: 32}, k.key, msg);
-  const r = await fetch(KBASE + path, {method, headers: {"Content-Type": "application/json", "KALSHI-ACCESS-KEY": env.KALSHI_KEY_ID, "KALSHI-ACCESS-TIMESTAMP": ts, "KALSHI-ACCESS-SIGNATURE": btoa(String.fromCharCode(...new Uint8Array(sig)))}, body: body ? JSON.stringify(body) : undefined});
-  return {ok: r.ok, status: r.status, j: await r.json().catch(() => ({}))};
-}
-const kerr = (r) => { const e = r.j && (r.j.message || r.j.error || r.j.code); return typeof e === "string" ? e : e ? JSON.stringify(e).slice(0, 200) : "Kalshi rejected the request (" + r.status + ")"; };
-async function kroute(req, env, u, db, j) {
-  if (!kready) { await db.prepare("CREATE TABLE IF NOT EXISTS korders (id INTEGER PRIMARY KEY AUTOINCREMENT, t INTEGER, ticker TEXT, side TEXT, count INTEGER, price INTEGER, ref TEXT, status TEXT, resp TEXT)").run(); kready = true; }
-  const err = (m, s = 400) => new Response(JSON.stringify({error: m}), {status: s, headers: {"Content-Type": "application/json"}});
-  const killed = (await db.prepare("SELECT v FROM meta WHERE k='kkill'").first("v")) === "1", p = u.pathname.slice(11);
-  const day = Math.floor(Date.now() / 86400000) * 86400;
-  try {
-    if (p === "status") {
-      const t = await db.prepare("SELECT COUNT(*) n, COALESCE(SUM(count*price),0) s FROM korders WHERE t >= ? AND status='ok'").bind(day).first();
-      let balance = null; const configured = !!(env.KALSHI_KEY_ID && env.KALSHI_PRIVATE_KEY);
-      if (configured) { const r = await kcall(env, "GET", "/portfolio/balance"); if (r.ok) balance = r.j.balance; }
-      return j({demo: true, keyConfigured: configured, killed, balance, ordersToday: t.n, spentToday: t.s / 100});
-    }
-    if (p === "kill" && req.method === "POST") { const b = await req.json().catch(() => ({})); await db.prepare("INSERT OR REPLACE INTO meta (k,v) VALUES ('kkill',?)").bind(b.on ? "1" : "0").run(); return j({killed: !!b.on}); }
-    if (p === "orders") return j((await db.prepare("SELECT t,ticker,side,count,price,status FROM korders ORDER BY id DESC LIMIT 20").all()).results);
-    if (p === "markets") { const r = await kcall(env, "GET", "/markets?series_ticker=KXBTC15M&status=open&limit=5"); return r.ok ? j((r.j.markets || []).map((m) => ({ticker: m.ticker, close: m.close_time}))) : err(kerr(r), r.status); }
-    if (p === "order" && req.method === "POST") {
-      if (killed) return err("Kill switch is on", 403);
-      if (!env.KALSHI_KEY_ID || !env.KALSHI_PRIVATE_KEY) return err("Kalshi demo key is not set on the worker");
-      const b = await req.json().catch(() => ({})), maxC = +env.KALSHI_MAX_COUNT || 10, maxMk = +env.KALSHI_MAX_ORDERS_PER_MARKET || 3, maxDay = +env.KALSHI_MAX_DAILY_SPEND || 50;
-      const count = Math.floor(+b.count), price = Math.round(+b.price), side = b.side === "yes" || b.side === "no" ? b.side : null;
-      if (!/^KXBTC15M-[A-Z0-9-]+$/.test(b.ticker || "")) return err("Only KXBTC15M markets are allowed");
-      if (!side || !(count >= 1) || !(price >= 1 && price <= 99)) return err("Bad order");
-      if (count > maxC) return err("Count is over the limit of " + maxC);
-      const sp = await db.prepare("SELECT COALESCE(SUM(count*price),0) s FROM korders WHERE t >= ? AND status='ok'").bind(day).first("s");
-      if ((sp + count * price) / 100 > maxDay) return err("Daily demo spend limit of $" + maxDay + " reached");
-      if ((await db.prepare("SELECT COUNT(*) n FROM korders WHERE ticker=? AND status='ok'").bind(b.ticker).first("n")) >= maxMk) return err("Order limit for this market reached");
-      const cid = "lp-" + String(b.ref || "x").replace(/[^A-Za-z0-9]/g, "") + "-" + Date.now();
-      let r = await kcall(env, "POST", "/portfolio/orders", {ticker: b.ticker, client_order_id: cid, side, action: "buy", count, type: "limit", [side + "_price"]: price});
-      if (!r.ok && (r.status === 404 || r.status === 410)) r = await kcall(env, "POST", "/portfolio/events/orders", {ticker: b.ticker, client_order_id: cid, side: side === "yes" ? "bid" : "ask", count: count.toFixed(2), price: ((side === "yes" ? price : 100 - price) / 100).toFixed(4), time_in_force: "good_till_canceled", self_trade_prevention_type: "taker_at_cross"});
-      await db.prepare("INSERT INTO korders (t,ticker,side,count,price,ref,status,resp) VALUES (?,?,?,?,?,?,?,?)").bind(Math.floor(Date.now() / 1000), b.ticker, side, count, price, String(b.ref || ""), r.ok ? "ok" : "fail", JSON.stringify(r.j).slice(0, 500)).run();
-      return r.ok ? j({order_id: (r.j.order && r.j.order.order_id) || r.j.order_id || "sent"}) : err(kerr(r), r.status || 502);
-    }
-  } catch (e) { return err(String(e.message || e), 500); }
-  return err("Not found", 404);
-}
-
 export default {
-  scheduled(event, env, ctx) { ctx.waitUntil(record(env)); ctx.waitUntil(aiLoop(env)); },
+  scheduled(event, env, ctx) { ctx.waitUntil(record(env)); },
   async fetch(req, env) {
     const u = new URL(req.url);
     if (!u.pathname.startsWith("/api/")) return new Response("Not found", {status: 404});
@@ -236,7 +75,6 @@ export default {
     if (!env.TOKEN || req.headers.get("Authorization") !== "Bearer " + env.TOKEN) return new Response("Unauthorized", {status: 401});
     const db = env.DB; await init(db);
     const j = (o) => new Response(JSON.stringify(o), {headers: {"Content-Type": "application/json"}});
-    if (u.pathname.startsWith("/api/kdemo/")) return kroute(req, env, u, db, j);
     if (u.pathname === "/api/status") {
       const n = await db.prepare("SELECT COUNT(*) n FROM windows WHERE end IS NOT NULL").first("n");
       const last = await db.prepare("SELECT MAX(t) t FROM ticks").first("t");
@@ -246,49 +84,6 @@ export default {
       const b = await req.json().catch(() => ({}));
       await db.prepare("INSERT OR REPLACE INTO meta (k,v) VALUES ('rec',?)").bind(b.on ? "1" : "0").run();
       return j({on: !!b.on});
-    }
-    if (u.pathname === "/api/ai-config" && req.method === "POST") {
-      const b = await req.json().catch(() => ({}));
-      await aiSet(db, "ai_endpoint", b.endpoint);
-      await aiSet(db, "ai_model", b.model);
-      await aiSet(db, "ai_key", b.apiKey);
-      await aiSet(db, "ai_on", b.on ? "1" : "0");
-      return j({ok: true});
-    }
-    if (u.pathname === "/api/ai-call" && req.method === "POST") {
-      const b = await req.json().catch(() => ({}));
-      const endpoint = b.endpoint || "";
-      const model = b.model || "gpt-4o-mini";
-      const apiKey = b.apiKey || "";
-      const messages = b.messages || [];
-      if (!endpoint) return j({err: "No endpoint configured"});
-      try {
-        const headers = {"Content-Type": "application/json"};
-        if (apiKey) headers["Authorization"] = "Bearer " + apiKey;
-        const res = await fetch(endpoint, {
-          method: "POST",
-          headers,
-          body: JSON.stringify({
-            model,
-            temperature: 0.2,
-            messages
-          })
-        });
-        if (!res.ok) throw new Error("HTTP " + res.status);
-        const data = await res.json();
-        const raw = (data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || "";
-        const match = raw.match(/\{[\s\S]*\}/);
-        const parsed = match ? JSON.parse(match[0]) : null;
-        if (!parsed) throw new Error("Model did not return JSON");
-        const call = ["UP", "DOWN", "WAIT"].includes(String(parsed.call || "").toUpperCase()) ? String(parsed.call).toUpperCase() : "WAIT";
-        const path = parseAiPathWorker(parsed);
-        const out = {call, confidence: clamp(parseInt(parsed.confidence, 10) || 50, 0, 100), reason: String(parsed.reason || "").slice(0, 250), at: nowS()};
-        if (path) out.path = path;
-        return j(out);
-      } catch (e) {
-        const msg = e && e.message ? e.message : "Request failed";
-        return j({err: /Failed to fetch|NetworkError|CORS/i.test(msg) ? "Network or CORS blocked. Use local Ollama/LM Studio or an HTTPS proxy." : msg});
-      }
     }
     if (u.pathname === "/api/ticks") {
       const since = +u.searchParams.get("since") || 0;

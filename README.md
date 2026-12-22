@@ -25,13 +25,6 @@ Important limitations
 - It does not place real Kalshi orders or guarantee profitable predictions. Keep paper mode on while evaluating it.
 - Prediction requires at least 8 saved windows containing usable price paths; more history generally gives a better sample, not guaranteed better accuracy.
 
-Update: AI path blend into forecast
-- AI Prediction API responses may now include an optional `path` array (15 cumulative % moves from live price to each 1-minute close).
-- When **Blend AI into candle forecast** is enabled (Plugins → AI Prediction API, default on), that path is blended into the historical-window bootstrap curve (weight scales with AI confidence, capped so bootstrap is never fully replaced).
-- If the model only returns UP/DOWN, a mild directional tilt is applied instead of a full path blend.
-- A successful AI call rebuilds the next-window forecast immediately so the blend shows on the chart and in the forecaster card (method string notes “AI path blend” or “AI direction tilt”).
-- Candle accuracy scoring and per-candle learning still run on the final blended path.
-
 Update: Review Fixes & AI Prediction API
 - Unified chart presets (classic, neon, minimal, ocean, ember) and removed full-page reload when applying a preset.
 - Added user-visible toast warnings when localStorage quota/writes fail.
@@ -69,3 +62,11 @@ Update: diagnostics, preserved forecast calibration, backdrop layering
 ## Bug report export
 
 Plugins → Feed Diagnostics includes **Export bug report** and **Copy bug report**. The report is plain text for sharing/debugging and includes feed state, candle/match counts, Kalshi mode/freshness, panel status text, forecast memory, auto state, backdrop set/not-set, and recent swallowed errors. It intentionally excludes API keys, recorder tokens, webhook URLs, and backdrop URLs/data.
+
+## Forecast upgrade (2026-12-22)
+- Next-window forecast refreshes every minute until 30 seconds before the window starts, then locks for grading.
+- Missing saved-window paths are backfilled from actual Coinbase 1-minute candles when available.
+- Similar-window matching now uses opening path, volatility, 5/15-minute momentum, and recency; neighbor weights are kernel-based and capped.
+- Calibration shrink now responds to both direction hit rate and path error, with extra shrink when forecast confidence is low.
+- A separate live remainder forecast is drawn for the current window; it is not preserved or graded.
+- Settings → Data → Export forecast data downloads preserved/graded forecasts, scores, calibration, live remainder, and window history as JSON (no API keys).
