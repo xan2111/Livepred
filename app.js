@@ -7,9 +7,16 @@
   window.fetch = async function (input, opts) {
     const url = String((input && input.url) || input);
     if (url.startsWith("/api/kalshi/") && (!opts || !opts.method || opts.method === "GET")) {
+      try { if (typeof ST !== "undefined" && ST.leaderPoll !== false && window.__lpIsLeader && !window.__lpIsLeader()) return new Response(JSON.stringify({error:"non-leader tab: model quotes"}), {status:429, headers:{"Content-Type":"application/json"}}); } catch(e) {}
       const t = Date.now(); sent = sent.filter((x) => t - x < 60000);
       if (sent.length >= 40) return new Response(JSON.stringify({error:"slowed down"}), {status: 429, headers:{"Content-Type":"application/json"}});
       sent.push(t);
+    }
+    if (url.startsWith("/api/") && (!opts || !opts.method || opts.method === "GET")) {
+      if (window.__lpQuotaUntil && Date.now() < window.__lpQuotaUntil) return new Response(JSON.stringify({error:"Cloudflare limit — running local-only, retrying later"}), {status:429, headers:{"Content-Type":"application/json"}});
+      const r0 = await real(input, opts);
+      if (r0.status === 429) { window.__lpQuotaUntil = Date.now() + 300000; if (window.__lpQuotaToast !== 1) { window.__lpQuotaToast = 1; setTimeout(() => { try { toast("Cloudflare limit hit — running local-only (Coinbase + model). Worker features retry in 5 min."); } catch(e){} }, 500); } }
+      return r0;
     }
     const key = url.includes("api.exchange.coinbase.com") ? "cb" : url.includes("/api/kalshi/") ? "ks" : null;
     if (!key) return real(input, opts);
@@ -21,6 +28,16 @@
     return r;
   };
 })();
+window.__lpErr = (status, ctx) => {
+  const c = ctx ? ctx + ": " : "";
+  const map = {400:"bad request — something sent was invalid",401:"unauthorized — access token missing or doesn't match Worker TOKEN secret",403:"forbidden — blocked (kill switch, caps, or permissions)",404:"not found — wrong address, or this feature needs the Cloudflare Worker (not GitHub Pages)",408:"timed out — server took too long, try again",409:"conflict — already done or duplicate",422:"rejected — values out of allowed range",429:"rate limited — too many requests (Cloudflare daily Worker limit resets 7 PM EST)",500:"server error — Worker crashed, check Cloudflare logs",502:"bad gateway — upstream (Kalshi/Coinbase/AI) unreachable",503:"service unavailable — provider overloaded, try again shortly",504:"gateway timeout — upstream too slow",522:"Cloudflare can't reach the Worker — try again shortly"};
+  return c + (map[status] || "request failed") + " (" + status + ")";
+};
+window.__lpErrMsg = (e, ctx) => { const m = (e && e.message) || String(e || "");
+  if (/failed to fetch|networkerror|load failed/i.test(m)) return (ctx ? ctx + ": " : "") + "couldn't reach the server — offline, wrong site (use workers.dev), or token pasted with spaces";
+  if (/unexpected token|not valid json/i.test(m)) return (ctx ? ctx + ": " : "") + "server sent a non-JSON error page (often Cloudflare 429 limit or wrong address)";
+  if (/quota/i.test(m)) return "browser storage full — export a backup, then clear old data";
+  return m || "unknown error"; };
 const WINDOW = 900, KEY = "btc15_paper_v1", WKEY = "btc15_wallets_v1", PKEY = "btc15_profile_v1", VKEY = "btc15_view_v1", START = 1000, SCHEMA_VERSION = 2;
 const $ = (s) => document.querySelector(s);
 const nowS = () => Date.now() / 1000;
@@ -99,7 +116,7 @@ const ST = Object.assign({kalshiMode: "optional", showCalls: true, showPat: true
   crosshair: true, winShade: true, ocMarks: true, uiCustom: false,
   candleUp: "#2ee59d", candleDn: "#ff5a5f", winShadeColor: "#8593a3", crosshairColor: "#ffffff",
   bgColor: "", cardColor: "", txtColor: "", mutColor: "", borderColor: "", sideColor: "", btnUpColor: "", btnDnColor: "",
-  reduceMotion: false, showCone: true, showSaw: true, showPred: true, patBlend: true, tilt: 0.5}, (() => { try { return JSON.parse(localStorage.getItem(SKEY)) || {}; } catch (e) { return {}; } })());
+  reduceMotion: false, fcTrustGate: true, fcTrustMin: 50, fcEnsemble: true, alertsOn: false, alertStrike: true, alertFlip: true, reqBudgetOn: true, leaderPoll: true, settleAvg: true, backtestStake: 10, showCone: true, showSaw: true, showPred: true, patBlend: true, tilt: 0.5}, (() => { try { return JSON.parse(localStorage.getItem(SKEY)) || {}; } catch (e) { return {}; } })());
 if (!["optional", "required", "off"].includes(ST.kalshiMode)) ST.kalshiMode = "optional";
 let curView = (() => { try { return localStorage.getItem(VKEY) || "home"; } catch (e) { return "home"; } })();
 function saveST() { try { localStorage.setItem(SKEY, JSON.stringify(ST)); } catch (e) { warnStorage(e); } }
@@ -182,7 +199,7 @@ async function loadKalshi() {
   kalshiBusy = true;
   try {
     const r = await fetch(KAPI + "/markets?series_ticker=KXBTC15M&status=open&limit=2");
-    if (!r.ok) throw new Error("HTTP " + r.status);
+    if (!r.ok) throw new Error(window.__lpErr(r.status));
     const d = await r.json(), now = nowS();
     const ms = (d.markets || []).map((m) => ({t: m.ticker, open: Date.parse(m.open_time) / 1000, close: Date.parse(m.close_time) / 1000, strike: parseFloat(m.floor_strike),
       yb: kc(m.yes_bid_dollars), ya: kc(m.yes_ask_dollars), nb: kc(m.no_bid_dollars), na: kc(m.no_ask_dollars)}))
@@ -253,7 +270,7 @@ async function poll() {
   if (S.wsOk && nowS() - S.lastTickAt < 5) return;
   try {
     const r = await fetch("https://api.exchange.coinbase.com/products/BTC-USD/ticker");
-    if (!r.ok) throw new Error("HTTP " + r.status);
+    if (!r.ok) throw new Error(window.__lpErr(r.status));
     const j = await r.json();
     if (j.price) { onPrice(parseFloat(j.price)); S.cbErr = ""; }
   } catch (e) { S.cbErr = e && e.message ? e.message : "Coinbase request blocked"; }
@@ -293,7 +310,7 @@ async function loadCandles() {
       const end = new Date((nowSec - i*300*60) * 1000).toISOString();
       const start = new Date((nowSec - (i+1)*300*60) * 1000).toISOString();
       const r = await fetch("https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=60&start=" + encodeURIComponent(start) + "&end=" + encodeURIComponent(end));
-      if (!r.ok) { if (i === 0) throw new Error("Coinbase candles HTTP " + r.status); break; }
+      if (!r.ok) { if (i === 0) throw new Error(window.__lpErr(r.status, "Coinbase candles")); break; }
       const rows = await r.json(); if (Array.isArray(rows)) d = d.concat(rows);
     }
     if (needHistory) window.__candleHistAt = nowSec;
@@ -449,7 +466,7 @@ function forecastCalibration() {
     }
     perCandle[i] = wtot >= 3 ? wsum / wtot : null;
   }
-  if (!n) return {n: 0, hit: null, mae: null, bias: 0, shrink: 1, correction: 0, totalWrong: 0, perCandle: []};
+  if (!n) return {n: 0, hit: null, mae: null, bias: 0, shrink: 1, trust: 0.7, correction: 0, totalWrong: 0, perCandle: []};
   const totalWrong = graded.reduce((s, f) => s + wrongCandleCount(f.res && f.res.candleErrs ? f.res.candleErrs : []), 0);
   // Recency-weighted direction accuracy and path error: recent windows drive the calibration.
   const half = clamp(+ST.learnHalf || 8, 1, 50);
@@ -472,7 +489,9 @@ function forecastCalibration() {
   // by sample size and capped so a single outlier window cannot whip the curve around.
   const learnOn = ST.learnCandles !== false;
   const perCandleFix = perCandle.map((e) => (e == null || !learnOn) ? null : clamp(-e / 100 * weight, -0.0025, 0.0025));
-  return {n, hit, mae, bias, shrink, correction: -bias * weight, totalWrong, perCandle: perCandleFix};
+  const trust = n < 10 ? 0.7 : clamp((hit - 0.35) / 0.3, 0.05, 1);
+  const gatedShrink = ST.fcTrustGate !== false && hit * 100 < (+ST.fcTrustMin || 50) ? shrink * Math.max(0.15, trust) : shrink;
+  return {n, hit, mae, bias, shrink: gatedShrink, trust, correction: -bias * weight, totalWrong, perCandle: perCandleFix};
 }
 // Parse optional AI path: array of 15 cumulative % moves from anchor to each minute close.
 // Accepts path, pathPct, or returns. Returns null if unusable.
@@ -597,6 +616,9 @@ function buildWindowPrediction(start, anchor) {
   let confidence0 = clamp((usable.length/80)*Math.exp(-dispersion0*2e7),0.12,0.72);
   if (cal.n >= 5) confidence0 = clamp(confidence0 * clamp(0.7 + 0.6 * cal.hit, 0.7, 1.15), 0.08, 0.72);
   const confShrink = 0.45 + 0.55 * clamp(confidence0 / 0.72, 0, 1);
+  if (ST.fcEnsemble !== false) { const w = 0.3 + 0.7 * (cal.trust == null ? 0.7 : cal.trust); for (let i=1;i<16;i++) curve[i] *= w; }
+  const capMove = Math.max(SIG()*Math.sqrt(900)*2.5, 0.001);
+  if (Math.abs(curve[15]) > capMove) { const f = capMove/Math.abs(curve[15]); for (let i=1;i<16;i++) curve[i] *= f; }
   const candles=[]; let prev=anchor, cumFix = 0;
   for(let i=0;i<15;i++) {
     const raw = (curve[i+1]-curve[i])*scale*cal.shrink*confShrink + cal.correction/15;
@@ -804,6 +826,31 @@ function predictionStatusText() {
   const usablePaths = WH2.rows.filter(w => { let path=w.path; if(typeof path==="string"){try{path=JSON.parse(path)}catch(e){path=null}} return Array.isArray(path)&&path.filter(v=>v!=null).length>=12; }).length;
   parts.push("saved windows used " + usablePaths + "/" + WH2.rows.length + " with paths");
   return parts.join(" · ");
+}
+
+function predictionStatusHTML() {
+  const saved = WH2.rows.filter((w) => Array.isArray(w.path) && w.path.length >= 12).length;
+  const cur = PRED_HIST.find((f) => f.for === S.open);
+  const next = PRED && PRED.for === S.close ? PRED : PRED_HIST.find((f) => f.for === S.close && !f.partial);
+  const cal = forecastCalibration(); const snapCal = snapCalibration();
+  const rem = LIVE_REMAINDER && LIVE_REMAINDER.for === S.open ? LIVE_REMAINDER : null;
+  const usable = WH2.rows.filter(w => { let p=w.path; if(typeof p==="string"){try{p=JSON.parse(p)}catch(e){p=null}} return Array.isArray(p)&&p.filter(v=>v!=null).length>=12; }).length;
+  const tile = (label, val, sub, cls) => '<div class="fc-tile '+(cls||"")+'"><div class="fc-lab">'+label+'</div><div class="fc-val">'+val+'</div>'+(sub?'<div class="fc-sub">'+sub+'</div>':"")+'</div>';
+  const end = cur && cur.candles.length ? cur.candles[cur.candles.length-1] : null;
+  const drift = S.price && end ? (S.price-end.c)/end.c*100 : null;
+  let h = '<div class="fc-grid">';
+  h += tile("Forecast end", end ? fmt$(end.c) : "building", cur ? (cur.partial?"remainder preserved":"preserved") : saved+"/8 windows", "");
+  h += tile("Live vs forecast", drift==null?"—":(drift>=0?"+":"")+drift.toFixed(2)+"%", drift==null?"":"live price drift", drift==null?"":drift>=0?"good":"bad");
+  h += tile("Next window", next ? Math.round(next.confidence*100)+"% conf" : "—", next ? next.neighbors+" similar · "+(next.lockedAt?"locked":"refreshing") : "no forecast yet", "");
+  h += tile("Remainder end", rem && rem.candles.length ? fmt$(rem.candles[rem.candles.length-1].c) : "—", "live, not graded", "");
+  h += tile("Direction acc.", cal.n ? Math.round(cal.hit*100)+"%" : "—", cal.n ? cal.n+" graded forecasts" : "awaiting first grade", cal.n ? (cal.hit>=0.5?"good":"bad") : "");
+  h += tile("Path error", cal.n ? (cal.mae*100).toFixed(2)+"%" : "—", cal.n ? "bias "+(cal.correction*100>=0?"+":"")+(cal.correction*100).toFixed(3)+"%" : "", "");
+  h += tile("Wrong candles", cal.totalWrong||0, "stored for learning", "");
+  h += tile("Model snapshots", snapCal.n ? Math.round(snapCal.hit*100)+"%" : "—", snapCal.n ? snapCal.n+" snapshots" : "none yet", snapCal.n?(snapCal.hit>=0.5?"good":"bad"):"");
+  h += tile("Saved windows", usable+"/"+WH2.rows.length, "with price paths", "");
+  h += tile("Forecast trust", cal.n ? Math.round((cal.trust==null?0.7:cal.trust)*100)+"%" : "—", cal.n && cal.hit*100 < (+ST.fcTrustMin||50) ? "distrusted — shrunk to model" : "earned from graded calls", cal.n ? (cal.hit>=0.5?"good":"bad") : "");
+  h += tile("Worker API", window.__lpQuotaUntil && Date.now()<window.__lpQuotaUntil ? "local-only" : "online", window.__lpQuotaUntil && Date.now()<window.__lpQuotaUntil ? "Cloudflare limit, auto-retry" : "quotes/sync available", window.__lpQuotaUntil && Date.now()<window.__lpQuotaUntil ? "bad" : "good");
+  return h + '</div>';
 }
 
 function histStatus() {
@@ -1817,11 +1864,11 @@ function sendWebhook(content, dryRun) {
   };
   if (dryRun) {
     fetch(PROF.webhookUrl, {method: "POST", headers: {"Content-Type": "application/json"}, body: payload})
-      .then(r => done(r.ok, r.ok ? "Test webhook sent" : "Webhook HTTP " + r.status))
+      .then(r => done(r.ok, r.ok ? "Test webhook sent" : window.__lpErr(r.status, "Webhook")))
       .catch(() => done(false, "Webhook blocked (CORS/network)"));
   } else {
     fetch(PROF.webhookUrl, {method: "POST", headers: {"Content-Type": "application/json"}, body: payload})
-      .then(r => done(r.ok, r.ok ? "Configured (local)" : "Webhook HTTP " + r.status))
+      .then(r => done(r.ok, r.ok ? "Configured (local)" : window.__lpErr(r.status, "Webhook")))
       .catch(() => done(false, "Webhook blocked (CORS/network)"));
   }
 }
@@ -1971,7 +2018,7 @@ function ui(now) {
   samplePaths(m, now);
   try {
     refreshWindowPrediction();
-    const pe = $("#predictionStatus"); if (pe) pe.textContent = predictionStatusText();
+    const pe = $("#predictionStatus"); if (pe) pe.innerHTML = predictionStatusHTML();
     const latestGraded = [...PRED_HIST].reverse().find((f) => f.res && f.res.candleErrs && f.res.candleErrs.some(Number.isFinite));
     const curErrs = latestGraded ? latestGraded.res.candleErrs : null;
     const wrong = wrongCandleCount(curErrs);
@@ -2760,7 +2807,7 @@ function draw() {
   const cb = $("#s_bgOn"), st = $("#s_bgStat"); if (!cb || !st) return;
   const tk = () => (localStorage.getItem("btc15_rec_token") || "").trim();
   const api = (path, o = {}) => fetch("/api/bg/" + path, Object.assign({headers:{Authorization:"Bearer "+tk(),"Content-Type":"application/json"}},o))
-    .then(r => r.json().then(j => { if (!r.ok) throw new Error(j.error || "Error " + r.status); return j; }));
+    .then(r => r.json().then(j => { if (!r.ok) throw new Error(j.error || window.__lpErr(r.status, "Background trader")); return j; }));
   const cfg = () => ({
     enabled: cb.checked, mode: ST.autoMode === "free" ? "free" : "signal",
     stake: parseFloat(($("#stake")||{}).value) || 10, stakePct: +ST.autoStakePct || 0,
@@ -3523,7 +3570,7 @@ if ($("#exportForecast")) $("#exportForecast").onclick = () => {
 (function recorder() {
   const TK = "btc15_rec_token", st = $("#s_rstat");
   const api = (p, o = {}) => fetch("/api/" + p, Object.assign({headers: {Authorization: "Bearer " + (localStorage.getItem(TK) || ""), "Content-Type": "application/json"}}, o))
-    .then((r) => { if (!r.ok) throw new Error(r.status === 401 ? "Wrong token" : r.status === 404 ? "Recorder not available on this address" : "Error " + r.status); return r.json(); });
+    .then((r) => { if (!r.ok) throw new Error(r.status === 401 ? "Wrong token" : r.status === 404 ? "Recorder not available on this address" : window.__lpErr(r.status, "Recorder")); return r.json(); });
   async function refresh() {
     try { const s = await api("status"); $("#s_rec").checked = s.on; st.textContent = (s.on ? "Recording" : "Off") + " · " + s.windows + " windows saved" + (s.lastTick ? " · last price " + new Date(s.lastTick * 1000).toLocaleTimeString() : ""); }
     catch (e) { st.textContent = e.message; }
@@ -3727,7 +3774,7 @@ async function askAI(manual) {
         ]
       })
     });
-    if (!res.ok) throw new Error("HTTP " + res.status);
+    if (!res.ok) throw new Error(window.__lpErr(res.status, "AI provider"));
     const data = await res.json();
     const raw = (data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || "";
     const match = raw.match(/\{[\s\S]*\}/);
@@ -3766,7 +3813,7 @@ async function callAIViaWorker(m, now) {
     });
     if (!res.ok) {
       const txt = await res.text();
-      return {err: res.status === 0 ? "Network error" : res.status === 522 ? "Worker busy" : "HTTP " + res.status + ": " + (txt || "")};
+      return {err: res.status === 0 ? "Network error — couldn't reach server" : window.__lpErr(res.status, "AI proxy") + (txt ? " — " + txt.slice(0,120) : "")};
     }
     const data = await res.json();
     // Normalize path if the worker returned it under a different key or as strings.
@@ -3848,7 +3895,7 @@ setInterval(() => { const now = nowS(); const candleAge = now - lastCandleFetch;
 // ---- Kalshi LIVE panel (real money; the worker holds the key and enforces the limits) ----
 (function kalshiDemoUI() {
   const cb = $("#s_kdemo"), st = $("#s_kstat"), kb = $("#s_kkill"), lk = $("#s_klink"); if (lk) { lk.checked = !!ST.kLinkBal; lk.onchange = () => { ST.kLinkBal = lk.checked; saveST(); if (lk.checked) check(); }; } if (!cb) return;
-  const tk = () => (localStorage.getItem("btc15_rec_token") || "").trim(), api = (p, o = {}) => fetch("/api/klive/" + p, Object.assign({headers: {Authorization: "Bearer " + tk(), "Content-Type": "application/json"}}, o)).then(async (r) => { const t = await r.text(); let j = {}; try { j = JSON.parse(t); } catch (e) {} if (!r.ok) throw new Error(j.error || (r.status === 401 ? "Unauthorized — access token missing/wrong. Set it in Settings → Recorder to match your Worker TOKEN secret." : t.slice(0, 120) || "Error " + r.status)); return j; });
+  const tk = () => (localStorage.getItem("btc15_rec_token") || "").trim(), api = (p, o = {}) => fetch("/api/klive/" + p, Object.assign({headers: {Authorization: "Bearer " + tk(), "Content-Type": "application/json"}}, o)).then(async (r) => { const t = await r.text(); let j = {}; try { j = JSON.parse(t); } catch (e) {} if (!r.ok) throw new Error(j.error || (r.status === 401 ? "Unauthorized — access token missing/wrong. Set it in Settings → Recorder to match your Worker TOKEN secret." : window.__lpErr(r.status, "Kalshi API"))); return j; });
   let killed = false;
   const rt = $("#realToggle");
   const paint = () => { if (!rt) return; const on = !!ST.kDemo; rt.textContent = on ? (killed ? "REAL · STOPPED" : "REAL MONEY") : "PAPER"; rt.style.color = on ? "#ff5a5f" : ""; rt.setAttribute("aria-pressed", on); cb.checked = on; };

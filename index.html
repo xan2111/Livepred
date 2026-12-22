@@ -9,8 +9,8 @@
 <link rel="icon" href="icon-192.png" type="image/png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="styles.css?v=20261222ab">
-<link rel="stylesheet" href="qol.css?v=20261222ab">
+<link rel="stylesheet" href="styles.css?v=20261222ah">
+<link rel="stylesheet" href="qol.css?v=20261222ah">
 </head>
 <body>
 <div id="shell">
@@ -23,6 +23,7 @@
       <button class="nav-btn" data-view="trade">Trade</button>
       <button class="nav-btn" data-view="journal">Journal</button>
       <button class="nav-btn" data-view="plugins">Plugins</button>
+      <button class="nav-btn" data-view="settings">Settings</button>
       <button class="nav-btn" data-view="account">Account</button>
     </nav>
     <div class="hr">
@@ -222,8 +223,14 @@
           <div id="whale"><div class="empty">Waiting for the live trade stream&hellip;</div></div>
         </div>
 
-        <details class="card" id="settingsCard">
-          <summary>Settings</summary>
+      </div>
+    </div>
+    <div class="foot">Paper trading by default &middot; optional Kalshi LIVE mirror is real money and off by default &middot; not financial advice.</div>
+  </section>
+
+  <section id="view-settings" class="view">
+        <div class="card" id="settingsCard">
+          <div class="sec-h"><div><div class="sec-t">Settings</div><div class="sec-s">All app, trading, forecast and API settings</div></div></div>
           <div class="set">
             <div class="set-g">Data feeds</div>
             <label class="srow"><span>Kalshi support feed<small>Optional = use Kalshi when reachable, otherwise Coinbase/model keeps the app running. Required = wait for fresh Kalshi quotes before buying. Off = Coinbase/model only.</small></span>
@@ -432,10 +439,7 @@
               <button id="reset" type="button">Reset paper account</button>
             </div>
           </div>
-        </details>
-      </div>
-    </div>
-    <div class="foot">Paper trading by default &middot; optional Kalshi LIVE mirror is real money and off by default &middot; not financial advice.</div>
+        </div>
   </section>
 
   <!-- ==================== VIEW 3: JOURNAL & ANALYTICS ==================== -->
@@ -648,6 +652,7 @@
   <button class="nav-m-btn" data-view="trade"><span class="ico">📈</span>Trade</button>
   <button class="nav-m-btn" data-view="journal"><span class="ico">📓</span>Journal</button>
   <button class="nav-m-btn" data-view="plugins"><span class="ico">🔌</span>Plugins</button>
+  <button class="nav-m-btn" data-view="settings"><span class="ico">⚙️</span>Settings</button>
   <button class="nav-m-btn" data-view="account"><span class="ico">👤</span>Account</button>
 </nav>
 
@@ -722,8 +727,8 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=20261222ab"></script>
-<script src="qol.js?v=20261222ab"></script>
+<script src="app.js?v=20261222ah"></script>
+<script src="qol.js?v=20261222ah"></script>
 <script>
 /* Modules panel show/hide (tablet and up) */
 (function () {

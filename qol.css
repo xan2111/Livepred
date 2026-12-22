@@ -86,3 +86,10 @@ html[data-theme="light"] .nav-mobile,html[data-theme="light"] .topbar{background
 @media(max-width:1099px){.cz{position:static!important;justify-content:flex-end;margin:6px 0}}
 #ranges{flex-wrap:wrap;gap:6px}
 #ranges button{flex:1 0 auto;white-space:nowrap;border-radius:12px}
+
+.fc-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:8px;margin:8px 0}
+.fc-tile{background:var(--card,#161b26);border:1px solid var(--border,#262d3d);border-radius:12px;padding:8px 10px;min-width:0}
+.fc-lab{font-size:10px;letter-spacing:.06em;text-transform:uppercase;opacity:.65}
+.fc-val{font-size:17px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fc-sub{font-size:11px;opacity:.7}
+.fc-tile.good .fc-val{color:#2ecc71}.fc-tile.bad .fc-val{color:#ff5c5c}

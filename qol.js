@@ -271,6 +271,164 @@ function tabGuard(){
   }catch(e){}};
   beat();setInterval(beat,3000);
 }
-function init(){tabGuard();buildDock();buildSettingsQoL();buildAdmin();buildPresetsColors();buildMedia();applyFit();}
+function init(){tabGuard();buildDock();buildSettingsQoL();buildSettingsOverhaul();buildAdmin();buildPresetsColors();buildMedia();applyFit();}
 if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",init);else init();
 })();
+
+/* ---------- Settings overhaul: presets, validate+save, import/export ---------- */
+const LP_PRESETS={
+ conservative:{label:"Conservative (safe default)",set:{autoMode:"signal",minEdge:6,autoMinPw:58,autoMax:2,maxOpenPos:2,activeTradeLimitOn:true,tradeCooldownOn:true,autoCooldown:60,autoMinLeft:120,autoDip:1,autoSL:8,autoTP:8,autoTrail:5,autoTrailSteps:2,dailyLossOn:true,dailyLossLimit:25,lossStreakN:2,lossStreakMin:20,kalshiMode:"optional"}},
+ balanced:{label:"Balanced",set:{autoMode:"signal",minEdge:4,autoMinPw:55,autoMax:3,maxOpenPos:3,activeTradeLimitOn:true,tradeCooldownOn:true,autoCooldown:45,autoMinLeft:90,autoDip:1,autoSL:8,autoTP:8,autoTrail:5,autoTrailSteps:3,dailyLossOn:true,dailyLossLimit:40,lossStreakN:2,lossStreakMin:15,kalshiMode:"optional"}},
+ aggressive:{label:"Aggressive",set:{autoMode:"signal",minEdge:3,autoMinPw:52,autoMax:6,maxOpenPos:6,activeTradeLimitOn:true,tradeCooldownOn:true,autoCooldown:20,autoMinLeft:60,autoDip:0,autoSL:10,autoTP:12,autoTrail:6,autoTrailSteps:3,dailyLossOn:true,dailyLossLimit:75,lossStreakN:3,lossStreakMin:10,kalshiMode:"optional"}},
+ small8:{label:"Small balance ($8)",set:{autoMode:"signal",minEdge:5,autoMinPw:58,autoMax:1,maxOpenPos:1,activeTradeLimitOn:true,tradeCooldownOn:true,autoCooldown:60,autoMinLeft:120,autoDip:1,autoStakePct:12,autoSL:10,autoTP:10,autoTrail:6,autoTrailSteps:2,dailyLossOn:true,dailyLossLimit:2,lossStreakN:2,lossStreakMin:30,kalshiMode:"optional"}},
+ scalp:{label:"Scalper (quick exits)",set:{autoMode:"signal",minEdge:3.5,autoMinPw:54,autoMax:6,maxOpenPos:4,autoCooldown:15,autoMinLeft:90,autoSL:5,autoTP:5,autoTrail:3,autoTrailSteps:3,dailyLossOn:true,dailyLossLimit:40}},
+ hold:{label:"Hold to settlement",set:{autoMode:"signal",minEdge:5,autoMinPw:57,autoMax:2,maxOpenPos:2,autoCooldown:60,autoMinLeft:180,autoSL:0,autoTP:0,autoTrail:0,dailyLossOn:true,dailyLossLimit:30}},
+ forecast:{label:"Forecast-focused",set:{showForecaster:true,showWrongCandles:true,learnCandles:true,wcThreshold:0.03,useHist:true,useCalib:true,aiBlendPath:true,patBlend:true,ghost:true}},
+ minimal:{label:"Minimal / clean screen",set:{showCalls:true,showTell:false,showBoard:false,showWhale:false,showCoach:false,showAI:false,compactMod:true}},
+};
+function lpValidateSettings(){
+  const issues=[],fixes=[];const num=(k,lo,hi)=>{const v=+ST[k];if(!isFinite(v)){issues.push(k+" is not a number");return;}
+    if(v<lo||v>hi){ST[k]=Math.min(hi,Math.max(lo,v));fixes.push(k+" clamped to "+ST[k]);}};
+  num("minEdge",0,25);num("autoMax",1,12);num("autoCooldown",0,600);num("autoMinLeft",0,840);num("autoMinPw",0,95);
+  num("autoStakePct",0,50);num("autoSL",0,90);num("autoTP",0,90);num("autoTrail",0,90);num("dailyLossLimit",0,100000);
+  num("maxOpenPos",0,50);num("lossStreakN",0,20);num("lossStreakMin",0,1440);num("wcThreshold",0.005,0.5);num("startBal",1,1000000);
+  if(ST.autoMode==="free")issues.push("Free-fire mode is ON — it bets with no entry conditions. Paper-test only.");
+  if(ST.minEdge<2&&ST.autoMode!=="free")issues.push("Min edge under 2¢ — fees will likely eat the edge.");
+  if(ST.autoMinPw>0&&ST.autoMinPw<50)issues.push("Min win chance under 50% — bot can buy likely losers.");
+  if(ST.activeTradeLimitOn&&ST.maxOpenPos>0&&ST.autoMax>ST.maxOpenPos)issues.push("Auto bets/window ("+ST.autoMax+") exceeds max open ("+ST.maxOpenPos+") — open cap wins.");
+  if(!ST.dailyLossOn)issues.push("Daily loss limit is OFF — no automatic stop on a bad day.");
+  if(ST.autoStakePct>20)issues.push("Stake "+ST.autoStakePct+"% of balance per bet is very aggressive.");
+  if(ST.kalshiMode==="required")issues.push("Kalshi feed = Required — buys pause whenever Kalshi/Cloudflare is down (like the 429 limit). Optional is safer.");
+  if(ST.autoSL>0&&ST.autoTP>0&&ST.autoSL>ST.autoTP*2)issues.push("Stop-loss much bigger than take-profit — risk/reward is upside down.");
+  if(window.__lpQuotaUntil&&Date.now()<window.__lpQuotaUntil)issues.push("Cloudflare limit active — Worker features paused, local-only mode until retry succeeds.");
+  return{issues,fixes};
+}
+function buildSettingsOverhaul(){
+  const card=$("#settingsCard .set");if(!card||$("#lpSetOverhaul"))return;
+  const box=document.createElement("div");box.id="lpSetOverhaul";
+  box.innerHTML=`<div class="set-g">Presets, save &amp; backup</div>
+  <label class="srow"><span>Preset<small>Applies trading/forecast values, then check + save below. Auto trader stays as-is.</small></span>
+  <select id="lpPresetSel"><option value="">Choose preset…</option>${Object.entries(LP_PRESETS).map(([k,v])=>`<option value="${k}">${v.label}</option>`).join("")}</select></label>
+  <div class="qol-bar"><button type="button" id="lpSaveCheck">✓ Check &amp; save settings</button>
+  <button type="button" id="lpExportSet">Export settings</button>
+  <label class="btn-sec" style="cursor:pointer">Import settings<input type="file" accept=".json,application/json" hidden id="lpImportSet"></label></div>
+  <div id="lpSetReport" class="tiny" style="white-space:pre-line;margin-top:6px"></div>`;
+  card.prepend(box);
+  const report=(issues,fixes,head)=>{const el=$("#lpSetReport");
+    el.textContent=head+(fixes.length?"\nFixed: "+fixes.join("; "):"")+(issues.length?"\n⚠ "+issues.join("\n⚠ "):"\nNo hiccups found.");};
+  $("#lpPresetSel").onchange=e=>{const p=LP_PRESETS[e.target.value];if(!p)return;
+    Object.assign(ST,p.set);const r=lpValidateSettings();saveST();
+    report(r.issues,r.fixes,"Preset applied: "+p.label+" — saved. Reloading to refresh controls…");
+    setTimeout(()=>location.reload(),900);};
+  $("#lpSaveCheck").onclick=()=>{const r=lpValidateSettings();saveST();
+    report(r.issues,r.fixes,"Settings checked & saved ✓");};
+  $("#lpExportSet").onclick=()=>{const clean={...ST};delete clean.bgUrl;
+    const blob=new Blob([JSON.stringify({app:"Livepred",kind:"settings",exportedAt:new Date().toISOString(),settings:clean},null,2)],{type:"application/json"});
+    const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="livepred-settings.json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);};
+  $("#lpImportSet").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!f)return;
+    try{const j=JSON.parse(await f.text());const src=j.settings||j;let n=0;
+      for(const k of Object.keys(ST)){if(k in src&&typeof src[k]===typeof ST[k]){ST[k]=src[k];n++;}}
+      if(!n)throw new Error("No recognized settings in that file");
+      const r=lpValidateSettings();saveST();
+      report(r.issues,r.fixes,"Imported "+n+" settings — saved. Reloading…");
+      setTimeout(()=>location.reload(),900);
+    }catch(err){$("#lpSetReport").textContent="Import failed: "+err.message;}};
+}
+
+/* ---------- All-systems pack: settings, backtest, journal tiles, budget, settle avg, alerts ---------- */
+(function(){
+  // request budget meter
+  const realFetch=window.fetch.bind(window);
+  window.fetch=function(input,opts){try{const u=String((input&&input.url)||input);
+    if(u.startsWith("/api/")){const k="lp_req_"+new Date().toISOString().slice(0,10);
+      localStorage.setItem(k,String((+localStorage.getItem(k)||0)+1));}}catch(e){}
+    return realFetch(input,opts);};
+  window.__lpReqToday=()=>+localStorage.getItem("lp_req_"+new Date().toISOString().slice(0,10))||0;
+})();
+function lpSystemsSettings(){
+  const card=$("#settingsCard .set");if(!card||$("#lpSystems"))return;
+  const box=document.createElement("div");box.id="lpSystems";
+  const tog=(k,label,sub)=>`<label class="srow"><span>${label}<small>${sub}</small></span><input type="checkbox" class="sw" data-lpset="${k}" ${ST[k]?"checked":""}></label>`;
+  const num=(k,label,sub,step)=>`<label class="srow"><span>${label}<small>${sub}</small></span><input type="number" step="${step||1}" data-lpnum="${k}" value="${ST[k]}" style="width:90px"></label>`;
+  box.innerHTML=`<div class="set-g">Forecast overhaul &amp; systems</div>
+  ${tog("fcTrustGate","Forecast trust gate","Shrink forecast toward model when graded direction is weak")}
+  ${num("fcTrustMin","Trust threshold %","Below this direction accuracy, forecast is distrusted")}
+  ${tog("fcEnsemble","Forecast ensemble","Blend bootstrap with flat/no-change by trust; cap end move at 2.5σ")}
+  ${tog("leaderPoll","Leader-only Kalshi polling","Only leader tab polls Worker; other tabs use model quotes")}
+  ${tog("reqBudgetOn","Request budget meter","Count Worker /api calls today (Plugins tile)")}
+  ${tog("settleAvg","Settlement-average tracker","Show running 60s average in final minute (Kalshi settlement)")}
+  ${tog("alertsOn","Price alerts","Browser notifications (needs permission)")}
+  ${tog("alertStrike","Alert: strike cross","Notify when price crosses strike")}
+  ${tog("alertFlip","Alert: forecast flip","Notify when forecast direction flips")}
+  ${num("backtestStake","Backtest stake $","Stake per simulated bet in Journal backtest")}
+  <div class="qol-bar"><button type="button" id="lpNotifBtn">Enable notifications</button></div>`;
+  card.prepend(box);
+  box.querySelectorAll("[data-lpset]").forEach(el=>el.onchange=()=>{ST[el.dataset.lpset]=el.checked;saveST();});
+  box.querySelectorAll("[data-lpnum]").forEach(el=>el.onchange=()=>{ST[el.dataset.lpnum]=+el.value;saveST();});
+  const nb=$("#lpNotifBtn");if(nb)nb.onclick=()=>{if(window.Notification)Notification.requestPermission();};
+}
+function lpBacktest(){
+  const host=$("#view-journal");if(!host||$("#lpBacktest"))return;
+  const card=document.createElement("div");card.className="card";card.id="lpBacktest";
+  card.innerHTML=`<div class="sec-h"><div><div class="sec-t">Backtest &amp; analytics</div><div class="sec-s">Replayed on your saved windows, locally. Simplified: minute-5 momentum entry at model price, fees included.</div></div></div>
+  <div class="qol-bar"><button type="button" id="lpBtRun">Run backtest (all presets)</button></div>
+  <div id="lpBtOut" class="tiny" style="white-space:pre-line;margin-top:6px"></div><div id="lpJournalTiles"></div>`;
+  host.prepend(card);
+  $("#lpBtRun").onclick=()=>{
+    const rows=(typeof WH2!=="undefined"?WH2.rows:[]).filter(w=>Array.isArray(w.path)&&w.path.filter(v=>v!=null).length>=12&&w.strike>0&&w.end>0);
+    const stake=+ST.backtestStake||10, out=[];
+    for(const [name,p] of Object.entries(LP_PRESETS)){
+      const minEdge=(p.set.minEdge||4)/100, minPw=(p.set.autoMinPw||55)/100;
+      let n=0,wins=0,pnl=0,peak=0,dd=0,bal=0;
+      for(const w of rows){const p5=w.path[5];if(p5==null)continue;
+        const move=(p5-w.strike)/w.strike, pw=Math.min(0.92,Math.max(0.08,0.5+move*220));
+        const side=pw>=0.5?1:0, prob=side?pw:1-pw, price=Math.min(0.95,Math.max(0.05,prob-0.02));
+        if(prob<minPw||prob-price<minEdge)continue;
+        const contracts=Math.max(1,Math.floor(stake/price)), cost=contracts*price, fee=contracts*0.07*price*(1-price);
+        const win=(w.end>=w.strike?1:0)===side; n++; if(win)wins++;
+        pnl+=win?contracts-cost-fee:-cost-fee; bal=pnl; peak=Math.max(peak,bal); dd=Math.min(dd,bal-peak);}
+      out.push(`${p.label}: ${n} bets · ${n?Math.round(wins/n*100):0}% win · P&L $${pnl.toFixed(2)} · max drawdown $${dd.toFixed(2)}`);
+    }
+    $("#lpBtOut").textContent=rows.length?("Windows replayed: "+rows.length+"\n"+out.join("\n")):"No saved windows with paths yet — import or sync windows first.";
+    lpJournalTiles();
+  };
+  lpJournalTiles();
+}
+function lpJournalTiles(){
+  const host=$("#lpJournalTiles");if(!host)return;
+  let trades=[];try{const W=JSON.parse(localStorage.getItem("btc15_wallets_v1")||"{}");
+    Object.values(W).forEach(w=>{if(w&&Array.isArray(w.trades))trades=trades.concat(w.trades);});}catch(e){}
+  const closed=trades.filter(t=>t&&(t.pnl!=null||t.profit!=null));
+  const pnl=t=>+(t.pnl??t.profit??0);
+  const agg=list=>({n:list.length,w:list.filter(t=>pnl(t)>0).length,p:list.reduce((s,t)=>s+pnl(t),0)});
+  const all=agg(closed),up=agg(closed.filter(t=>/up|yes/i.test(t.side||""))),dn=agg(closed.filter(t=>/down|no/i.test(t.side||"")));
+  const auto=agg(closed.filter(t=>t.auto)),man=agg(closed.filter(t=>!t.auto));
+  const tile=(l,a)=>`<div class="fc-tile"><div class="fc-lab">${l}</div><div class="fc-val">${a.n?Math.round(a.w/a.n*100)+"%":"—"}</div><div class="fc-sub">${a.n} trades · $${a.p.toFixed(2)}</div></div>`;
+  host.innerHTML=`<div class="fc-grid">${tile("All closed",all)}${tile("UP bets",up)}${tile("DOWN bets",dn)}${tile("Auto",auto)}${tile("Manual",man)}
+  <div class="fc-tile"><div class="fc-lab">Worker requests today</div><div class="fc-val">${window.__lpReqToday?window.__lpReqToday():0}</div><div class="fc-sub">this device, /api calls</div></div></div>`;
+}
+function lpSettleAlerts(){
+  if(window.__lpSettleInit)return;window.__lpSettleInit=1;
+  const samples=[];let lastSide=null,lastFc=null;
+  setInterval(()=>{try{
+    if(typeof S==="undefined"||!S.price)return;
+    samples.push({t:Date.now(),p:S.price});while(samples.length&&Date.now()-samples[0].t>60000)samples.shift();
+    const avg=samples.reduce((s,x)=>s+x.p,0)/Math.max(samples.length,1);
+    let el=$("#lpSettleAvg");
+    if(ST.settleAvg!==false&&S.close&&S.close-nowS()<90){
+      if(!el){el=document.createElement("div");el.id="lpSettleAvg";el.className="tiny";
+        const host=$("#predictionStatus");if(host)host.after(el);}
+      el.textContent="Settlement 60s average: $"+avg.toLocaleString(undefined,{maximumFractionDigits:2})+" vs strike $"+(S.strike||0).toLocaleString(undefined,{maximumFractionDigits:2})+" — "+(avg>=(S.strike||0)?"UP":"DOWN")+" settling";
+    }else if(el)el.textContent="";
+    if(ST.alertsOn&&window.Notification&&Notification.permission==="granted"){
+      const side=S.strike?(S.price>=S.strike?"UP":"DOWN"):null;
+      if(ST.alertStrike&&lastSide&&side&&side!==lastSide)new Notification("Livepred: strike cross",{body:"Price crossed strike — now "+side});
+      if(side)lastSide=side;
+      const fc=(typeof PRED!=="undefined"&&PRED&&PRED.candles&&PRED.candles[14])?(PRED.candles[14].c>=PRED.anchor?"UP":"DOWN"):null;
+      if(ST.alertFlip&&lastFc&&fc&&fc!==lastFc)new Notification("Livepred: forecast flip",{body:"Forecast now "+fc});
+      if(fc)lastFc=fc;
+    }
+  }catch(e){}},2000);
+}
+const __lpInitSystems=()=>{lpSystemsSettings();lpBacktest();lpSettleAlerts();};
+if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",__lpInitSystems);else __lpInitSystems();
