@@ -386,7 +386,9 @@ function forecastCalibration() {
   // Learn from preserved forecasts: correct repeated end bias, and shrink the path
   // when direction calls have been weak. Weight grows with graded sample size.
   const weight = n / (n + 8);
-  const shrink = n >= 5 ? clamp(1 - weight * (1 - clamp(0.85 + 0.6 * (hit - 0.5), 0.7, 1.05)), 0.7, 1.05) : 1;
+  const hitShrink = clamp(0.85 + 0.6 * (hit - 0.5), 0.7, 1.0);
+  const maeShrink = clamp(1 - mae * 70, 0.55, 1.0);
+  const shrink = n >= 5 ? clamp(1 - weight * (1 - hitShrink * maeShrink), 0.45, 1.0) : 1;
   // Candle-level learning: at minute i the forecast has, on average, been off by
   // perCandle[i] percent (signed). Target cumulative log-shift that cancels it, weighted
   // by sample size and capped so a single outlier window cannot whip the curve around.
@@ -439,12 +441,23 @@ function buildWindowPrediction(start, anchor) {
   // Compare the current window's observed partial path to historical opening segments.
   const livePath = S.open != null ? pathOf(S.open) : null;
   const liveRet = livePath ? livePath.map(v => v == null ? null : Math.log(v / (livePath.find(x => x != null) || anchor))) : null;
+  const liveVol0 = Math.max(SIG()*Math.sqrt(60), 0.00002);
+  const recent = (mins) => { const cs = S.candles.filter(c => c[0] + 60 <= nowS()).slice(-mins); return cs.length >= 2 ? Math.log(cs[cs.length-1][2] / cs[0][1]) : 0; };
+  const mom5 = recent(5), mom15 = recent(15);
   const scored = usable.map(x => {
     let err = 0, n = 0;
     if (liveRet) for (let i = 1; i < Math.min(6, liveRet.length, x.ret.length); i++) if (liveRet[i] != null) { err += (liveRet[i] - x.ret[i]) ** 2; n++; }
-    return {ret:x.ret, score:n ? err/n : 0.000001, close:x.w.close};
-  }).sort((a,b) => a.score-b.score || b.close-a.close).slice(0, Math.min(18, usable.length));
-  const weights = scored.map(x => 1 / Math.max(x.score, 1e-7));
+    const pathErr = n ? err/n : 0.000001;
+    const histVol = Math.sqrt(x.ret.slice(1).reduce((a,v,i)=>a+(v-x.ret[i])**2,0)/15);
+    const volErr = (Math.log(Math.max(histVol,0.00002)/liveVol0) * 0.0004) ** 2;
+    const momErr = ((x.ret[5]-mom5)*0.35)**2 + ((x.ret[15]-mom15)*0.2)**2;
+    const ageDays = Math.max(0,(nowS()-x.w.close)/86400);
+    return {ret:x.ret, score:pathErr + volErr + momErr + ageDays*1e-9, close:x.w.close};
+  }).sort((a,b) => a.score-b.score || b.close-a.close).slice(0, Math.min(32, usable.length));
+  const medScore = scored.length ? scored[Math.floor(scored.length/2)].score : 0.000001;
+  let weights = scored.map(x => Math.exp(-x.score / Math.max(medScore, 1e-9)));
+  const wTotal = weights.reduce((a,b)=>a+b,0) || 1;
+  weights = weights.map(w => Math.min(w, wTotal * 0.25));
   const sw = weights.reduce((a,b)=>a+b,0), curve = [];
   for (let i=0;i<16;i++) {
     let v=0, wt=0;
@@ -496,9 +509,13 @@ function buildWindowPrediction(start, anchor) {
   const liveVol = Math.max(SIG()*Math.sqrt(60), 0.00002);
   const scale = clamp(liveVol / Math.max(histVol, 0.00002), 0.55, 1.8);
   const cal = forecastCalibration();
+  const dispersion0 = scored.reduce((a,x)=>a+x.score,0)/Math.max(scored.length,1);
+  let confidence0 = clamp((usable.length/80)*Math.exp(-dispersion0*2e7),0.12,0.72);
+  if (cal.n >= 5) confidence0 = clamp(confidence0 * clamp(0.7 + 0.6 * cal.hit, 0.7, 1.15), 0.08, 0.72);
+  const confShrink = 0.45 + 0.55 * clamp(confidence0 / 0.72, 0, 1);
   const candles=[]; let prev=anchor, cumFix = 0;
   for(let i=0;i<15;i++) {
-    const raw = (curve[i+1]-curve[i])*scale*cal.shrink + cal.correction/15;
+    const raw = (curve[i+1]-curve[i])*scale*cal.shrink*confShrink + cal.correction/15;
     // Per-candle learned cumulative log-shift (in %/100). Apply only the delta since the
     // previous candle so each minute is nudged toward where history actually landed.
     const target = cal.perCandle && Number.isFinite(cal.perCandle[i]) ? cal.perCandle[i] : 0;
@@ -509,9 +526,7 @@ function buildWindowPrediction(start, anchor) {
     const high = Math.max(prev,close)*Math.exp(spread), low = Math.min(prev,close)*Math.exp(-spread);
     candles.push({t:start+i*60,o:prev,c:close,h:high,l:low}); prev=close;
   }
-  const dispersion = scored.reduce((a,x)=>a+x.score,0)/scored.length;
-  let confidence = clamp((usable.length/80)*Math.exp(-dispersion*2e7),0.12,0.72);
-  if (cal.n >= 5) confidence = clamp(confidence * clamp(0.7 + 0.6 * cal.hit, 0.7, 1.15), 0.08, 0.72);
+  let confidence = confidence0;
   // Slight confidence bump when AI path agreed with the bootstrap end direction.
   if (aiBlendUsed && AI.last && AI.last.call !== "WAIT") {
     const bootDirUp = (candles[14].c >= anchor);
@@ -524,8 +539,8 @@ function buildWindowPrediction(start, anchor) {
       ? ("historical-window bootstrap + AI path blend (" + Math.round(aiBlendW * 100) + "%)")
       : ("historical-window bootstrap + AI direction tilt (" + Math.round(aiBlendW * 100) + "%)");
   }
-  return {for:start, created:nowS(), anchor, candles, sample:usable.length, neighbors:scored.length,
-    confidence, cal, method, aiBlend: aiBlendUsed ? {mode: aiBlendMode, weight: aiBlendW, call: AI.last && AI.last.call, conf: AI.last && AI.last.confidence} : null};
+  return {for:start, created:nowS(), updated:nowS(), anchor, candles, sample:usable.length, neighbors:scored.length,
+    confidence, cal, confShrink, method, aiBlend: aiBlendUsed ? {mode: aiBlendMode, weight: aiBlendW, call: AI.last && AI.last.call, conf: AI.last && AI.last.confidence} : null};
 }
 function scoreWindowPrediction(actualStart) {
   const f = PRED_HIST.find(x => x.for === actualStart); if (!f || f.res) return false;
@@ -580,19 +595,57 @@ function ensureCurrentForecast() {
   PRED_HIST = dedupeForecasts(PRED_HIST.concat([partial])); savePH();
   return partial;
 }
+let lastPathBackfill = 0;
+function backfillWindowPaths() {
+  const now = nowS(); if (now - lastPathBackfill < 300 || !S.candles.length) return 0;
+  lastPathBackfill = now;
+  const byTime = new Map(S.candles.map(c => [c[0], c]));
+  let filled = 0;
+  for (const w of WH2.rows) {
+    if (Array.isArray(w.path) && w.path.filter(v => v != null).length >= 12) continue;
+    const open = w.open || (w.close - 900), path = [];
+    for (let i=0;i<16;i++) { const c = byTime.get(open + i*60); path.push(c ? (i === 0 ? c[1] : c[2]) : null); }
+    if (path.filter(v => v != null).length >= 12) { w.path = path; w.pathSrc = "coinbase-candles"; histSave(w); filled++; }
+  }
+  return filled;
+}
+let LIVE_REMAINDER = null, lastRemainderAt = 0;
+function liveRemainderForecast() {
+  const now = nowS();
+  if (S.open == null || S.close == null || S.price == null || S.close - now < 180) return null;
+  if (LIVE_REMAINDER && LIVE_REMAINDER.for === S.open && now - lastRemainderAt < 60) return LIVE_REMAINDER;
+  const minuteStart = Math.floor(now / 60) * 60;
+  const full = buildWindowPrediction(minuteStart, S.price);
+  if (!full) return null;
+  const candles = full.candles.filter(c => c.t >= minuteStart && c.t < S.close);
+  if (candles.length < 3) return null;
+  LIVE_REMAINDER = Object.assign({}, full, {for:S.open, anchor:S.price, candles, partial:true, liveOnly:true,
+    method:"live remainder forecast (not preserved, not graded)"});
+  lastRemainderAt = now;
+  return LIVE_REMAINDER;
+}
 function refreshWindowPrediction() {
   if (S.close == null || S.price == null) return;
   scorePastForecasts();
+  backfillWindowPaths();
   if (WH2.rows.length < 8) return;
   ensureCurrentForecast();
-  if (PRED && PRED.for === S.close) {
-    if (!PRED_HIST.some((f) => f.for === PRED.for)) { PRED_HIST = dedupeForecasts(PRED_HIST.concat([PRED])); savePH(); }
+  liveRemainderForecast();
+  const now = nowS(), lockAt = S.close - 30;
+  const existingNext = PRED_HIST.find((f) => f.for === S.close && !f.partial);
+  const current = (PRED && PRED.for === S.close) ? PRED : existingNext;
+  if (current && (current.lockedAt || now >= lockAt)) {
+    if (!current.lockedAt) { current.lockedAt = now; PRED_HIST = dedupeForecasts(PRED_HIST.filter(f => f.for !== current.for).concat([current])); savePH(); }
+    PRED = current; try { localStorage.setItem(PRED_KEY, JSON.stringify(PRED)); } catch (e) {}
     return;
   }
-  const existingNext = PRED_HIST.find((f) => f.for === S.close && !f.partial);
-  if (existingNext) { PRED = existingNext; try { localStorage.setItem(PRED_KEY, JSON.stringify(PRED)); } catch (e) {} return; }
-  PRED = buildWindowPrediction(S.close, S.price);
-  if (PRED) { try { localStorage.setItem(PRED_KEY, JSON.stringify(PRED)); } catch (e) {} PRED_HIST = dedupeForecasts(PRED_HIST.concat([PRED])); savePH(); }
+  if (current && now - (current.updated || current.created || 0) < 60) { PRED = current; return; }
+  const next = buildWindowPrediction(S.close, S.price);
+  if (next) {
+    PRED = next;
+    try { localStorage.setItem(PRED_KEY, JSON.stringify(PRED)); } catch (e) {}
+    PRED_HIST = dedupeForecasts(PRED_HIST.filter(f => f.for !== next.for).concat([next])); savePH();
+  } else if (current) PRED = current;
 }
 function predictionStatusText() {
   const saved = WH2.rows.filter((w) => Array.isArray(w.path) && w.path.length >= 12).length;
@@ -608,7 +661,9 @@ function predictionStatusText() {
       (drift != null ? " · live price " + (drift >= 0 ? "+" : "") + drift.toFixed(3) + "% vs forecast end" : ""));
   } else if (saved < 8) parts.push("Forecast building · " + saved + "/8 saved windows with price paths");
   else parts.push("Current forecast will be preserved when the next window starts");
-  if (next) parts.push("next-window forecast saved · " + next.neighbors + " similar windows · " + Math.round(next.confidence * 100) + "% confidence");
+  if (next) parts.push("next-window forecast " + (next.lockedAt ? "locked" : "refreshing until lock") + " · " + next.neighbors + " similar windows · " + Math.round(next.confidence * 100) + "% confidence");
+  const rem = LIVE_REMAINDER && LIVE_REMAINDER.for === S.open ? LIVE_REMAINDER : null;
+  if (rem && rem.candles.length) parts.push("live remainder end " + fmt$(rem.candles[rem.candles.length-1].c) + " (not graded)");
   if (cal.n) parts.push("accuracy from " + cal.n + " graded preserved forecasts · direction " + Math.round(cal.hit * 100) + "% · path error " + (cal.mae * 100).toFixed(3) + "% · bias correction " + (cal.correction * 100 >= 0 ? "+" : "") + (cal.correction * 100).toFixed(3) + "%" + (cal.totalWrong ? " · " + cal.totalWrong + " wrong candles" : ""));
   else parts.push("awaiting first graded forecast");
   return parts.join(" · ");
@@ -1206,14 +1261,15 @@ function bestBet(m) {
     const edgeCents = calWin * 100 - r.c - fee(r.c);   // cents per contract after fees
     return {side, c: r.c, pw, calWin, edge: edgeCents / 100, breakEvenPct: be, leanDir, modelLean, plan: r.pl, r};
   });
-  cands.sort((x, y) => y.edge - x.edge || y.topEv - x.topEv);
+  cands.sort((x, y) => y.edge - x.edge);
   const b = cands[0];
   const minEdge = +ST.minEdge || 3;
-  const verdict = b.edge >= minEdge ? "GO" : "WAIT";
+  const verdict = b.edge * 100 >= minEdge ? "GO" : "WAIT";
   return {side: b.side, ask: b.c, calibratedWinProb: b.calWin, feeCents: fee(b.c),
           edgeAfterFees: b.edge / 100, breakEvenPct: b.breakEvenPct, verdict,
           leanDir: b.leanDir, modelLean: b.modelLean, plan: b.plan, topEv: Math.max(b.r.a.evH, b.r.a.evS)};
 }
+var autoWhy = "", autoGoSince = 0, autoFreePick = {close: null, side: null};
 function autoTrade(m, now) {
   // Fail closed: stale/offline quotes must never trigger simulated entries.
   if (!ST.auto || !TELL || TELL.close !== S.close || now - S.lastTickAt > 8) return;
@@ -1237,45 +1293,44 @@ function autoTrade(m, now) {
     if (why) { q.exitWhy = why; if (why === "stop" || why === "trail" || why === "reversal") { if (ST.autoStopWait) autoStopWindow = S.close; } sell(q.id); }
   }
   if (checkRiskGuardrail()) return;
-  if (autoLastWindow !== S.close) { autoLastWindow = S.close; autoLastEntry = 0; AUTO_TAPE.UP.length = 0; AUTO_TAPE.DOWN.length = 0; }
+  if (autoLastWindow !== S.close) { autoLastWindow = S.close; autoLastEntry = 0; autoGoSince = 0; AUTO_TAPE.UP.length = 0; AUTO_TAPE.DOWN.length = 0; }
   if (autoStopWindow === S.close) return;
-  const b = TELL.b, late = mode === "late";
-  if (!b || TELL.closing || m.left < Math.max(10, +ST.autoMinLeft || 45)) return;
-  // Read the shared best-bet helper so auto entries match the Teller/Coach/Call Maker exactly.
+  const late = mode === "late", free = mode === "free";
+  // keep both sides' ask history running so the dip filter always has real data
+  for (const sd of ["UP", "DOWN"]) { const a0 = askC(sd, m); if (a0 != null) { const tp = AUTO_TAPE[sd]; tp.push({t: now, c: a0}); while (tp.length && now - tp[0].t > 90) tp.shift(); } }
+  autoWhy = "";
+  if (TELL.closing || m.left < Math.max(10, +ST.autoMinLeft || 45)) return;
   const BBT = bestBet(m);
-  if (!BBT || BBT.verdict !== "GO") return;
-  if (late && m.left > Math.max(30, +ST.autoLateSec || 150)) return;
-  const side = BBT.side, ask = askC(side, m), tape = AUTO_TAPE[side];
-  tape.push({t: now, c: ask});
-  while (tape.length && now - tape[0].t > 90) tape.shift();
-  const recentHigh = tape.length ? Math.max(...tape.map(x => x.c)) : ask;
-  const dip = recentHigh - ask;
-  const dipNeeded = Math.max(0, +ST.autoDip || 0);
-  const dipReady = late || dipNeeded === 0 || dip >= dipNeeded;
-  const entryLimit = b.lim || maxEntry(b.r.a.pw, ST.minEdge);
-  const priceReady = ask <= entryLimit;
-  const signalReady = b.v === "GO" && !b.opp;
-  if (!signalReady || !priceReady || !dipReady) return;
-  if (sideGuard(side, m)) return;
-  if (ST.autoMomBlock) { const mo = momentum(); if (mo && ((side === "DOWN" && mo.tag === "PUMP") || (side === "UP" && mo.tag === "DUMP"))) return; }
-  if (mode === "trend" && autoTrend(side) !== true) return;
-  if (late && BBT.calibratedWinProb * 100 < (+ST.autoLateProb || 80)) return;
-  if ((+ST.autoMinPw || 0) > 0 && BBT.calibratedWinProb * 100 < ST.autoMinPw) return;
+  if (!free && (!BBT || BBT.verdict !== "GO")) { autoGoSince = 0; autoWhy = BBT ? "best edge " + (BBT.edgeAfterFees * 100).toFixed(1) + "¢ is under your " + ST.minEdge + "¢ minimum" : "waiting for prices"; return; }
+  if (!free && !autoGoSince) autoGoSince = now;
+  if (late && m.left > Math.max(30, +ST.autoLateSec || 150)) { autoWhy = "late entry opens with " + Math.round(+ST.autoLateSec || 150) + "s left"; return; }
+  if (free && 900 - m.left < (+ST.freeDelay || 0)) { autoWhy = "free-fire starts " + Math.round(+ST.freeDelay || 0) + "s into the window"; return; }
+  const pick = free ? (ST.freeSide === "best" && BBT ? BBT.side : ST.freeSide === "random" ? (Math.random() < 0.5 ? "UP" : "DOWN") : (m.p >= 0.5 ? "UP" : "DOWN")) : BBT.side;
+  if (free && autoFreePick.close !== S.close) autoFreePick = {close: S.close, side: pick};
+  const side = free ? autoFreePick.side : pick, ask = askC(side, m);
+  if (ask == null) { autoWhy = "waiting for a " + side + " price"; return; }
+  const tape = AUTO_TAPE[side], recentHigh = tape.length ? Math.max(...tape.map(x => x.c)) : ask, dip = recentHigh - ask;
+  if (!free) {
+    const dipNeeded = Math.max(0, +ST.autoDip || 0);
+    if (!(late || dipNeeded === 0 || dip >= dipNeeded || now - autoGoSince >= (+ST.autoDipWait || 45))) { autoWhy = "GO " + side + " · waiting for a " + dipNeeded + "¢ dip (now " + dip.toFixed(0) + "¢)"; return; }
+    if (sideGuard(side, m)) { autoWhy = "GO " + side + " blocked: BTC is clearly on the other side of the strike"; return; }
+    if (ST.autoMomBlock) { const mo = momentum(); if (mo && ((side === "DOWN" && mo.tag === "PUMP") || (side === "UP" && mo.tag === "DUMP"))) { autoWhy = "GO " + side + " blocked by " + mo.tag.toLowerCase() + " filter"; return; } }
+    if (mode === "trend" && autoTrend(side) !== true) { autoWhy = "GO " + side + " · waiting for BTC trend to agree"; return; }
+    if (late && BBT.calibratedWinProb * 100 < (+ST.autoLateProb || 80)) { autoWhy = "win chance under your late-entry minimum"; return; }
+    if ((+ST.autoMinPw || 0) > 0 && BBT.calibratedWinProb * 100 < ST.autoMinPw) { autoWhy = "win chance under your " + ST.autoMinPw + "% minimum"; return; }
+  }
   const count = A.pos.filter(q => q.auto && q.close === S.close).length;
-  if (count >= clamp(parseInt(ST.autoMax, 10) || 4, 1, 12)) return;
-  if (now - autoLastEntry < Math.max(0, +ST.autoCooldown || 0)) return;
+  if (count >= clamp(parseInt(ST.autoMax, 10) || 4, 1, 12)) { autoWhy = "max bets for this window reached"; return; }
+  if (now - autoLastEntry < Math.max(0, +ST.autoCooldown || 0)) { autoWhy = "cooldown between bets"; return; }
   const stake = +ST.autoStakePct > 0 ? Math.max(1, A.balance * ST.autoStakePct / 100) : (parseFloat($("#stake").value) || 10);
   const n = Math.floor(stake / (ask / 100) + 1e-9), cost = n * ask / 100;
   const fee = $("#fee").checked ? feeFor(n, ask) : 0;
-  if (n < 1 || cost + fee > A.balance + 1e-9) return;
-  // Cap combined auto exposure in one 15-minute window at 8% of available balance.
-  const windowExposure = A.pos.filter(q => q.auto && q.close === S.close && q.status === "open").reduce((s,q)=>s+(q.cost||0)+(q.fee||0),0);
-  if (windowExposure + cost + fee > Math.min(A.balance, Math.max(0, A.balance * 0.08))) return;
-  const pwc = clamp(b.r.a.pw * calib().k, 0, 1);
-  const ev = pwc * 100 - ask - feeCents(ask);
-  if (ev < ST.minEdge) return;
+  if (n < 1 || cost + fee > A.balance + 1e-9) { autoWhy = "not enough paper balance for this stake"; return; }
+  const windowExposure = A.pos.filter(q => q.auto && q.close === S.close && q.status === "open").reduce((s, q) => s + (q.cost || 0) + (q.fee || 0), 0);
+  if (windowExposure + cost + fee > Math.min(A.balance, Math.max(0, A.balance * 0.08))) { autoWhy = "per-window exposure cap (8% of balance)"; return; }
   autoLastEntry = now;
-  bet(side, {auto: true, pw: b.r.a.pw, pa: TELL.patDir === side ? "agree" : "neutral", plan: mode === "scalp" ? "SCALP" : mode === "signal" ? b.r.pl : "HOLD", amode: mode, dip, recentHigh});
+  const pwRaw = side === "UP" ? m.p : 1 - m.p;
+  bet(side, {auto: true, pw: pwRaw, pa: TELL.patDir === side ? "agree" : "neutral", plan: mode === "scalp" ? "SCALP" : mode === "signal" && BBT ? BBT.plan : "HOLD", amode: mode, dip, recentHigh});
 }
 function syncAutoUI() {
   const t = $("#autoOn"); if (t && t.checked !== !!ST.auto) t.checked = !!ST.auto;
@@ -1298,10 +1353,11 @@ function renderAuto(now) {
     else if (!mm || !TELL || TELL.close !== S.close) autoSub = "On · waiting for live signals";
     else if (mm.left < Math.max(10, +ST.autoMinLeft || 45)) autoSub = "On · waiting for the next window";
     else if (autoLastWindow === S.close && now - autoLastEntry < Math.max(0, +ST.autoCooldown || 0)) autoSub = "On · auto cooldown active";
-    else if (TELL.b && TELL.b.v === "GO") autoSub = "On · GO signal — waiting for entry conditions";
+    else if (autoWhy) autoSub = "On · " + autoWhy;
+    else if (TELL.b && TELL.b.v === "GO") autoSub = "On · GO signal — checking entry conditions";
     else autoSub = "On · watching for a GO signal";
   }
-  if (ST.auto) autoSub += " · " + ({signal: "signal pick", scalp: "scalp", hold: "hold to close", trend: "trend follow", late: "late entry"}[ST.autoMode || "signal"] || "");
+  if (ST.auto) autoSub += " · " + ({signal: "signal pick", scalp: "scalp", hold: "hold to close", trend: "trend follow", late: "late entry", free: "paper free-fire"}[ST.autoMode || "signal"] || "");
   $("#autoSub").textContent = autoSub;
   const grp = (label, f) => {
     const xs = au.filter((q) => outc(q) != null && f(q)); if (!xs.length) return "";
@@ -1597,6 +1653,13 @@ function sendWebhook(content, dryRun) {
 }
 
 // ---------- betting ----------
+function kalshiMirror(q) {
+  if (!ST.kDemo || !q.ticker) return;
+  const tk = localStorage.getItem("btc15_rec_token"); if (!tk) return toast("Kalshi demo: set your recorder token first");
+  fetch("/api/kdemo/order", {method: "POST", headers: {Authorization: "Bearer " + tk, "Content-Type": "application/json"}, body: JSON.stringify({ticker: q.ticker, side: q.side === "UP" ? "yes" : "no", count: q.n, price: q.c, ref: q.id})})
+    .then((r) => r.json().then((j) => ({ok: r.ok, j}))).then(({ok, j}) => { q.kdemo = ok ? (j.order_id || "sent") : "failed"; if (!ok) toast("Kalshi demo: " + (j.error || "order failed")); save(); })
+    .catch(() => toast("Kalshi demo: could not reach the worker"));
+}
 function bet(side, opts) {
   const now = nowS(), m = model(now);
   if (!m) return toast("Waiting for live price…");
@@ -1633,6 +1696,7 @@ function bet(side, opts) {
   const msg = (opts && opts.auto ? "Auto bought " : "Bought ") + n + " " + side + " @ " + c + "¢ · " + fmt$(cost + fee) + " · scalp " + sgn$(sp) + " at " + goal + "¢";
   toast(msg, opts && opts.auto ? undefined : q.id);
   sendWebhook(msg);
+  try { kalshiMirror(q); } catch (e) {}
 }
 function undo(id) {
   const i = A.pos.findIndex((q) => q.id === id && q.status === "open");
@@ -2617,6 +2681,14 @@ function draw() {
       X(PRED.for) + 4, T + 4, ST.ghostColor || "#b388ff", L, PW);
     g.restore();
   }
+  if (ST.showPred !== false && LIVE_REMAINDER && LIVE_REMAINDER.for === S.open && Array.isArray(LIVE_REMAINDER.candles)) {
+    g.save(); g.globalAlpha = 0.95; g.strokeStyle = "#ffd166"; g.lineWidth = 2; g.setLineDash([5,4]);
+    g.beginPath(); g.moveTo(X(now), Y(S.disp));
+    for (const c of LIVE_REMAINDER.candles) g.lineTo(X(c.t + 60), Y(c.c));
+    g.stroke(); g.setLineDash([]);
+    drawChartLabel(g, "LIVE REMAINDER", X(now) + 4, T + 22, "#ffd166", L, PW);
+    g.restore();
+  }
   if (GH) {
     const gc = ST.ghostColor || "#b388ff", line = () => { g.beginPath(); GH.forEach((p, i) => { const x = X(p.t), y = Y(p.c); i ? g.lineTo(x, y) : g.moveTo(x, y); }); };
     const band = (k, a) => { g.beginPath(); GH.forEach((p, i) => { const x = X(p.t), y = Y(p.c + p[k]); i ? g.lineTo(x, y) : g.moveTo(x, y); }); for (let i = GH.length - 1; i >= 0; i--) g.lineTo(X(GH[i].t), Y(GH[i].c - GH[i][k])); g.closePath(); g.globalAlpha = a; g.fillStyle = gc; g.fill(); };
@@ -2944,6 +3016,8 @@ function applySettings() {
   bind("#s_acool", "autoCooldown", (e) => clamp(parseInt(e.value, 10) || 0, 0, 300));
   bind("#s_amin", "autoMinLeft", (e) => clamp(parseInt(e.value, 10) || 45, 10, 300));
   bind("#s_amode", "autoMode", (e) => e.value); bind("#s_asl", "autoSL", (e) => clamp(parseInt(e.value, 10) || 0, 0, 60)); bind("#s_atrail", "autoTrail", (e) => clamp(parseInt(e.value, 10) || 0, 0, 60)); bind("#s_atrailSteps", "autoTrailSteps", (e) => clamp(parseInt(e.value, 10) || 0, 0, 10));
+  bind("#s_freeside", "freeSide", (e) => e.value); bind("#s_freedelay", "freeDelay", (e) => clamp(parseInt(e.value, 10) || 0, 0, 800)); bind("#s_dipwait", "autoDipWait", (e) => clamp(parseInt(e.value, 10) || 0, 0, 600));
+  $("#s_freeside").value = ST.freeSide || "lean"; $("#s_freedelay").value = ST.freeDelay || 0; $("#s_dipwait").value = ST.autoDipWait != null ? ST.autoDipWait : 45;
   bind("#s_arev", "autoRev", (e) => clamp(parseFloat(e.value) || 0, 0, 5000)); bind("#s_atp", "autoTP", (e) => clamp(parseInt(e.value, 10) || 0, 0, 60)); bind("#s_atrend", "autoTrendMin", (e) => clamp(parseInt(e.value, 10) || 3, 1, 15));
   bind("#s_alate", "autoLateSec", (e) => clamp(parseInt(e.value, 10) || 150, 30, 600)); bind("#s_alprob", "autoLateProb", (e) => clamp(parseFloat(e.value) || 80, 55, 99)); bind("#s_aguardz", "autoGuardZ", (e) => clamp(parseFloat(e.value) || 0, 0, 3));
   bind("#s_aguard", "autoGuard", (e) => e.checked); bind("#s_astopw", "autoStopWait", (e) => e.checked); bind("#s_uhist", "useHist", (e) => e.checked);
@@ -3112,6 +3186,22 @@ $("#exportHist").onclick = () => {
   if (!HDB.db) { toast("History not ready"); return; }
   const rq = HDB.db.transaction("windows").objectStore("windows").getAll();
   rq.onsuccess = () => { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify(rq.result)], {type: "application/json"})); a.download = "btc15-window-history.json"; a.click(); };
+};
+if ($("#exportForecast")) $("#exportForecast").onclick = () => {
+  const payload = {
+    exportedAt: new Date().toISOString(), url: location.href,
+    calibration: forecastCalibration(),
+    savedWindows: WH2.rows.length,
+    usablePathWindows: WH2.rows.filter(w => Array.isArray(w.path) && w.path.filter(v => v != null).length >= 12).length,
+    preservedForecasts: PRED_HIST, forecastScores: PRED_SCORES,
+    currentForecast: PRED, liveRemainderForecast: LIVE_REMAINDER,
+    windowHistory: WH2.rows
+  };
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], {type: "application/json"}));
+  a.download = "btc15-forecast-data.json"; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  toast("Exported forecast data");
 };
 (function recorder() {
   const TK = "btc15_rec_token", st = $("#s_rstat");
@@ -3418,5 +3508,16 @@ if ("serviceWorker" in navigator && location.protocol.startsWith("http")) naviga
 connect(); loadCandles(); loadKalshi();
 setInterval(poll, 2000); setInterval(loadKalshi, 3000);
 setInterval(() => { const now = nowS(); const candleAge = now - lastCandleFetch; if (candleAge > 30 || (S.candles.length < 60 && candleAge > 10)) loadCandles(); settleAll(now); roll(now); ui(now); }, 250);
+
+// ---- Kalshi DEMO panel (demo money only; the worker holds the key and enforces the limits) ----
+(function kalshiDemoUI() {
+  const cb = $("#s_kdemo"), st = $("#s_kstat"), kb = $("#s_kkill"); if (!cb) return;
+  const tk = () => localStorage.getItem("btc15_rec_token") || "", api = (p, o = {}) => fetch("/api/kdemo/" + p, Object.assign({headers: {Authorization: "Bearer " + tk(), "Content-Type": "application/json"}}, o)).then((r) => r.json().then((j) => { if (!r.ok) throw new Error(j.error || "Error " + r.status); return j; }));
+  let killed = false;
+  cb.checked = !!ST.kDemo; cb.onchange = () => { ST.kDemo = cb.checked; saveST(); };
+  async function check() { try { const x = await api("status"); killed = x.killed; st.textContent = "DEMO · " + (x.keyConfigured ? "key found" : "no key set on the worker") + " · " + (x.killed ? "KILL SWITCH ON" : "orders allowed") + (x.balance != null ? " · balance $" + (x.balance / 100).toFixed(2) : "") + " · today " + x.ordersToday + " orders, $" + x.spentToday.toFixed(2); kb.textContent = x.killed ? "Turn kill switch off" : "Kill switch: stop all orders"; } catch (e) { st.textContent = e.message; } }
+  $("#s_kcheck").onclick = check;
+  kb.onclick = async () => { try { await api("kill", {method: "POST", body: JSON.stringify({on: !killed})}); check(); } catch (e) { st.textContent = e.message; } };
+})();
 requestAnimationFrame(draw);
 })();
