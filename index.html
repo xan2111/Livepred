@@ -9,8 +9,8 @@
 <link rel="icon" href="icon-192.png" type="image/png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="styles.css?v=20261222f">
-<link rel="stylesheet" href="qol.css?v=20261222f">
+<link rel="stylesheet" href="styles.css?v=20261222i">
+<link rel="stylesheet" href="qol.css?v=20261222i">
 </head>
 <body>
 <div id="shell">
@@ -122,7 +122,7 @@
             <div><div class="sec-t" id="chartNow">LIVE</div><div class="chart-sub" id="chartMove">&nbsp;</div></div>
             <div class="chart-legend"><span><i class="legend-live"></i>Price</span><span><i class="legend-strike"></i>Strike</span><span id="legendPred"><i class="legend-pred"></i>Predicted candles</span></div>
           </div>
-          <canvas id="chart"></canvas>
+          <canvas id="chart" role="img" aria-label="BTC price chart with strike and forecast"></canvas>
           <div class="tiny prediction-status" id="predictionStatus">Waiting for saved BTC windows…</div>
           <div class="tiny wrong-candles" id="wrongCandles">0 wrong</div>
           <div class="cz"><button id="czIn" aria-label="Zoom in">+</button><button id="czOut" aria-label="Zoom out">&minus;</button><button id="czNow" hidden>Now</button></div>
@@ -415,10 +415,10 @@
             <label class="srow"><span>Background paper trader<small>Cloudflare Worker cron checks every minute and paper-trades in D1. Turn browser Auto Trader off to avoid double trading.</small></span><input type="checkbox" class="sw" id="s_bgOn"></label>
             <div class="tiny" id="s_bgStat" style="margin:0 2px 8px">Not checked yet. Needs access token above.</div>
             <div style="display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 10px"><button class="btn2" id="s_bgSync" type="button">Sync settings to background</button><button class="btn2" id="s_bgCheck" type="button">Check background</button><button class="btn2" id="s_bgReset" type="button">Reset background wallet</button></div>
-            <div class="set-g">Kalshi DEMO (demo money only)</div>
-            <label class="srow"><span>Mirror paper bets to Kalshi DEMO<small>Off by default. Demo money only, worker caps apply, kill switch starts ON until you turn it off. Never real money.</small></span><input type="checkbox" class="sw" id="s_kdemo"></label>
+            <div class="set-g">Kalshi Live API (real money)</div>
+            <label class="srow"><span>Mirror paper bets to Kalshi LIVE<small>Off by default. REAL money. Kill switch starts ON. Configure API key, caps, then check connection before enabling.</small></span><input type="checkbox" class="sw" id="s_kdemo"></label>
             <div class="tiny" id="s_kstat" style="margin:0 2px 8px">Not checked yet</div>
-            <div style="display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 10px"><button class="btn2" id="s_kcheck" type="button">Check connection</button><button class="btn2" id="s_kkill" type="button">Kill switch: stop all orders</button></div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 10px"><button class="btn2" data-modal="modalKalshi" type="button">Configure Kalshi API</button><button class="btn2" id="s_kcheck" type="button">Check connection</button><button class="btn2" id="s_kkill" type="button">Kill switch: stop all orders</button></div>
             <div><button class="btn2" id="s_rsync" type="button">Sync recorded windows</button></div>
 
             <div class="set-g">Data</div>
@@ -433,7 +433,7 @@
         </details>
       </div>
     </div>
-    <div class="foot">Paper trading only &middot; prices from Coinbase, quotes from Kalshi&rsquo;s public API &middot; not financial advice. Data stays in this browser.</div>
+    <div class="foot">Paper trading by default &middot; optional Kalshi LIVE mirror is real money and off by default &middot; not financial advice.</div>
   </section>
 
   <!-- ==================== VIEW 3: JOURNAL & ANALYTICS ==================== -->
@@ -573,6 +573,11 @@
             <button class="btn-sec" data-modal="modalAI" style="padding:5px 10px;font-size:12px">Configure</button>
           </div>
         </div>
+        <div class="pg-card">
+          <div class="pg-head"><div style="display:flex;gap:10px;align-items:center"><div class="pg-ico">🏛️</div><div><b>Kalshi Live API</b><div class="tiny">Real-money production API · off by default</div></div></div><span class="chip a">BYO key</span></div>
+          <div class="pg-desc">Configure your Kalshi API Key ID + private key like the AI API. Mirror stays off and kill switch stays on until you explicitly enable them. Worker caps: max contracts/order, orders/market, daily spend.</div>
+          <div class="pg-foot"><button class="btn-sec" data-modal="modalKalshi" style="padding:5px 10px;font-size:12px">Configure</button></div>
+        </div>
       </div>
     </div>
   </section>
@@ -643,10 +648,9 @@
 <div class="modal-bg" id="modalAuth">
   <div class="modal">
     <div class="m-head"><h3>Account Sign In</h3><button class="m-close" data-close="modalAuth">&times;</button></div>
-    <div class="tiny">Preview of your future public login flow. Cloud sync is not connected yet, so this saves a local session flag on your device.</div>
-    <input id="authEmail" class="field" type="email" placeholder="Email address">
-    <input id="authPass" class="field" type="password" placeholder="Password">
-    <button class="btn-pri" id="authSubmitBtn" type="button">Save Local Session</button>
+    <div class="tiny">Local-only profile. No cloud account, no password needed. Your display name is saved on this device.</div>
+    <input id="authEmail" class="field" type="text" placeholder="Display name">
+    <button class="btn-pri" id="authSubmitBtn" type="button">Save Display Name</button>
     <button class="btn-sec" id="authGoogleBtn" type="button">Continue as Solo Trader</button>
   </div>
 </div>
@@ -688,10 +692,31 @@
   </div>
 </div>
 
+<div class="modal-bg" id="modalKalshi">
+  <div class="modal">
+    <div class="m-head"><h3>Kalshi Live API</h3><button class="m-close" data-close="modalKalshi">&times;</button></div>
+    <div class="tiny"><b>Real money.</b> Production endpoint <code>https://external-api.kalshi.com/trade-api/v2</code>. Safest: set <code>KALSHI_KEY_ID</code> and <code>KALSHI_PRIVATE_KEY</code> as Cloudflare Worker secrets and leave key fields blank. If you paste keys here, they are sent to your own Worker and stored in D1 (protected by your access token) so the Worker can sign orders. Never send keys to Muse or include them in backups.</div>
+    <label class="tiny" for="kKeyId">API Key ID</label>
+    <input id="kKeyId" class="field" type="text" autocomplete="off" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" style="max-width:none">
+    <label class="tiny" for="kPriv">Private key (PEM)</label>
+    <textarea id="kPriv" class="field" rows="5" autocomplete="off" placeholder="-----BEGIN PRIVATE KEY-----" style="max-width:none;width:100%"></textarea>
+    <label class="srow" style="border-top:0;padding:4px 0"><span>Max contracts / order<small>Hard ceiling 25</small></span><input type="number" id="kMaxCount" min="1" max="25" value="5"></label>
+    <label class="srow" style="border-top:0;padding:4px 0"><span>Max orders / market<small>Hard ceiling 5</small></span><input type="number" id="kMaxMarket" min="1" max="5" value="2"></label>
+    <label class="srow" style="border-top:0;padding:4px 0"><span>Max spend / day ($)<small>Hard ceiling $100</small></span><input type="number" id="kMaxDay" min="1" max="100" value="25"></label>
+    <label class="srow" style="border-top:0;padding:4px 0"><span>Enable live mirror<small>Still blocked while kill switch is on</small></span><input type="checkbox" class="sw" id="kMirror"></label>
+    <div class="tiny" id="kCfgStat" style="margin-top:6px">Not saved yet. Access token in Settings is required.</div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px;flex-wrap:wrap">
+      <button class="btn-sec" id="kClearBtn" type="button">Clear saved key</button>
+      <button class="btn-sec" data-close="modalKalshi" type="button">Cancel</button>
+      <button class="btn-pri" id="kSaveBtn" type="button">Save</button>
+    </div>
+  </div>
+</div>
+
 <div id="toast"></div>
 
-<script src="app.js?v=20261222f"></script>
-<script src="qol.js?v=20261222f"></script>
+<script src="app.js?v=20261222i"></script>
+<script src="qol.js?v=20261222i"></script>
 <script>
 /* Modules panel show/hide (tablet and up) */
 (function () {

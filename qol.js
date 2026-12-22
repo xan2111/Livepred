@@ -22,19 +22,12 @@ function applyFit(){
 function buildDock(){
   const side=$("#sidePanel"); if(!side||$("#modDock"))return;
   const dock=document.createElement("div");dock.id="modDock";
-  dock.innerHTML='<button id="qolFitBtn" type="button"></button><select id="qolAspect" aria-label="Screen aspect preset"><option value="auto">Auto screen</option><option value="phone">Phone</option><option value="tablet">Tablet</option><option value="16-9">16:9</option><option value="4-3">4:3</option><option value="ultrawide">Ultrawide</option><option value="chart-focus">Chart focus</option><option value="modules-focus">Modules focus</option></select><button id="qolExpand" type="button">Expand all</button><button id="qolCollapse" type="button">Collapse all</button>'+
-    MODULES.map(([id,label])=>`<button type="button" data-mod="${id}">${label}</button>`).join("");
+  dock.innerHTML='<button id="qolFitBtn" type="button"></button><select id="qolAspect" aria-label="Screen aspect preset"><option value="auto">Auto screen</option><option value="phone">Phone</option><option value="tablet">Tablet</option><option value="16-9">16:9</option><option value="4-3">4:3</option><option value="ultrawide">Ultrawide</option><option value="chart-focus">Chart focus</option><option value="modules-focus">Modules focus</option></select><button id="qolExpand" type="button">Expand all</button><button id="qolCollapse" type="button">Collapse all</button>';
   side.prepend(dock);
   $("#qolFitBtn").onclick=()=>{P.fit=!P.fit;save();applyFit();};
   const asp=$("#qolAspect");asp.value=P.aspect||"auto";asp.onchange=()=>{P.aspect=asp.value;save();applyFit();window.dispatchEvent(new Event("resize"));};
   $("#qolExpand").onclick=()=>{P.collapsed={};save();applyFit();};
   $("#qolCollapse").onclick=()=>{MODULES.forEach(([id])=>P.collapsed[id]=true);save();applyFit();};
-  $$("[data-mod]",dock).forEach(btn=>btn.onclick=()=>{
-    const id=btn.dataset.mod, el=document.getElementById(id); if(!el)return;
-    P.collapsed[id]=!P.collapsed[id]; save(); applyFit();
-    if(!P.collapsed[id]) el.scrollIntoView({block:"nearest",behavior:P.reduceMotion?"auto":"smooth"});
-    if(id==="settingsCard"&&!P.collapsed[id]) el.open=true;
-  });
   // Tap a module header to fold/unfold it
   MODULES.forEach(([id])=>{const el=document.getElementById(id);if(!el)return;
     const head=el.querySelector(".sec-h")||el.querySelector("summary"); if(!head)return;
@@ -62,10 +55,7 @@ function buildSettingsQoL(){
   bar.innerHTML=`<div class="set-g">Quick settings</div>
   <div class="qol-bar"><input type="search" id="qolSearch" placeholder="Search settings… e.g. cooldown, forecast, whale" aria-label="Search settings">
   <button type="button" id="qolClear">Clear</button></div>
-  <div class="qol-bar"><span class="tiny">Presets:</span>
-  <button type="button" data-preset="conservative">Conservative</button>
-  <button type="button" data-preset="balanced">Balanced</button>
-  <button type="button" data-preset="strict">Strict forecast</button></div>
+  <label class="srow"><span>Trading preset</span><select id="qolPreset"><option value="">Choose…</option><option value="conservative">Conservative</option><option value="balanced">Balanced</option><option value="strict">Strict forecast</option></select></label>
   <label class="srow"><span>Fit all modules on screen<small>2-column compact modules, tap headers to fold</small></span><input type="checkbox" class="sw" id="qolFitToggle"></label>
   <label class="srow"><span>Reduce motion<small>Turn off animations</small></span><input type="checkbox" class="sw" id="qolMotion"></label>
   <label class="srow"><span>Larger text<small>Easier reading on phone</small></span><input type="checkbox" class="sw" id="qolLarge"></label>
@@ -74,7 +64,7 @@ function buildSettingsQoL(){
   const fit=$("#qolFitToggle");fit.checked=!!P.fit;fit.onchange=()=>{P.fit=fit.checked;save();applyFit();};
   const mo=$("#qolMotion");mo.checked=!!P.reduceMotion;mo.onchange=()=>{P.reduceMotion=mo.checked;save();applyFit();};
   const lg=$("#qolLarge");lg.checked=!!P.largeText;lg.onchange=()=>{P.largeText=lg.checked;save();applyFit();};
-  $$("[data-preset]",bar).forEach(b=>b.onclick=()=>{PRESETS[b.dataset.preset]();b.textContent="Applied ✓";setTimeout(()=>b.textContent=b.dataset.preset[0].toUpperCase()+b.dataset.preset.slice(1),1200);});
+  $("#qolPreset").onchange=e=>{if(PRESETS[e.target.value])PRESETS[e.target.value]();};
   $("#qolTop").onclick=()=>window.scrollTo({top:0,behavior:P.reduceMotion?"auto":"smooth"});
   $("#qolCopyDiag").onclick=async()=>{
     const txt="Livepred "+new Date().toLocaleString()+"\n"+($("#fcSub")?.textContent||"")+"\n"+($("#autoSub")?.textContent||"");
@@ -181,50 +171,45 @@ function captureColors(){const o={theme:$("#s_theme")?.value};COLOR_IDS.forEach(
 function buildPresetsColors(){
   const anchor=$("#qolSettings"); if(!anchor||$("#qolPresets"))return;
   const box=document.createElement("div");box.id="qolPresets";
-  box.innerHTML=`<div class="set-g">Module layout presets</div>
-  <div class="qol-bar">${Object.keys(LAYOUTS).map(n=>`<button type="button" data-layout="${n}">${n}</button>`).join("")}</div>
-  <div class="set-sub">Per-module presets</div>`+
-  MODULES.filter(([id])=>SHOW_ID[id]).map(([id,label])=>`<div class="qol-bar" style="margin:4px 0"><span class="tiny" style="min-width:74px">${label}</span>
-    <button type="button" data-modpreset="show" data-id="${id}">Show</button>
-    <button type="button" data-modpreset="hide" data-id="${id}">Hide</button>
-    <button type="button" data-modpreset="expand" data-id="${id}">Expand</button>
-    <button type="button" data-modpreset="collapse" data-id="${id}">Collapse</button>
-    <button type="button" data-modpreset="solo" data-id="${id}">Solo</button></div>`).join("")+
-  `<div class="set-g">Color customization</div>
-  <div class="qol-bar">${Object.keys(COLOR_PRESETS).map(n=>`<button type="button" data-colorpreset="${n}">${n}</button>`).join("")}</div>
-  <label class="srow"><span>Accent<small>Buttons, highlights, dock</small></span><input type="color" id="qolAccent"></label>
-  <label class="srow"><span>UP color</span><input type="color" id="qolUp"></label>
-  <label class="srow"><span>DOWN color</span><input type="color" id="qolDn"></label>
-  <label class="srow"><span>Background</span><input type="color" id="qolBg"></label>
-  <label class="srow"><span>Card surface</span><input type="color" id="qolCard"></label>
-  <div class="qol-bar"><span class="tiny">My color slots:</span>
-  ${[1,2,3].map(i=>`<button type="button" data-save-slot="${i}">Save ${i}</button><button type="button" data-load-slot="${i}">Load ${i}</button>`).join("")}
-  <button type="button" id="qolRandomColors">Random colors</button></div>`;
+  box.innerHTML=`<details class="set-cat"><summary>Modules & colors</summary>
+  <label class="srow"><span>Module layout</span><select id="qolLayout"><option value="">Choose…</option>${Object.keys(LAYOUTS).map(n=>`<option>${n}</option>`).join("")}</select></label>
+  <label class="srow"><span>Module</span><select id="qolModSel">${MODULES.filter(([id])=>SHOW_ID[id]).map(([id,label])=>`<option value="${id}">${label}</option>`).join("")}</select></label>
+  <label class="srow"><span>Module action</span><select id="qolModAct"><option value="show">Show</option><option value="hide">Hide</option><option value="expand">Expand</option><option value="collapse">Collapse</option><option value="solo">Solo</option></select></label>
+  <div class="qol-bar"><button type="button" id="qolModApply">Apply module action</button></div>
+  <label class="srow"><span>Color theme</span><select id="qolColorSel"><option value="">Choose…</option>${Object.keys(COLOR_PRESETS).map(n=>`<option>${n}</option>`).join("")}</select></label>
+  <label class="srow"><span>Accent</span><input type="color" id="qolAccent"></label>
+  <label class="srow"><span>UP / DOWN</span><span><input type="color" id="qolUp"> <input type="color" id="qolDn"></span></label>
+  <label class="srow"><span>Background / Card</span><span><input type="color" id="qolBg"> <input type="color" id="qolCard"></span></label>
+  <div class="qol-bar"><select id="qolSlot"><option value="1">Slot 1</option><option value="2">Slot 2</option><option value="3">Slot 3</option></select>
+  <button type="button" id="qolSlotSave">Save colors</button><button type="button" id="qolSlotLoad">Load colors</button></div>
+  </details>`;
   anchor.after(box);
-  $$("[data-layout]",box).forEach(b=>b.onclick=()=>applyLayout(b.dataset.layout));
-  $$("[data-modpreset]",box).forEach(b=>b.onclick=()=>{
-    const id=b.dataset.id,act=b.dataset.modpreset;
+  $("#qolLayout",box).onchange=e=>{if(e.target.value)applyLayout(e.target.value);};
+  $("#qolModApply",box).onclick=()=>{const id=$("#qolModSel",box).value,act=$("#qolModAct",box).value;
     if(act==="solo"){MODULES.forEach(([mid])=>{if(SHOW_ID[mid])setCheck(SHOW_ID[mid],mid===id);P.collapsed[mid]=mid!==id;});}
     if(act==="show")setCheck(SHOW_ID[id],true);
     if(act==="hide")setCheck(SHOW_ID[id],false);
     if(act==="expand"){setCheck(SHOW_ID[id],true);P.collapsed[id]=false;}
     if(act==="collapse")P.collapsed[id]=true;
-    save();applyFit();
-  });
-  $$("[data-colorpreset]",box).forEach(b=>b.onclick=()=>{applyColors(COLOR_PRESETS[b.dataset.colorpreset]);syncQuickColors();});
+    save();applyFit();};
   const quick=[["qolAccent","s_accent"],["qolUp","s_upcolor"],["qolDn","s_dncolor"],["qolBg","s_c_bg"],["qolCard","s_c_card"]];
   function syncQuickColors(){quick.forEach(([q,t])=>{const a=document.getElementById(q),b=document.getElementById(t);if(a&&b)a.value=b.value;});}
+  $("#qolColorSel",box).onchange=e=>{if(COLOR_PRESETS[e.target.value]){applyColors(COLOR_PRESETS[e.target.value]);syncQuickColors();}};
   quick.forEach(([q,t])=>{const a=document.getElementById(q);a.oninput=()=>{setVal(t,a.value);setCheck("s_uiCustom",true);};});
   syncQuickColors();
   P.colorSlots=P.colorSlots||{};
-  $$("[data-save-slot]",box).forEach(b=>b.onclick=()=>{P.colorSlots[b.dataset.saveSlot]=captureColors();save();b.textContent="Saved ✓";setTimeout(()=>b.textContent="Save "+b.dataset.saveSlot,1200);});
-  $$("[data-load-slot]",box).forEach(b=>b.onclick=()=>{const m=P.colorSlots[b.dataset.loadSlot];if(m){applyColors(m);syncQuickColors();}});
-  $("#qolRandomColors").onclick=()=>{
-    const rnd=()=>"#"+Math.floor(Math.random()*0xffffff).toString(16).padStart(6,"0");
-    applyColors({s_accent:rnd(),s_upcolor:rnd(),s_dncolor:rnd(),s_ghostColor:rnd(),s_c_strikeColor:rnd()});syncQuickColors();
-  };
+  $("#qolSlotSave",box).onclick=()=>{P.colorSlots[$("#qolSlot",box).value]=captureColors();save();};
+  $("#qolSlotLoad",box).onclick=()=>{const m=P.colorSlots[$("#qolSlot",box).value];if(m){applyColors(m);syncQuickColors();}};
 }
 
-function init(){buildDock();buildSettingsQoL();buildPresetsColors();buildMedia();applyFit();}
+function tabGuard(){
+  const id=Math.random().toString(36).slice(2),key="livepred_tab_lease";
+  const beat=()=>{try{const cur=JSON.parse(localStorage.getItem(key)||"null");
+    if(cur&&cur.id!==id&&Date.now()-cur.t<6000){if(!$("#tabWarn")){const d=document.createElement("div");d.id="tabWarn";d.textContent="Livepred is open in another tab. Close the other tab before using Auto Trader or Kalshi LIVE mirror to avoid duplicate trades.";document.body.appendChild(d);}return;}
+    localStorage.setItem(key,JSON.stringify({id,t:Date.now()}));const warn=$("#tabWarn");if(warn)warn.remove();
+  }catch(e){}};
+  beat();setInterval(beat,3000);
+}
+function init(){tabGuard();buildDock();buildSettingsQoL();buildPresetsColors();buildMedia();applyFit();}
 if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",init);else init();
 })();

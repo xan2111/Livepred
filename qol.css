@@ -53,3 +53,25 @@ body[data-aspect="chart-focus"]{--side-w:320px;--chart-h:68dvh}
 body[data-aspect="modules-focus"]{--side-w:520px;--chart-h:42dvh}
 @media(min-width:1500px){body[data-aspect="modules-focus"].fit-mods #sidePanel,body[data-aspect="ultrawide"].fit-mods #sidePanel{grid-template-columns:1fr 1fr!important}}
 #modDock select{background:rgba(255,255,255,.08);color:inherit;border:1px solid rgba(255,255,255,.16);border-radius:999px;padding:6px 8px;font-size:12px}
+
+/* Clean module UI */
+#modDock{justify-content:flex-start}
+body.fit-mods #sidePanel>.card{border-radius:16px;box-shadow:none}
+body.fit-mods #sidePanel .sec-h{border-bottom:1px solid rgba(255,255,255,.06);padding-bottom:6px}
+#settingsCard .set-g{margin-top:18px}
+#settingsCard select{max-width:190px}
+
+/* Touch-ups */
+.modal{max-height:92dvh;overflow-y:auto}
+button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid #0052ff;outline-offset:2px}
+table{display:block;max-width:100%;overflow-x:auto}
+#tabWarn{position:fixed;left:12px;right:12px;bottom:76px;z-index:999;background:#7c2d12;color:#fff;padding:10px 12px;border-radius:12px;font-size:13px;text-align:center}
+
+/* Light theme fixes for hardcoded dark surfaces */
+html[data-theme="light"] body{background:#f0f2f5;color:#0f172a}
+html[data-theme="light"] .card,html[data-theme="light"] .modal,html[data-theme="light"] .pg-card{background:#ffffff!important;color:#0f172a!important;border-color:#e2e8f0!important}
+html[data-theme="light"] input,html[data-theme="light"] select,html[data-theme="light"] textarea{background:#fff!important;color:#0f172a!important;border-color:#cbd5e1!important}
+html[data-theme="light"] #modDock{background:rgba(255,255,255,.94);border-color:#e2e8f0}
+html[data-theme="light"] #modDock button,html[data-theme="light"] .qol-bar button{background:#f1f5f9;color:#0f172a;border-color:#cbd5e1}
+html[data-theme="light"] .tiny,html[data-theme="light"] .sec-s{color:#64748b!important}
+html[data-theme="light"] .nav-mobile,html[data-theme="light"] .topbar{background:rgba(255,255,255,.95)!important;color:#0f172a}

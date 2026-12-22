@@ -77,7 +77,7 @@ Plugins → Feed Diagnostics includes **Export bug report** and **Copy bug repor
 - Forecast uses saved sigma, strike distance, source quality, string/null-first paths, saved model snapshots (snap calibration), and keeps 128 preserved forecasts.
 - Recorder sync upserts and waits for IndexedDB completion before advancing its watermark.
 - AI auto-poll toggle is honored; worker AI endpoint is HTTPS/public-host validated with timeout and message caps; AI path is stored and latest call is readable.
-- Kalshi DEMO: mirror off by default with confirmation, kill switch starts ON for new installs until explicitly turned off, tighter default caps (5 contracts/order, 2 orders/market, $25/day), duplicate paper-bet refs are not re-sent.
+- Kalshi LIVE API: real-money production API, configure like AI API (Plugins/Settings), mirror off by default with confirmation, kill switch starts ON, default caps 5 contracts/order, 2 orders/market, $25/day, duplicate refs are not re-sent. Safest key storage is Cloudflare Worker secrets.
 - PWA service worker install is resilient per-file and only caches OK responses; .assetsignore keeps worker/config/docs out of static assets.
 - UI polish: Livepred header/logo, safe-area top bar, 44px buttons, modal scrolling, mobile 16px inputs, focus/reduced-motion fixes.
 
