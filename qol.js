@@ -3,7 +3,7 @@
 (function(){
 "use strict";
 const KEY="livepred_qol_v1";
-let P={fit:true,collapsed:{},media:{},reduceMotion:false,largeText:false};
+let P={fit:true,collapsed:{},media:{},reduceMotion:false,largeText:false,aspect:"auto"};
 try{Object.assign(P,JSON.parse(localStorage.getItem(KEY)||"{}"));}catch(e){}
 const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(P));}catch(e){}};
 const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
@@ -15,16 +15,18 @@ function applyFit(){
   document.body.classList.toggle("fit-mods",!!P.fit);
   document.body.classList.toggle("qol-reduce-motion",!!P.reduceMotion);
   document.body.classList.toggle("qol-large-text",!!P.largeText);
+  document.body.dataset.aspect=P.aspect||"auto";
   MODULES.forEach(([id])=>{const el=document.getElementById(id);if(el)el.classList.toggle("qol-collapsed",!!P.collapsed[id]);});
   const b=$("#qolFitBtn"); if(b){b.textContent=P.fit?"Fit: ON":"Fit: OFF";b.classList.toggle("on",!!P.fit);}
 }
 function buildDock(){
   const side=$("#sidePanel"); if(!side||$("#modDock"))return;
   const dock=document.createElement("div");dock.id="modDock";
-  dock.innerHTML='<button id="qolFitBtn" type="button"></button><button id="qolExpand" type="button">Expand all</button><button id="qolCollapse" type="button">Collapse all</button>'+
+  dock.innerHTML='<button id="qolFitBtn" type="button"></button><select id="qolAspect" aria-label="Screen aspect preset"><option value="auto">Auto screen</option><option value="phone">Phone</option><option value="tablet">Tablet</option><option value="16-9">16:9</option><option value="4-3">4:3</option><option value="ultrawide">Ultrawide</option><option value="chart-focus">Chart focus</option><option value="modules-focus">Modules focus</option></select><button id="qolExpand" type="button">Expand all</button><button id="qolCollapse" type="button">Collapse all</button>'+
     MODULES.map(([id,label])=>`<button type="button" data-mod="${id}">${label}</button>`).join("");
   side.prepend(dock);
   $("#qolFitBtn").onclick=()=>{P.fit=!P.fit;save();applyFit();};
+  const asp=$("#qolAspect");asp.value=P.aspect||"auto";asp.onchange=()=>{P.aspect=asp.value;save();applyFit();window.dispatchEvent(new Event("resize"));};
   $("#qolExpand").onclick=()=>{P.collapsed={};save();applyFit();};
   $("#qolCollapse").onclick=()=>{MODULES.forEach(([id])=>P.collapsed[id]=true);save();applyFit();};
   $$("[data-mod]",dock).forEach(btn=>btn.onclick=()=>{

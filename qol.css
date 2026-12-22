@@ -24,3 +24,32 @@ body.fit-mods #forecasterCard:not(.qol-collapsed){max-height:58dvh}
 body.qol-reduce-motion *{animation:none!important;transition:none!important;scroll-behavior:auto!important}
 body.qol-large-text{font-size:17px}
 body.qol-large-text .tiny,body.qol-large-text .sec-s{font-size:13px!important}
+
+/* Screen compatibility / aspect presets: prevent cramped 2-col modules */
+:root{--side-w:clamp(330px,34vw,430px);--chart-h:clamp(320px,52dvh,620px)}
+@media(min-width:700px){
+ #view-trade #app{grid-template-columns:minmax(0,1fr) var(--side-w)!important}
+ #chart{height:var(--chart-h)!important;min-height:280px!important}
+}
+body.fit-mods #sidePanel{grid-template-columns:1fr!important}
+body.fit-mods #sidePanel>.card{width:100%;box-sizing:border-box}
+body.fit-mods #sidePanel .sec-h{flex-wrap:wrap;gap:6px}
+body.fit-mods #sidePanel .sec-t{white-space:normal;overflow-wrap:normal}
+body.fit-mods #sidePanel *{min-width:0}
+#settingsCard .qol-bar button{flex:0 1 auto;white-space:nowrap}
+#settingsCard .srow{flex-wrap:wrap}
+@media(min-width:1500px){body.fit-mods #sidePanel{grid-template-columns:1fr 1fr!important}}
+@media(max-width:699px){
+ #view-trade #app{display:block!important}
+ #sidePanel{max-height:none!important;overflow:visible!important}
+ #chart{height:clamp(260px,42dvh,420px)!important}
+}
+body[data-aspect="phone"]{--side-w:340px;--chart-h:38dvh}
+body[data-aspect="tablet"]{--side-w:380px;--chart-h:50dvh}
+body[data-aspect="16-9"]{--side-w:400px;--chart-h:56dvh}
+body[data-aspect="4-3"]{--side-w:350px;--chart-h:46dvh}
+body[data-aspect="ultrawide"]{--side-w:480px;--chart-h:62dvh}
+body[data-aspect="chart-focus"]{--side-w:320px;--chart-h:68dvh}
+body[data-aspect="modules-focus"]{--side-w:520px;--chart-h:42dvh}
+@media(min-width:1500px){body[data-aspect="modules-focus"].fit-mods #sidePanel,body[data-aspect="ultrawide"].fit-mods #sidePanel{grid-template-columns:1fr 1fr!important}}
+#modDock select{background:rgba(255,255,255,.08);color:inherit;border:1px solid rgba(255,255,255,.16);border-radius:999px;padding:6px 8px;font-size:12px}
