@@ -128,7 +128,7 @@ if (!ST.autoFreqUpgrade) {
   ST.autoFreqUpgrade = true; saveST();
 }
 function setView(v) {
-  if (!["home","trade","journal","plugins","account"].includes(v)) v = "home";
+  if (!["home","trade","journal","plugins","settings","account"].includes(v)) v = "home";
   curView = v;
   try { localStorage.setItem(VKEY, v); } catch (e) {}
   document.querySelectorAll(".view").forEach(el => el.classList.toggle("active", el.id === "view-" + v));
