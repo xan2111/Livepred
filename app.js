@@ -69,6 +69,7 @@ const saveProf = () => { try { localStorage.setItem(PKEY, JSON.stringify(PROF));
 
 const SKEY = "btc15_settings_v1";
 const ST = Object.assign({kalshiMode: "optional", showCalls: true, showPat: true, look: "auto", minN: 8, confirmSell: true, vibrate: true, wake: true, startBal: 1000, pats: {}, showBoard: true, showTell: true, minEdge: 3, auto: false, autoMax: 6, autoDip: 0, autoCooldown: 12, autoMinLeft: 45, autoMode: "signal", autoSL: 0, autoTrail: 0, autoTrailSteps: 0, autoRev: 0, autoTP: 0, autoTrendMin: 3, autoLateSec: 150, autoLateProb: 80, autoGuard: true, autoGuardZ: 0.5, autoStopWait: true, useHist: true, autoMinPw: 0, autoStakePct: 0, useCalib: true, memFrom: 0, fps: 30, bgUrl: "", bgDim: 45, bgBlur: 0, bgFit: "cover", cardAlpha: 100, cc: false, arrowUp: "#2ee59d", arrowDn: "#ff5a5f", arrowFontColor: "#ffffff", lineColor: "#ffffff", strikeColor: "#f7931a", gridColor: "#1c2733", axisColor: "#8593a3", tagText: "#081018", arrowSize: 100, arrowFont: 11, fillAlpha: 24, axisSize: 11, strikeWidth: 1.5, strikeStyle: "dash", arrowLabel: false, showMom: true, momZ: 1.5, autoMomBlock: false, ghost: true, ghostMin: 15, ghostColor: "#b388ff", ghostFit: false, showWrongCandles: true, showForecaster: true, wcThreshold: 0.05, learnCandles: true, learnHalf: 8, chartLabels: "full",
+  aiBlendPath: true,
   showWhale: true, whale: 500000, collapsed: {},
   theme: "midnight", upColor: "#2ee59d", dnColor: "#ff5a5f", accentColor: "#f7931a",
   chartType: "area", chartStrike: true, chartGrid: true, chartMarkers: true, chartWidth: 2, chartHeight: 300,
@@ -393,6 +394,36 @@ function forecastCalibration() {
   const perCandleFix = perCandle.map((e) => (e == null || !learnOn) ? null : clamp(-e / 100 * weight, -0.0025, 0.0025));
   return {n, hit, mae, bias, shrink, correction: -bias * weight, totalWrong, perCandle: perCandleFix};
 }
+// Parse optional AI path: array of 15 cumulative % moves from anchor to each minute close.
+// Accepts path, pathPct, or returns. Returns null if unusable.
+function parseAiPath(parsed) {
+  if (!parsed || typeof parsed !== "object") return null;
+  const raw = parsed.path || parsed.pathPct || parsed.returns;
+  if (!Array.isArray(raw) || raw.length < 10) return null;
+  const nums = raw.slice(0, 15).map((v) => {
+    const n = typeof v === "number" ? v : parseFloat(v);
+    return Number.isFinite(n) ? n : null;
+  });
+  if (nums.filter((v) => v != null).length < 10) return null;
+  // Fill gaps by linear carry; clamp extreme values to keep blend stable (±3%).
+  for (let i = 0; i < 15; i++) {
+    if (nums[i] == null) nums[i] = i ? nums[i - 1] : 0;
+    nums[i] = clamp(nums[i], -3, 3);
+  }
+  while (nums.length < 15) nums.push(nums[nums.length - 1] || 0);
+  return nums;
+}
+
+// Convert AI cumulative % path into a 16-point cumulative log-return curve (index 0 = 0).
+function aiPathToLogCurve(pathPct) {
+  const curve = [0];
+  for (let i = 0; i < 15; i++) {
+    const pct = pathPct[i] != null ? pathPct[i] : (pathPct[i - 1] || 0);
+    curve.push(Math.log(1 + pct / 100));
+  }
+  return curve;
+}
+
 function buildWindowPrediction(start, anchor) {
   const rows = WH2.rows.filter(w => Array.isArray(w.path) && w.path.length >= 12 && w.path[0] > 0 && w.path.every(v => v == null || (isFinite(v) && v > 0))).slice(-400);
   if (rows.length < 8 || !(anchor > 0)) return null;
@@ -420,6 +451,46 @@ function buildWindowPrediction(start, anchor) {
     scored.forEach((x,j)=>{ if (x.ret[i] != null) { v += x.ret[i]*weights[j]; wt += weights[j]; } });
     curve.push(wt ? v/wt : (curve[i-1] || 0));
   }
+
+  // --- AI path / direction blend (optional) ---
+  // When enabled and a recent AI result exists, blend the bootstrap cumulative log curve
+  // with the AI path (preferred) or apply a mild directional tilt from the AI call.
+  let aiBlendUsed = false, aiBlendMode = null, aiBlendW = 0;
+  const aiFresh = AI && AI.last && AI.last.at && (nowS() - AI.last.at) < 20 * 60;
+  const aiBlendOn = ST.aiBlendPath !== false && PROF.aiOn && aiFresh;
+  if (aiBlendOn && AI.last) {
+    const aiPath = Array.isArray(AI.last.path) ? AI.last.path : null;
+    const conf01 = clamp((AI.last.confidence || 50) / 100, 0.05, 1);
+    if (aiPath && aiPath.length >= 15) {
+      const aiCurve = aiPathToLogCurve(aiPath);
+      // Weight grows with AI confidence but never lets AI fully dominate the bootstrap.
+      aiBlendW = clamp(0.18 + conf01 * 0.42, 0.18, 0.6);
+      for (let i = 0; i < 16; i++) {
+        const a = aiCurve[i] != null ? aiCurve[i] : curve[i];
+        curve[i] = (1 - aiBlendW) * curve[i] + aiBlendW * a;
+      }
+      aiBlendUsed = true;
+      aiBlendMode = "path";
+    } else if (AI.last.call === "UP" || AI.last.call === "DOWN") {
+      // Direction-only tilt: gently scale the path end toward the AI call.
+      const end = curve[15] || 0;
+      const wantUp = AI.last.call === "UP";
+      const agree = (end >= 0) === wantUp;
+      const tilt = (agree ? 0.08 : 0.22) * conf01; // stronger when AI disagrees with bootstrap
+      const targetEnd = wantUp ? Math.max(Math.abs(end), 0.00015) : -Math.max(Math.abs(end), 0.00015);
+      const delta = (targetEnd - end) * tilt;
+      if (Math.abs(end) > 1e-9) {
+        const factor = 1 + delta / end;
+        for (let i = 1; i < 16; i++) curve[i] *= factor;
+      } else {
+        for (let i = 1; i < 16; i++) curve[i] += delta * (i / 15);
+      }
+      aiBlendUsed = true;
+      aiBlendMode = "direction";
+      aiBlendW = tilt;
+    }
+  }
+
   // Scale historical shape to current realized volatility; never claim a point forecast is certain.
   const histVol = Math.sqrt(curve.slice(1).reduce((a,v,i)=>a+(v-curve[i])**2,0)/15);
   const liveVol = Math.max(SIG()*Math.sqrt(60), 0.00002);
@@ -441,8 +512,20 @@ function buildWindowPrediction(start, anchor) {
   const dispersion = scored.reduce((a,x)=>a+x.score,0)/scored.length;
   let confidence = clamp((usable.length/80)*Math.exp(-dispersion*2e7),0.12,0.72);
   if (cal.n >= 5) confidence = clamp(confidence * clamp(0.7 + 0.6 * cal.hit, 0.7, 1.15), 0.08, 0.72);
+  // Slight confidence bump when AI path agreed with the bootstrap end direction.
+  if (aiBlendUsed && AI.last && AI.last.call !== "WAIT") {
+    const bootDirUp = (candles[14].c >= anchor);
+    const aiUp = AI.last.call === "UP";
+    if (bootDirUp === aiUp) confidence = clamp(confidence * (1 + 0.08 * clamp((AI.last.confidence || 50) / 100, 0, 1)), 0.08, 0.78);
+  }
+  let method = "historical-window bootstrap + preserved-forecast calibration";
+  if (aiBlendUsed) {
+    method = aiBlendMode === "path"
+      ? ("historical-window bootstrap + AI path blend (" + Math.round(aiBlendW * 100) + "%)")
+      : ("historical-window bootstrap + AI direction tilt (" + Math.round(aiBlendW * 100) + "%)");
+  }
   return {for:start, created:nowS(), anchor, candles, sample:usable.length, neighbors:scored.length,
-    confidence, cal, method:"historical-window bootstrap + preserved-forecast calibration"};
+    confidence, cal, method, aiBlend: aiBlendUsed ? {mode: aiBlendMode, weight: aiBlendW, call: AI.last && AI.last.call, conf: AI.last && AI.last.confidence} : null};
 }
 function scoreWindowPrediction(actualStart) {
   const f = PRED_HIST.find(x => x.for === actualStart); if (!f || f.res) return false;
@@ -994,7 +1077,8 @@ function renderForecaster(now) {
   const dirUp = last.c >= f.anchor;
   const confPct = Math.round((f.confidence == null ? 0 : f.confidence) * 100);
   const drift = S.price && last ? (S.price - last.c) / last.c * 100 : null;
-  if (sub) sub.textContent = (next ? "Next window " + fmtT(next.for) : "Current window") + " · " + (f.neighbors || 0) + " similar windows";
+  const aiTag = f.aiBlend ? (" · AI " + f.aiBlend.mode + " " + Math.round((f.aiBlend.weight || 0) * 100) + "%") : "";
+  if (sub) sub.textContent = (next ? "Next window " + fmtT(next.for) : "Current window") + " · " + (f.neighbors || 0) + " similar windows" + aiTag;
   if (chip) {
     chip.textContent = (dirUp ? "▲ UP " : "▼ DOWN ") + confPct + "%";
     chip.className = "chip " + (dirUp ? "g" : "r");
@@ -1012,6 +1096,7 @@ function renderForecaster(now) {
     ["Graded windows", totalWrong === "—" ? "—" : graded]
   ];
   let html = '<div class="tiles fc-tiles">' + facts.map(([k, v]) => '<div class="tile"><span>' + k + '</span><b>' + escapeHtml(v) + '</b></div>').join("") + '</div>';
+  if (f.method) html += '<div class="tiny fc-note" style="margin-top:6px">' + escapeHtml(f.method) + '</div>';
 
   // --- Candle accuracy GUI: 15-candle status grid + detail list for the misses ---
   if (curErrs && curErrs.length) {
@@ -3069,6 +3154,7 @@ const AI = {busy: false, last: null, lastWindow: null, autoWindow: null, lastAut
 function buildAiPrompt(m, now) {
   const activePats = (PS.res && PS.res.rows) ? PS.res.rows.filter(r => r.dir).map(r => r.name + " (" + (r.dir > 0 ? "UP" : "DOWN") + (r.hit != null ? ", " + Math.round(r.hit * 100) + "% hit" : "") + ")") : [];
   const mo = momentum();
+  const bootEnd = PRED && PRED.candles && PRED.candles[14] ? PRED.candles[14].c : null;
   const snap = {
     asset: "BTC-USD",
     windowCloseInSec: Math.round(m.left),
@@ -3082,9 +3168,19 @@ function buildAiPrompt(m, now) {
     activePatterns: activePats,
     whaleDir: WL.dir || "none",
     historicalSampleSize: WH2.n,
-    recentBootstrapForecast: PRED ? {direction: PRED.candles[14].c >= PRED.anchor ? "UP" : "DOWN", confidence: +PRED.confidence.toFixed(2)} : null
+    recentBootstrapForecast: PRED ? {
+      direction: PRED.candles[14].c >= PRED.anchor ? "UP" : "DOWN",
+      confidence: +PRED.confidence.toFixed(2),
+      endPrice: bootEnd != null ? +bootEnd.toFixed(2) : null,
+      method: PRED.method || null
+    } : null
   };
-  return "You are a quantitative BTC 15-minute binary contract analyst. Return ONLY valid JSON with keys: \"call\" (\"UP\", \"DOWN\", or \"WAIT\"), \"confidence\" (integer 0-100), and \"reason\" (max 25 words). Snapshot: " + JSON.stringify(snap);
+  return "You are a quantitative BTC 15-minute binary contract analyst. Return ONLY valid JSON with keys: " +
+    "\"call\" (\"UP\", \"DOWN\", or \"WAIT\"), " +
+    "\"confidence\" (integer 0-100), " +
+    "\"reason\" (max 25 words), " +
+    "and optionally \"path\" (array of exactly 15 numbers = cumulative percent change from the live price to each successive 1-minute close of the next 15-minute window, e.g. [0.02, 0.05, -0.01, ...]; use small realistic BTC moves, typically within ±0.8%). " +
+    "Prefer including path when you have a directional view — it is blended into the app's candle forecast. Snapshot: " + JSON.stringify(snap);
 }
 function renderAI() {
   const chip = $("#aiChip"), sub = $("#aiSub"), body = $("#aiBody"), state = $("#intAiState");
@@ -3096,12 +3192,13 @@ function renderAI() {
     if ($("#aiApiKey")) $("#aiApiKey").value = PROF.aiApiKey || "";
     if ($("#aiOn")) $("#aiOn").checked = !!PROF.aiOn;
     if ($("#aiAutoPoll")) $("#aiAutoPoll").checked = !!PROF.aiAutoPoll;
+    if ($("#aiBlendPath")) $("#aiBlendPath").checked = ST.aiBlendPath !== false;
   }
   if (!chip || !sub || !body) return;
   if (!configured) {
     chip.textContent = "OFF"; chip.className = "chip";
     sub.textContent = PROF.aiEndpoint ? "Paused · enable in Configure" : "Not configured · optional model boost";
-    body.textContent = "Connect an OpenAI-compatible API endpoint in Plugins → AI Prediction API to blend external AI reasoning with live odds and patterns.";
+    body.textContent = "Connect an OpenAI-compatible API endpoint in Plugins → AI Prediction API. When enabled, AI path/direction is blended into the bootstrap candle forecast.";
     return;
   }
   if (AI.busy) { chip.textContent = "…"; chip.className = "chip a"; sub.textContent = "Asking " + (PROF.aiModel || "model") + "…"; return; }
@@ -3110,12 +3207,14 @@ function renderAI() {
     const c = AI.last.call;
     chip.textContent = c + " " + AI.last.confidence + "%";
     chip.className = "chip " + (c === "UP" ? "g" : c === "DOWN" ? "r" : "a");
-    sub.textContent = (PROF.aiModel || "AI") + " · " + agoT(nowS() - AI.last.at);
-    body.textContent = AI.last.reason;
+    const blendNote = ST.aiBlendPath === false ? "blend off"
+      : (AI.last.path ? "path → forecast" : (c === "WAIT" ? "no tilt" : "dir tilt → forecast"));
+    sub.textContent = (PROF.aiModel || "AI") + " · " + agoT(nowS() - AI.last.at) + " · " + blendNote;
+    body.textContent = AI.last.reason || (AI.last.path ? "Path received (" + AI.last.path.length + " minutes)." : "No reason returned.");
   } else {
     chip.textContent = "READY"; chip.className = "chip a";
     sub.textContent = PROF.aiModel || "Connected";
-    body.textContent = "Click \"Ask AI Now\" to request a live prediction from your configured model.";
+    body.textContent = "Click \"Ask AI Now\" to request a live prediction. A path (15 cumulative % moves) will be blended into the candle forecast when available.";
   }
 }
 function maybeAutoAskAI(now) {
@@ -3144,13 +3243,39 @@ async function runAutoAI(now) {
     const data = await callAIViaWorker(m, now);
     if (data && data.err) { AI.err = data.err; return null; }
     if (!data || !data.call) return null;
-    AI.err = "";
-    AI.last = {call: data.call, confidence: clamp(parseInt(data.confidence, 10) || 50, 0, 100), reason: String(data.reason || "").slice(0, 180), at: nowS(), close: S.close};
-    AI.lastWindow = S.close;
+    applyAiResultToForecast(data, false);
     return AI.last;
   } catch (_) { return null; }
   finally { AI.busy = false; renderAI(); }
 }
+function applyAiResultToForecast(parsed, manual) {
+  const call = ["UP", "DOWN", "WAIT"].includes(String(parsed.call || "").toUpperCase()) ? String(parsed.call).toUpperCase() : "WAIT";
+  const path = parseAiPath(parsed);
+  AI.last = {
+    call,
+    confidence: clamp(parseInt(parsed.confidence, 10) || 50, 0, 100),
+    reason: String(parsed.reason || "").slice(0, 180),
+    path: path || null,
+    at: nowS(),
+    close: S.close
+  };
+  AI.lastWindow = S.close;
+  AI.err = "";
+  // Rebuild next-window forecast so the blend takes effect immediately when enabled.
+  if (ST.aiBlendPath !== false && PROF.aiOn && (path || call === "UP" || call === "DOWN")) {
+    try {
+      PRED_HIST = PRED_HIST.filter((f) => !(f.for === S.close && !f.partial));
+      PRED = null;
+      try { localStorage.removeItem(PRED_KEY); } catch (_) {}
+      refreshWindowPrediction();
+    } catch (_) {}
+  }
+  if (manual) {
+    const pathNote = path ? " · path blended" : (ST.aiBlendPath !== false ? " · direction tilt" : "");
+    toast("AI call: " + call + " (" + AI.last.confidence + "%)" + pathNote);
+  }
+}
+
 async function askAI(manual) {
   const now = nowS(), m = model(now);
   if (!PROF.aiEndpoint || (!PROF.aiOn && !manual)) { if (manual) toast("Configure and enable the AI Prediction API first"); return; }
@@ -3172,7 +3297,7 @@ async function askAI(manual) {
         model: PROF.aiModel || "gpt-4o-mini",
         temperature: 0.2,
         messages: [
-          {role: "system", content: "You analyze short-term BTC binary prediction markets. Respond strictly in JSON."},
+          {role: "system", content: "You analyze short-term BTC binary prediction markets. Respond strictly in JSON with keys call, confidence, reason, and optional path (15 cumulative % moves)."},
           {role: "user", content: buildAiPrompt(m, now)}
         ]
       })
@@ -3183,10 +3308,7 @@ async function askAI(manual) {
     const match = raw.match(/\{[\s\S]*\}/);
     const parsed = match ? JSON.parse(match[0]) : null;
     if (!parsed) throw new Error("Model did not return JSON");
-    const call = ["UP", "DOWN", "WAIT"].includes(String(parsed.call || "").toUpperCase()) ? String(parsed.call).toUpperCase() : "WAIT";
-    AI.last = {call, confidence: clamp(parseInt(parsed.confidence, 10) || 50, 0, 100), reason: String(parsed.reason || "").slice(0, 180), at: nowS(), close: S.close};
-    AI.lastWindow = S.close;
-    if (manual) toast("AI call: " + call + " (" + AI.last.confidence + "%)");
+    applyAiResultToForecast(parsed, manual);
   } catch (e) {
     const msg = e && e.message ? e.message : "";
     AI.err = /Failed to fetch|NetworkError|CORS/i.test(msg) ? "Network or CORS blocked. Use local Ollama/LM Studio or an HTTPS proxy." : (msg || "Request failed");
@@ -3212,7 +3334,7 @@ async function callAIViaWorker(m, now) {
         model,
         apiKey,
         messages: [
-          {role: "system", content: "You analyze short-term BTC binary prediction markets. Respond strictly in JSON with keys: call (UP/DOWN/WAIT), confidence (0-100 integer), reason (max 25 words)."},
+          {role: "system", content: "You analyze short-term BTC binary prediction markets. Respond strictly in JSON with keys: call (UP/DOWN/WAIT), confidence (0-100 integer), reason (max 25 words), and optional path (array of 15 cumulative percent moves from live price to each 1-minute close)."},
           {role: "user", content: snap}
         ]
       })
@@ -3222,6 +3344,11 @@ async function callAIViaWorker(m, now) {
       return {err: res.status === 0 ? "Network error" : res.status === 522 ? "Worker busy" : "HTTP " + res.status + ": " + (txt || "")};
     }
     const data = await res.json();
+    // Normalize path if the worker returned it under a different key or as strings.
+    if (data && !data.path) {
+      const p = parseAiPath(data);
+      if (p) data.path = p;
+    }
     return data;
   } catch (e) {
     return {err: e && e.message ? e.message : "Unknown error"};
@@ -3257,11 +3384,20 @@ if ($("#aiSaveBtn")) $("#aiSaveBtn").onclick = () => {
   PROF.aiApiKey = ($("#aiApiKey").value || "").trim();
   PROF.aiOn = !!$("#aiOn").checked;
   PROF.aiAutoPoll = !!$("#aiAutoPoll").checked;
+  ST.aiBlendPath = !!($("#aiBlendPath") && $("#aiBlendPath").checked);
   saveProf();
+  saveST();
   syncAiConfigToWorker();
   $("#modalAI").classList.remove("open");
   renderAI();
-  toast("AI Prediction API saved locally");
+  // Rebuild forecast so the new blend preference takes effect on the next-window path.
+  try {
+    PRED_HIST = PRED_HIST.filter((f) => !(f.for === S.close && !f.partial));
+    PRED = null;
+    try { localStorage.removeItem(PRED_KEY); } catch (_) {}
+    refreshWindowPrediction();
+  } catch (_) {}
+  toast("AI Prediction API saved · path blend " + (ST.aiBlendPath !== false ? "on" : "off"));
 };
 // Wire modalAuth buttons so there are no dead controls
 if ($("#authSubmitBtn")) $("#authSubmitBtn").onclick = () => {

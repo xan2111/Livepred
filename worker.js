@@ -84,7 +84,7 @@ const aiGet = async (db, k) => (await db.prepare("SELECT v FROM meta WHERE k=?")
 const aiSet = (db, k, v) => db.prepare("INSERT OR REPLACE INTO meta (k,v) VALUES (?,?)").bind(k, v == null ? "" : String(v)).run();
 
 function buildAiPromptFromSnapshot(snap) {
-  return "You are a quantitative BTC 15-minute binary contract analyst. Return ONLY valid JSON with keys: \"call\" (\"UP\", \"DOWN\", or \"WAIT\"), \"confidence\" (integer 0-100), and \"reason\" (max 25 words). Snapshot: " + JSON.stringify(snap);
+  return "You are a quantitative BTC 15-minute binary contract analyst. Return ONLY valid JSON with keys: \"call\" (\"UP\", \"DOWN\", or \"WAIT\"), \"confidence\" (integer 0-100), \"reason\" (max 25 words), and optionally \"path\" (array of exactly 15 numbers = cumulative percent change from the live price to each successive 1-minute close of the next 15-minute window; use small realistic BTC moves, typically within ±0.8%). Prefer including path when you have a directional view. Snapshot: " + JSON.stringify(snap);
 }
 
 async function marketSnapshot(db) {
@@ -111,6 +111,20 @@ async function marketSnapshot(db) {
   };
 }
 
+function parseAiPathWorker(parsed) {
+  if (!parsed || typeof parsed !== "object") return null;
+  const raw = parsed.path || parsed.pathPct || parsed.returns;
+  if (!Array.isArray(raw) || raw.length < 10) return null;
+  const nums = raw.slice(0, 15).map((v) => {
+    const n = typeof v === "number" ? v : parseFloat(v);
+    return Number.isFinite(n) ? Math.max(-3, Math.min(3, n)) : null;
+  });
+  if (nums.filter((v) => v != null).length < 10) return null;
+  for (let i = 0; i < 15; i++) if (nums[i] == null) nums[i] = i ? nums[i - 1] : 0;
+  while (nums.length < 15) nums.push(nums[nums.length - 1] || 0);
+  return nums;
+}
+
 async function runAiCall(env, endpoint, model, apiKey, messages) {
   const headers = {"Content-Type": "application/json"};
   if (apiKey) headers["Authorization"] = "Bearer " + apiKey;
@@ -122,7 +136,10 @@ async function runAiCall(env, endpoint, model, apiKey, messages) {
   const parsed = m ? JSON.parse(m[0]) : null;
   if (!parsed) throw new Error("Model did not return JSON");
   const call = ["UP", "DOWN", "WAIT"].includes(String(parsed.call || "").toUpperCase()) ? String(parsed.call).toUpperCase() : "WAIT";
-  return {call, confidence: clamp(parseInt(parsed.confidence, 10) || 50, 0, 100), reason: String(parsed.reason || "").slice(0, 250)};
+  const path = parseAiPathWorker(parsed);
+  const out = {call, confidence: clamp(parseInt(parsed.confidence, 10) || 50, 0, 100), reason: String(parsed.reason || "").slice(0, 250)};
+  if (path) out.path = path;
+  return out;
 }
 
 const AI_WINDOW_MIN_SEC = 420; // stop asking a new question inside the last 7 minutes of a window
@@ -205,7 +222,10 @@ export default {
         const parsed = match ? JSON.parse(match[0]) : null;
         if (!parsed) throw new Error("Model did not return JSON");
         const call = ["UP", "DOWN", "WAIT"].includes(String(parsed.call || "").toUpperCase()) ? String(parsed.call).toUpperCase() : "WAIT";
-        return j({call, confidence: clamp(parseInt(parsed.confidence, 10) || 50, 0, 100), reason: String(parsed.reason || "").slice(0, 250), at: nowS()});
+        const path = parseAiPathWorker(parsed);
+        const out = {call, confidence: clamp(parseInt(parsed.confidence, 10) || 50, 0, 100), reason: String(parsed.reason || "").slice(0, 250), at: nowS()};
+        if (path) out.path = path;
+        return j(out);
       } catch (e) {
         const msg = e && e.message ? e.message : "Request failed";
         return j({err: /Failed to fetch|NetworkError|CORS/i.test(msg) ? "Network or CORS blocked. Use local Ollama/LM Studio or an HTTPS proxy." : msg});

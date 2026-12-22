@@ -25,6 +25,13 @@ Important limitations
 - It does not place real Kalshi orders or guarantee profitable predictions. Keep paper mode on while evaluating it.
 - Prediction requires at least 8 saved windows containing usable price paths; more history generally gives a better sample, not guaranteed better accuracy.
 
+Update: AI path blend into forecast
+- AI Prediction API responses may now include an optional `path` array (15 cumulative % moves from live price to each 1-minute close).
+- When **Blend AI into candle forecast** is enabled (Plugins → AI Prediction API, default on), that path is blended into the historical-window bootstrap curve (weight scales with AI confidence, capped so bootstrap is never fully replaced).
+- If the model only returns UP/DOWN, a mild directional tilt is applied instead of a full path blend.
+- A successful AI call rebuilds the next-window forecast immediately so the blend shows on the chart and in the forecaster card (method string notes “AI path blend” or “AI direction tilt”).
+- Candle accuracy scoring and per-candle learning still run on the final blended path.
+
 Update: Review Fixes & AI Prediction API
 - Unified chart presets (classic, neon, minimal, ocean, ember) and removed full-page reload when applying a preset.
 - Added user-visible toast warnings when localStorage quota/writes fail.

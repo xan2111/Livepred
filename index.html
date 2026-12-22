@@ -659,7 +659,9 @@
     <input id="aiApiKey" class="field" type="password" autocomplete="off" placeholder="sk-..." style="max-width:none">
     <label class="srow" style="border-top:0;padding:4px 0"><span>Enable AI Advisor</span><input type="checkbox" class="sw" id="aiOn"></label>
     <label class="srow" style="border-top:0;padding:4px 0"><span>Auto-poll on each new window</span><input type="checkbox" class="sw" id="aiAutoPoll"></label>
-    <div style="display:flex;gap:8px;justify-content:flex-end">
+    <label class="srow" style="border-top:0;padding:4px 0"><span>Blend AI into candle forecast</span><input type="checkbox" class="sw" id="aiBlendPath" checked></label>
+    <div class="tiny" style="margin-top:4px;opacity:.85">When on, the AI path (15 cumulative % moves) is blended into the bootstrap candles. If the model only returns UP/DOWN, a mild directional tilt is applied instead.</div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px">
       <button class="btn-sec" data-close="modalAI" type="button">Cancel</button>
       <button class="btn-pri" id="aiSaveBtn" type="button">Save</button>
     </div>
