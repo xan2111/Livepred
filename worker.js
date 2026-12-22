@@ -34,7 +34,7 @@ const isOn = async (db) => (await db.prepare("SELECT v FROM meta WHERE k='rec'")
 
 async function record(env, force) {
   const db = env.DB; await init(db);
-  if (!force && !(await isOn(db))) return;
+  if (!force && !(await isOn(db))) return false;
   const r = await fetch("https://api.exchange.coinbase.com/products/BTC-USD/ticker", {headers: {"User-Agent": "btc15-recorder"}});
   if (!r.ok) return;
   const p = parseFloat((await r.json()).price);
@@ -42,7 +42,7 @@ async function record(env, force) {
   const now = Math.floor(Date.now() / 1000), o = Math.floor(now / W) * W;
   await db.batch([
     db.prepare("INSERT OR REPLACE INTO ticks (t,p) VALUES (?,?)").bind(now, p),
-    db.prepare("DELETE FROM ticks WHERE t < ?").bind(now - 14 * 86400),
+    (Math.floor(now/60)%60===0 ? db.prepare("DELETE FROM ticks WHERE t < ?").bind(now - 14 * 86400) : db.prepare("SELECT 1")),
   ]);
   // Start the current window. Strike = average price around the open; skipped if recording began mid-window.
   const cur = await db.prepare("SELECT close FROM windows WHERE close=?").bind(o + W).first();
@@ -60,8 +60,10 @@ async function record(env, force) {
       await db.prepare("UPDATE windows SET end=?, up=?, path=? WHERE close=?").bind(e, e >= w.strike ? 1 : 0, ok >= 12 ? JSON.stringify(path) : null, w.close).run();
     }
   }
+  return true;
 }
 
+const kCache = new Map(); // short per-instance cache so many refreshes = one Kalshi request
 async function kalshiProxy(req, u) {
   if (req.method !== "GET") return new Response("Method not allowed", {status: 405});
   const rest = u.pathname.slice("/api/kalshi".length);
@@ -77,9 +79,14 @@ async function kalshiProxy(req, u) {
     if (!m) return new Response("Not found", {status: 404});
     upstream = "https://external-api.kalshi.com/trade-api/v2/markets/" + encodeURIComponent(m[1]);
   }
+  const reply = (body, status) => new Response(body, {status, headers: {"Content-Type": "application/json", "Cache-Control": "public, max-age=10, s-maxage=10, stale-while-revalidate=20"}});
+  const hit = kCache.get(upstream), age = hit ? Date.now() - hit.at : Infinity;
+  if (age < 10000) return reply(hit.body, 200);
   const r = await fetch(upstream, {headers: {"Accept": "application/json", "User-Agent": "btc15-paper-trader"}});
   const body = await r.text();
-  return new Response(body, {status: r.status, headers: {"Content-Type": "application/json", "Cache-Control": "public, max-age=2"}});
+  if (r.ok) { if (kCache.size > 50) kCache.clear(); kCache.set(upstream, {body, at: Date.now()}); }
+  else if (r.status === 429 && age < 15000) return reply(hit.body, 200);
+  return reply(body, r.status);
 }
 
 // ---------- Worker-side AI loop ----------
@@ -304,11 +311,11 @@ async function bgSettle(db, st, cfg) {
     await db.prepare("UPDATE bg_trades SET status=?,pnl=? WHERE id=?").bind(win?"won":"lost",pnl,q.id).run();
   }
 }
-async function bgLoop(env) {
+async function bgLoop(env, recorded) {
   const db = env.DB; await init(db);
   const cfg = await bgConfig(db);
   if (!cfg.enabled) return;
-  await record(env, true);
+  if (!recorded) await record(env, true);
   const st = await bgState(db, cfg), now = Math.floor(Date.now()/1000);
   st.lastRun = now;
   await bgSettle(db, st, cfg);
@@ -365,12 +372,16 @@ async function bgStatus(db) {
 }
 
 export default {
-  scheduled(event, env, ctx) { ctx.waitUntil((async () => { await record(env); await aiLoop(env); await bgLoop(env); })()); },
+  scheduled(event, env, ctx) { ctx.waitUntil((async () => { const rec = await record(env); await aiLoop(env); await bgLoop(env, !!rec); })()); },
   async fetch(req, env) {
     const j = (o, status = 200) => new Response(JSON.stringify(o), {status, headers: {"Content-Type": "application/json"}});
     const u = new URL(req.url);
     if (!u.pathname.startsWith("/api/")) return new Response("Not found", {status: 404});
     if (u.pathname.startsWith("/api/kalshi/")) return kalshiProxy(req, u);
+    if (u.pathname === "/api/oembed") { const t = u.searchParams.get("url") || ""; let host = ""; try { host = new URL(t).hostname; } catch (e) {}
+      if (!/(^|\.)(soundcloud\.com|snd\.sc)$/.test(host)) return j({error: "Only SoundCloud links"}, 400);
+      const r = await fetch("https://soundcloud.com/oembed?format=json&url=" + encodeURIComponent(t), {headers: {"Accept": "application/json"}});
+      return new Response(await r.text(), {status: r.status, headers: {"Content-Type": "application/json", "Cache-Control": "public, max-age=3600"}}); }
     if (!env.TOKEN || req.headers.get("Authorization") !== "Bearer " + env.TOKEN) return j({error:"Unauthorized — access token missing or does not match Worker TOKEN secret"}, 401);
     const db = env.DB; await init(db);
     if (u.pathname.startsWith("/api/klive/") || u.pathname.startsWith("/api/kdemo/")) return kroute(req, env, u, db, j);

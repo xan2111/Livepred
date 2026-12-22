@@ -75,3 +75,14 @@ html[data-theme="light"] #modDock{background:rgba(255,255,255,.94);border-color:
 html[data-theme="light"] #modDock button,html[data-theme="light"] .qol-bar button{background:#f1f5f9;color:#0f172a;border-color:#cbd5e1}
 html[data-theme="light"] .tiny,html[data-theme="light"] .sec-s{color:#64748b!important}
 html[data-theme="light"] .nav-mobile,html[data-theme="light"] .topbar{background:rgba(255,255,255,.95)!important;color:#0f172a}
+
+/* small-screen fixes */
+.best{flex-wrap:wrap}
+.best>div:first-child{flex:1 0 100%;margin:0!important}
+.best>span:last-child{flex:1;min-width:0}
+.best .chip{white-space:normal}
+.predline>div{min-width:0}
+.predline>:last-child:not(div){flex:none}
+@media(max-width:1099px){.cz{position:static!important;justify-content:flex-end;margin:6px 0}}
+#ranges{flex-wrap:wrap;gap:6px}
+#ranges button{flex:1 0 auto;white-space:nowrap;border-radius:12px}

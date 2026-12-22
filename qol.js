@@ -116,7 +116,7 @@ function buildMedia(){
       <div class="pg-head"><div style="display:flex;gap:10px;align-items:center"><div class="pg-ico">${ico}</div><div><b>${name}</b><div class="tiny" data-state>${P.media[kind]?"Saved link ready":"Not loaded"}</div></div></div><span class="chip a">embed</span></div>
       <div class="pg-desc">${desc}</div>
       <input type="url" inputmode="url" placeholder="${ph}" value="${esc(P.media[kind]||"")}" aria-label="${name} link">
-      <div class="qol-bar"><button type="button" data-load>Load player</button><button type="button" data-clear>Clear</button></div>
+      <div class="qol-bar"><button type="button" data-load>Load player</button><button type="button" data-open>Open link</button><button type="button" data-copy>Copy link</button><button type="button" data-clear>Clear</button></div>
       <div data-slot></div>
     </div>`).join("")+"</div>";
   view.appendChild(card);
@@ -125,7 +125,7 @@ function buildMedia(){
     $("[data-load]",box).onclick=async()=>{
       let src=embedUrl(kind,input.value);
       if(kind==="soundcloud"&&src){state.textContent="Resolving SoundCloud link…";
-        try{const r=await fetch("https://soundcloud.com/oembed?format=json&url="+encodeURIComponent(input.value.trim()));
+        try{let r=await fetch("/api/oembed?url="+encodeURIComponent(input.value.trim())); if(!r.ok) r=await fetch("https://soundcloud.com/oembed?format=json&url="+encodeURIComponent(input.value.trim()));
           if(r.ok){const j=await r.json();const m=/src="([^"]+)"/.exec(j.html||"");
             if(m)src=m[1].replace(/&amp;/g,"&");}}catch(e){}}
       if(!src){state.textContent="That link doesn't look like a "+kind+" link";return;}
@@ -133,6 +133,8 @@ function buildMedia(){
       slot.innerHTML=`<iframe title="${kind} player" loading="lazy" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen class="${kind==="spotify"?"tall":""}" src="${esc(src)}"></iframe>`;
       state.textContent="Loaded";
     };
+    $("[data-open]",box).onclick=()=>{const v=input.value.trim(); if(v)window.open(v,"_blank","noopener");};
+    $("[data-copy]",box).onclick=async()=>{try{await navigator.clipboard.writeText(input.value.trim());state.textContent="Link copied";}catch(e){state.textContent="Copy failed";}};
     $("[data-clear]",box).onclick=()=>{input.value="";slot.innerHTML="";delete P.media[kind];save();state.textContent="Not loaded";};
   });
 }
@@ -227,11 +229,15 @@ window.__lpCloseOthers=async()=>{
   alert("Close request sent to other Livepred tabs. This tab is now leader.");
 };
 function lpCloseSelf(from){
-  if(from===window.__lpTabId)return;window.__lpDead=true;
-  try{const cur=JSON.parse(localStorage.getItem("livepred_tab_lease")||"null");if(cur&&cur.id===window.__lpTabId)localStorage.removeItem("livepred_tab_lease");}catch(e){}
-  document.body.innerHTML="<div style='min-height:100dvh;display:grid;place-items:center;background:#0b0f14;color:#e8eef5;font-family:system-ui;text-align:center;padding:24px'><div><h2>Livepred tab closed</h2><p>Another tab took over as leader.</p><button onclick='location.reload()' style='padding:12px 20px;border-radius:999px;border:0;background:#0052ff;color:#fff'>Reopen here</button></div></div>";
-  setTimeout(()=>{try{window.close();}catch(e){}},300);
+  if(from===window.__lpTabId||window.__lpDead)return;window.__lpDead=true;
+  // Leaving the page is the only sure way to stop its timers, price feed and requests
+  location.replace("closed.html");
 }
+// A sleeping tab can miss the message, so it also checks when it wakes up
+const lpBorn=Date.now();
+function lpCheckClose(){try{const m=JSON.parse(localStorage.getItem("livepred_close_others")||"null");if(m&&m.t>lpBorn)lpCloseSelf(m.from);}catch(e){}}
+document.addEventListener("visibilitychange",lpCheckClose);
+window.addEventListener("pageshow",lpCheckClose);
 try{const bc=new BroadcastChannel("livepred_tabs");bc.onmessage=e=>{if(e.data&&e.data.type==="close")lpCloseSelf(e.data.from);};}catch(e){}
 window.addEventListener("storage",e=>{if(e.key==="livepred_close_others"&&e.newValue){try{lpCloseSelf(JSON.parse(e.newValue).from);}catch(err){}}});
 document.addEventListener("click",async e=>{
@@ -259,7 +265,7 @@ function buildAdmin(){
 
 function tabGuard(){
   const id=window.__lpTabId||Math.random().toString(36).slice(2);window.__lpTabId=id;const key="livepred_tab_lease";
-  const beat=()=>{if(window.__lpDead)return;try{const cur=JSON.parse(localStorage.getItem(key)||"null");
+  const beat=()=>{lpCheckClose();if(window.__lpDead)return;try{const cur=JSON.parse(localStorage.getItem(key)||"null");
     if(cur&&cur.id!==id&&Date.now()-cur.t<6000){if(!$("#tabWarn")){const d=document.createElement("div");d.id="tabWarn";d.innerHTML="<span>Another Livepred tab is leader. Auto/Kalshi LIVE are paused here.</span> <button id=\"tabTake\">Take over here</button> <button id=\"tabCloseOthers\">Close other tabs</button>";setTimeout(()=>{const t=$("#tabTake"),c=$("#tabCloseOthers");if(t)t.onclick=()=>{localStorage.setItem(key,JSON.stringify({id,t:Date.now()}));d.remove();};if(c)c.onclick=()=>window.__lpCloseOthers&&window.__lpCloseOthers();},0);document.body.appendChild(d);}return;}
     localStorage.setItem(key,JSON.stringify({id,t:Date.now()}));const warn=$("#tabWarn");if(warn)warn.remove();
   }catch(e){}};

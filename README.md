@@ -1,3 +1,45 @@
+# Livepred — BTC 15m Paper Trader
+
+Paper UP/DOWN trading for Kalshi's 15-minute BTC markets, with an optional
+real-money Kalshi LIVE mirror (off by default, kill switch on, admin PIN).
+
+## Run / deploy
+- Cloudflare Workers: deploy this folder flat (index.html, app.js, qol.js,
+  styles.css, qol.css, sw.js, manifest, icons, worker.js, wrangler.jsonc).
+  Worker name `livepred`, D1 binding `DB`, cron `* * * * *`.
+- Secrets (Cloudflare → Worker → Settings → Variables and Secrets):
+  `TOKEN` (app access token), optionally `KALSHI_KEY_ID` +
+  `KALSHI_PRIVATE_KEY` (preferred over pasting keys in the app).
+- GitHub Pages copy works for paper/quotes only — no Worker, so no Kalshi
+  account API, recorder, background trader, or SoundCloud resolver.
+
+## Data & exports
+- Coinbase = primary BTC price; Kalshi = supporting strike/quotes/settlement
+  (optional, Settings → Data feeds).
+- Plugins → Saved Windows: export JSON/CSV, import JSON/CSV (merge by close time), sync recorder windows; export of every recorded window
+  (strike, end, outcome, minute path). Settings → Data also exports window
+  history and forecast data. Exports never include keys/tokens.
+
+## Plugins
+- AI Prediction API (OpenAI-compatible), webhook, media embeds
+  (SoundCloud/Spotify/YouTube — Load/Open/Copy/Clear; SoundCloud playlist
+  links resolve through the Worker's `/api/oembed` proxy).
+- Background paper trader (Worker cron + D1), recorder, feed diagnostics.
+
+## Request budget (optimized 2026-12-22)
+- Kalshi quotes: 15s poll (5s in last 2 min), paused when tab hidden,
+  10s Worker/edge cache. Candles 60s, history only when coverage is short.
+- Cron dedupes recording; tick cleanup hourly. SW cache-first for
+  versioned assets. Roughly 70-85% fewer Cloudflare requests than v3.
+
+## Safety
+- PAPER is default. REAL MONEY toggle requires admin PIN + confirmation +
+  working key (balance must show on Check connection). Saving/clearing
+  credentials or a Kalshi auth rejection forces mirror OFF + kill switch ON.
+- Caps default 5 contracts/order, 2/market, $25/day (ceilings 25/5/$100);
+  use 1/1/$2 on small balances. Not financial advice.
+
+---
 BTC 15m Paper Trader — upgraded build
 
 Files

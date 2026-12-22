@@ -1,5 +1,26 @@
 (() => {
 "use strict";
+// Back off when an API answers 429 (rate limited) instead of hammering it
+(function () {
+  const real = window.fetch.bind(window), hold = {};
+  let sent = [];
+  window.fetch = async function (input, opts) {
+    const url = String((input && input.url) || input);
+    if (url.startsWith("/api/kalshi/") && (!opts || !opts.method || opts.method === "GET")) {
+      const t = Date.now(); sent = sent.filter((x) => t - x < 60000);
+      if (sent.length >= 40) return new Response(JSON.stringify({error:"slowed down"}), {status: 429, headers:{"Content-Type":"application/json"}});
+      sent.push(t);
+    }
+    const key = url.includes("api.exchange.coinbase.com") ? "cb" : url.includes("/api/kalshi/") ? "ks" : null;
+    if (!key) return real(input, opts);
+    const h = hold[key] || (hold[key] = {until: 0, wait: 0});
+    if (Date.now() < h.until) return new Response("rate limited", {status: 429});
+    const r = await real(input, opts);
+    if (r.status === 429) { h.wait = Math.min(h.wait * 2 || 5000, 60000); h.until = Date.now() + h.wait; }
+    else if (r.ok) h.wait = 0;
+    return r;
+  };
+})();
 const WINDOW = 900, KEY = "btc15_paper_v1", WKEY = "btc15_wallets_v1", PKEY = "btc15_profile_v1", VKEY = "btc15_view_v1", START = 1000, SCHEMA_VERSION = 2;
 const $ = (s) => document.querySelector(s);
 const nowS = () => Date.now() / 1000;
@@ -155,11 +176,12 @@ function applyStrike(strike, src) {
 }
 let kalshiBusy = false;
 async function loadKalshi() {
+  if (document.hidden) return;
   if (kalshiOff()) { K.ok = false; K.err = "Off"; return; }
   if (kalshiBusy) return;
   kalshiBusy = true;
   try {
-    const r = await fetch(KAPI + "/markets?series_ticker=KXBTC15M&status=open&limit=10");
+    const r = await fetch(KAPI + "/markets?series_ticker=KXBTC15M&status=open&limit=2");
     if (!r.ok) throw new Error("HTTP " + r.status);
     const d = await r.json(), now = nowS();
     const ms = (d.markets || []).map((m) => ({t: m.ticker, open: Date.parse(m.open_time) / 1000, close: Date.parse(m.close_time) / 1000, strike: parseFloat(m.floor_strike),
@@ -171,7 +193,7 @@ async function loadKalshi() {
   } catch (e) { K.ok = false; K.err = e && e.message ? e.message : "Kalshi request blocked"; }
   finally { kalshiBusy = false; }
 }
-const kFresh = (now) => K.ok && K.m && now - K.at < 15 && S.close != null && Math.abs(K.m.close - S.close) < 5;
+const kFresh = (now) => K.ok && K.m && now - K.at < 20 && S.close != null && Math.abs(K.m.close - S.close) < 5;
 function askC(side, m) {
   if (kFresh(nowS())) { const a = side === "UP" ? K.m.ya : K.m.na; if (a != null && a >= 1 && a <= 99) return Math.round(a); }
   const u = cents(m.p); return side === "UP" ? u : 100 - u;
@@ -263,10 +285,11 @@ async function loadCandles() {
     // recent chunk every time, older chunks only when coverage is short / stale.
     const nowSec = Math.floor(nowS());
     const oldest = S.candles.length ? S.candles[0][0] : 0;
-    const needHistory = !oldest || oldest > nowSec - 47*3600 || nowSec - (window.__candleHistAt || 0) > 900;
+    const needHistory = !oldest || oldest > nowSec - 47*3600;
     const chunks = needHistory ? [0,1,2,3,4,5,6,7,8,9] : [0];
     let d = [];
     for (const i of chunks) {
+      if (i) await new Promise((ok) => setTimeout(ok, 250));
       const end = new Date((nowSec - i*300*60) * 1000).toISOString();
       const start = new Date((nowSec - (i+1)*300*60) * 1000).toISOString();
       const r = await fetch("https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=60&start=" + encodeURIComponent(start) + "&end=" + encodeURIComponent(end));
@@ -1687,13 +1710,18 @@ function finalPx(close) {
   const c = S.candles.find((x) => x[0] === close - 60);
   return c ? {px: c[2], src: "candle"} : null;
 }
+const resSeen = new Map(); let resLast = 0;
 async function kalshiResult(q) {
   if (kalshiOff() || busy.has(q.id)) return;
+  const t = Date.now(), c = resSeen.get(q.ticker);
+  if (c && c.res) { q.kres = c.res; return; }
+  if (t - resLast < 2000 || (c && t - c.at < 60000) || t / 1000 - q.close > 86400) return;
+  resLast = t; resSeen.set(q.ticker, {at: t});
   busy.add(q.id);
   try {
     const r = await fetch(KAPI + "/markets/" + encodeURIComponent(q.ticker));
     const d = await r.json(), mk = d && d.market;
-    if (mk && (mk.result === "yes" || mk.result === "no")) q.kres = mk.result;
+    if (mk && (mk.result === "yes" || mk.result === "no")) { q.kres = mk.result; resSeen.get(q.ticker).res = mk.result; }
   } catch (e) {}
   busy.delete(q.id);
 }
@@ -3052,7 +3080,7 @@ window.addEventListener("appinstalled", () => { $("#install").hidden = true; });
 let lastResumeSync = 0;
 function resumeSync(reason) {
   const now = Date.now();
-  if (now - lastResumeSync < 5000) return;
+  if (now - lastResumeSync < 60000) return;
   lastResumeSync = now;
   try {
     if (!ws || ws.readyState > 1) { clearTimeout(wsTimer); wsTimer = null; connect(); }
@@ -3068,7 +3096,6 @@ function resumeSync(reason) {
 document.addEventListener("visibilitychange", () => { if (!document.hidden) resumeSync("visible"); });
 window.addEventListener("pageshow", () => resumeSync("pageshow"));
 window.addEventListener("online", () => resumeSync("online"));
-window.addEventListener("focus", () => resumeSync("focus"));
 let wl = null; const wake = async () => { try { if (ST.wake && navigator.wakeLock) wl = await navigator.wakeLock.request("screen"); } catch (e) {} }; wake(); document.addEventListener("visibilitychange", () => { if (!document.hidden) wake(); });
 
 // Independent collapse/expand state for analysis modules.
@@ -3433,7 +3460,46 @@ if (predCandEl) {
 $("#s_tilt").value = ST.tilt != null ? ST.tilt : 0.5; $("#s_tilt").onchange = () => { ST.tilt = clamp(parseFloat($("#s_tilt").value) || 0, 0, 1); saveST(); };
 $("#s_saw").checked = ST.showSaw !== false; $("#s_saw").onchange = () => { ST.showSaw = $("#s_saw").checked; saveST(); };
 $("#s_blend").checked = ST.patBlend !== false; $("#s_blend").onchange = () => { ST.patBlend = $("#s_blend").checked; saveST(); lastAn = 0; };
-$("#exportHist").onclick = () => {
+window.__lpExportWindows = (fmt) => {
+  if (!HDB.db) { toast("History not ready"); return; }
+  const rq = HDB.db.transaction("windows").objectStore("windows").getAll();
+  rq.onsuccess = () => { const rows = (rq.result || []).sort((x, y) => (x.close || 0) - (y.close || 0));
+    let blob, name;
+    if (fmt === "csv") { const head = "close,close_iso,strike,end,up,sigma,src,path_points,path\n";
+      const body = rows.map(w => [w.close, w.close ? new Date(w.close * 1000).toISOString() : "", w.strike ?? "", w.end ?? "", w.up ?? "", w.sigma ?? "", w.src ?? "", Array.isArray(w.path) ? w.path.filter(v => v != null).length : 0, Array.isArray(w.path) ? '"' + w.path.map(v => v == null ? "" : v).join(";") + '"' : ""].join(",")).join("\n");
+      blob = new Blob([head + body], {type: "text/csv"}); name = "btc15-saved-windows.csv";
+    } else { blob = new Blob([JSON.stringify({exportedAt: new Date().toISOString(), count: rows.length, windows: rows}, null, 2)], {type: "application/json"}); name = "btc15-saved-windows.json"; }
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    toast("Exported " + rows.length + " saved windows"); };
+};
+$("#exportHist").onclick = () => window.__lpExportWindows("json");
+window.__lpImportWindows = async (file) => {
+  if (!file || !HDB.db) { toast("History not ready"); return; }
+  try {
+    const text = await file.text(); let rows = [];
+    if (/\.csv$/i.test(file.name) || text.trimStart().startsWith("close,")) {
+      const lines = text.trim().split(/\r?\n/).slice(1);
+      rows = lines.map(l => { const p = l.split(","); const pathRaw = (p.slice(8).join(",") || "").replace(/^"|"$/g, "");
+        return {close: +p[0], strike: +p[2] || null, end: +p[3] || null, up: p[4] === "" ? null : +p[4], sigma: +p[5] || null, src: p[6] || "import",
+          path: pathRaw ? pathRaw.split(";").map(v => v === "" ? null : +v) : null}; });
+    } else { const j = JSON.parse(text); rows = Array.isArray(j) ? j : (j.windows || j.windowHistory || []); }
+    const clean = rows.filter(w => w && isFinite(+w.close) && +w.close > 0).map(w => ({...w, close: Math.round(+w.close),
+      strike: +w.strike || null, end: +w.end || null, up: (w.up === 1 || w.up === true) ? 1 : (w.up === 0 || w.up === false) ? 0 : (w.end != null && w.strike != null ? (+w.end >= +w.strike ? 1 : 0) : null),
+      path: Array.isArray(w.path) ? w.path.map(v => v == null ? null : +v) : (typeof w.path === "string" ? (() => { try { return JSON.parse(w.path); } catch (e) { return null; } })() : null),
+      src: w.src || "import"}));
+    if (!clean.length) { toast("No valid windows in that file"); return; }
+    const existing = new Map(WH2.rows.map(w => [w.close, w])); let added = 0, updated = 0;
+    const tx = HDB.db.transaction("windows", "readwrite"), store = tx.objectStore("windows");
+    for (const w of clean) { const old = existing.get(w.close);
+      const oldPts = old && Array.isArray(old.path) ? old.path.filter(v => v != null).length : 0;
+      const newPts = Array.isArray(w.path) ? w.path.filter(v => v != null).length : 0;
+      if (!old) added++; else if (newPts > oldPts || (w.end && !old.end)) updated++; else continue;
+      store.put(old ? {...old, ...w, path: newPts >= oldPts ? w.path : old.path} : w); }
+    tx.oncomplete = () => { loadHist(); toast("Imported windows: " + added + " new, " + updated + " updated"); };
+    tx.onerror = () => toast("Import failed: storage error");
+  } catch (e) { toast("Import failed: " + (e.message || e)); }
+};
+if (false) $("#exportHist").onclick = () => {
   if (!HDB.db) { toast("History not ready"); return; }
   const rq = HDB.db.transaction("windows").objectStore("windows").getAll();
   rq.onsuccess = () => { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify(rq.result)], {type: "application/json"})); a.download = "btc15-window-history.json"; a.click(); };
@@ -3775,8 +3841,9 @@ renderLists();
 setView(curView);
 if ("serviceWorker" in navigator && location.protocol.startsWith("http")) navigator.serviceWorker.register("sw.js").catch(() => {});
 connect(); loadCandles(); loadKalshi();
-setInterval(poll, 2000); setInterval(loadKalshi, 3000);
-setInterval(() => { const now = nowS(); const candleAge = now - lastCandleFetch; if (candleAge > 30 || (S.candles.length < 60 && candleAge > 10)) loadCandles(); settleAll(now); roll(now); ui(now); }, 250);
+setInterval(poll, 2000);
+(function kalshiLoop(){ const left = S.close ? S.close - nowS() : 999; const wait = document.hidden ? 30000 : left < 120 ? 5000 : 15000; setTimeout(async () => { await loadKalshi(); kalshiLoop(); }, wait); })();
+setInterval(() => { const now = nowS(); const candleAge = now - lastCandleFetch; if (!document.hidden && (candleAge > 60 || (S.candles.length < 60 && candleAge > 20))) loadCandles(); settleAll(now); roll(now); ui(now); }, 250);
 
 // ---- Kalshi LIVE panel (real money; the worker holds the key and enforces the limits) ----
 (function kalshiDemoUI() {
@@ -3800,7 +3867,7 @@ setInterval(() => { const now = nowS(); const candleAge = now - lastCandleFetch;
   };
   setInterval(paint, 1000); if (ST.kDemo) setTimeout(() => check(), 1000);
   cb.checked = !!ST.kDemo; cb.onchange = () => { if (cb.checked && !confirm("Mirror paper bets to Kalshi LIVE only? This uses REAL money. Worker caps and kill switch still apply.")) { cb.checked = false; return; } ST.kDemo = cb.checked; saveST(); toast(ST.kDemo ? "Kalshi LIVE mirror on" : "Kalshi LIVE mirror off"); };
-  async function check() { try { const x = await api("status"); killed = x.killed; st.textContent = "LIVE · " + (x.keyConfigured ? "key found" : "no key configured") + " · " + (x.killed ? "KILL SWITCH ON" : "orders allowed")+(x.authError?" · "+x.authError:"") + (x.balance != null ? " · balance $" + (x.balance / 100).toFixed(2) : "") + " · today " + x.ordersToday + " orders, $" + x.spentToday.toFixed(2); kb.textContent = x.killed ? "Turn kill switch off" : "Kill switch: stop all orders";
+  async function check() { try { const x = await api("status"); killed = x.killed; if (x.authError && ST.kDemo) { ST.kDemo = false; cb.checked = false; const km = $("#kMirror"); if (km) km.checked = false; saveST(); paint(); } st.textContent = "LIVE · " + (x.keyConfigured ? "key found" : "no key configured") + " · " + (x.killed ? "KILL SWITCH ON" : "orders allowed")+(x.authError?" · "+x.authError:"") + (x.balance != null ? " · balance $" + (x.balance / 100).toFixed(2) : "") + " · today " + x.ordersToday + " orders, $" + x.spentToday.toFixed(2); kb.textContent = x.killed ? "Turn kill switch off" : "Kill switch: stop all orders";
     if (ST.kLinkBal && x.balance != null) { const open = A.pos.filter((q) => q.status === "open").length;
       if (!open) { A.balance = x.balance / 100; save(); dirty = true; st.textContent += " · paper balance linked: " + fmt$(A.balance); }
       else st.textContent += " · paper link skipped: " + open + " open paper position(s)"; } } catch (e) { st.textContent = e.message; } }
