@@ -68,7 +68,8 @@ let PROF = loadProfile();
 const saveProf = () => { try { localStorage.setItem(PKEY, JSON.stringify(PROF)); } catch (e) { warnStorage(e); } };
 
 const SKEY = "btc15_settings_v1";
-const ST = Object.assign({kalshiMode: "optional", showCalls: true, showPat: true, look: "auto", minN: 8, confirmSell: true, vibrate: true, wake: true, startBal: 1000, pats: {}, showBoard: true, showTell: true, minEdge: 3, auto: false, autoMax: 6, autoDip: 0, autoCooldown: 12, autoMinLeft: 45, autoMode: "signal", autoSL: 0, autoTrail: 0, autoRev: 0, autoTP: 0, autoTrendMin: 3, autoLateSec: 150, autoLateProb: 80, autoGuard: true, autoGuardZ: 0.5, autoStopWait: true, useHist: true, autoMinPw: 0, autoStakePct: 0, useCalib: true, memFrom: 0, fps: 30, bgUrl: "", bgDim: 45, bgBlur: 0, bgFit: "cover", cardAlpha: 100, cc: false, arrowUp: "#2ee59d", arrowDn: "#ff5a5f", arrowFontColor: "#ffffff", lineColor: "#ffffff", strikeColor: "#f7931a", gridColor: "#1c2733", axisColor: "#8593a3", tagText: "#081018", arrowSize: 100, arrowFont: 11, fillAlpha: 24, axisSize: 11, strikeWidth: 1.5, strikeStyle: "dash", arrowLabel: false, showMom: true, momZ: 1.5, autoMomBlock: false, ghost: true, ghostMin: 15, ghostColor: "#b388ff", ghostFit: false,
+const ST = Object.assign({kalshiMode: "optional", showCalls: true, showPat: true, look: "auto", minN: 8, confirmSell: true, vibrate: true, wake: true, startBal: 1000, pats: {}, showBoard: true, showTell: true, minEdge: 3, auto: false, autoMax: 6, autoDip: 0, autoCooldown: 12, autoMinLeft: 45, autoMode: "signal", autoSL: 0, autoTrail: 0, autoTrailSteps: 0, autoRev: 0, autoTP: 0, autoTrendMin: 3, autoLateSec: 150, autoLateProb: 80, autoGuard: true, autoGuardZ: 0.5, autoStopWait: true, useHist: true, autoMinPw: 0, autoStakePct: 0, useCalib: true, memFrom: 0, fps: 30, bgUrl: "", bgDim: 45, bgBlur: 0, bgFit: "cover", cardAlpha: 100, cc: false, arrowUp: "#2ee59d", arrowDn: "#ff5a5f", arrowFontColor: "#ffffff", lineColor: "#ffffff", strikeColor: "#f7931a", gridColor: "#1c2733", axisColor: "#8593a3", tagText: "#081018", arrowSize: 100, arrowFont: 11, fillAlpha: 24, axisSize: 11, strikeWidth: 1.5, strikeStyle: "dash", arrowLabel: false, showMom: true, momZ: 1.5, autoMomBlock: false, ghost: true, ghostMin: 15, ghostColor: "#b388ff", ghostFit: false, showWrongCandles: true, showForecaster: true, wcThreshold: 0.05, learnCandles: true, learnHalf: 8, chartLabels: "full",
+  aiBlendPath: true,
   showWhale: true, whale: 500000, collapsed: {},
   theme: "midnight", upColor: "#2ee59d", dnColor: "#ff5a5f", accentColor: "#f7931a",
   chartType: "area", chartStrike: true, chartGrid: true, chartMarkers: true, chartWidth: 2, chartHeight: 300,
@@ -321,6 +322,24 @@ function memReset(w) {
   histStatus(); memStatus(); toast("Memory reset: " + names[w]);
 }
 // ---------- saved-window bootstrap forecast (synthetic OHLC candles) ----------
+// A forecast candle counts as "wrong" when its close lands this far (%) from the actual
+// minute close. Used for per-candle learning and the "N wrong" badge on graded forecasts.
+const WRONG_CANDLE_PCT = 0.05;
+// Tolerance grows with the horizon (later minutes can legitimately wander further) and
+// widens in fast tape so a volatile window does not flag every candle as wrong.
+function wrongCandleTolerance(i) {
+  let vol = 0.00004;
+  try { if (typeof SIG === "function") vol = Math.max(SIG() * Math.SQRT1_2, 1e-6); } catch (e) {}
+  const volMult = clamp(vol / 0.00004, 0.7, 2.5);
+  return WRONG_CANDLE_PCT * volMult * (1 + clamp(+i || 0, 0, 14) / 15);
+}
+// Count candles whose signed error (forecast - actual, %) exceeded their tolerance.
+function wrongCandleCount(errs) {
+  if (!Array.isArray(errs)) return 0;
+  let c = 0;
+  for (let i = 0; i < errs.length && i < 15; i++) if (Number.isFinite(errs[i]) && Math.abs(errs[i]) >= wrongCandleTolerance(i)) c++;
+  return c;
+}
 const PRED_KEY = "btc15_window_prediction_v1", PRED_SCORE_KEY = "btc15_window_prediction_scores_v1";
 let PRED = null, PRED_SCORES = [];
 try { PRED = JSON.parse(localStorage.getItem(PRED_KEY) || "null"); if (!PRED || !Number.isFinite(+PRED.for) || !Array.isArray(PRED.candles) || PRED.candles.length !== 15 || PRED.candles.some(c => !c || ![c.t,c.o,c.c,c.h,c.l].every(Number.isFinite))) PRED = null; } catch (e) { PRED = null; }
@@ -338,9 +357,31 @@ const savePH = () => { PRED_HIST = dedupeForecasts(PRED_HIST).slice(-64); try { 
 function forecastCalibration() {
   const graded = PRED_HIST.filter((f) => f.res && !f.partial && Number.isFinite(f.res.end)).slice(-30);
   const n = graded.length;
-  if (!n) return {n: 0, hit: null, mae: null, bias: 0, shrink: 1, correction: 0};
-  const hit = graded.reduce((s, f) => s + (f.res.dir ? 1 : 0), 0) / n;
-  const mae = graded.reduce((s, f) => s + (f.res.mae || 0), 0) / n;
+  // Per-candle average signed error (forecast - actual, in %) at each minute of the window.
+  // Only candles present in at least 3 graded forecasts count, so the correction is earned, not guessed.
+  const perCandle = [];
+  for (let i = 0; i < 15; i++) {
+    let wsum = 0, wtot = 0;
+    for (let fi = 0; fi < graded.length; fi++) {
+      const f = graded[fi];
+      const e = f.res && f.res.candleErrs ? f.res.candleErrs[i] : null;
+      // Recent forecasts count more: recency weight decays back through the graded list.
+      const recency = Math.exp(-(graded.length - 1 - fi) / 8);
+      if (Number.isFinite(e)) { wsum += e * recency; wtot += recency; }
+    }
+    perCandle[i] = wtot >= 3 ? wsum / wtot : null;
+  }
+  if (!n) return {n: 0, hit: null, mae: null, bias: 0, shrink: 1, correction: 0, totalWrong: 0, perCandle: []};
+  const totalWrong = graded.reduce((s, f) => s + wrongCandleCount(f.res && f.res.candleErrs ? f.res.candleErrs : []), 0);
+  // Recency-weighted direction accuracy and path error: recent windows drive the calibration.
+  const half = clamp(+ST.learnHalf || 8, 1, 50);
+  let wHit = 0, wMae = 0, wTot = 0;
+  graded.forEach((f, fi) => {
+    const recency = Math.exp(-(graded.length - 1 - fi) / half);
+    wHit += f.res.dir * recency; wMae += (f.res.mae || 0) * recency; wTot += recency;
+  });
+  const hit = wHit / wTot;
+  const mae = wMae / wTot;
   const bias = clamp(graded.reduce((s, f) => s + f.res.end, 0) / n, -0.0015, 0.0015);
   // Learn from preserved forecasts: correct repeated end bias, and shrink the path
   // when direction calls have been weak. Weight grows with graded sample size.
@@ -348,8 +389,43 @@ function forecastCalibration() {
   const hitShrink = clamp(0.85 + 0.6 * (hit - 0.5), 0.7, 1.0);
   const maeShrink = clamp(1 - mae * 70, 0.55, 1.0);
   const shrink = n >= 5 ? clamp(1 - weight * (1 - hitShrink * maeShrink), 0.45, 1.0) : 1;
-  return {n, hit, mae, bias, shrink, correction: -bias * weight};
+  // Candle-level learning: at minute i the forecast has, on average, been off by
+  // perCandle[i] percent (signed). Target cumulative log-shift that cancels it, weighted
+  // by sample size and capped so a single outlier window cannot whip the curve around.
+  const learnOn = ST.learnCandles !== false;
+  const perCandleFix = perCandle.map((e) => (e == null || !learnOn) ? null : clamp(-e / 100 * weight, -0.0025, 0.0025));
+  return {n, hit, mae, bias, shrink, correction: -bias * weight, totalWrong, perCandle: perCandleFix};
 }
+// Parse optional AI path: array of 15 cumulative % moves from anchor to each minute close.
+// Accepts path, pathPct, or returns. Returns null if unusable.
+function parseAiPath(parsed) {
+  if (!parsed || typeof parsed !== "object") return null;
+  const raw = parsed.path || parsed.pathPct || parsed.returns;
+  if (!Array.isArray(raw) || raw.length < 10) return null;
+  const nums = raw.slice(0, 15).map((v) => {
+    const n = typeof v === "number" ? v : parseFloat(v);
+    return Number.isFinite(n) ? n : null;
+  });
+  if (nums.filter((v) => v != null).length < 10) return null;
+  // Fill gaps by linear carry; clamp extreme values to keep blend stable (±3%).
+  for (let i = 0; i < 15; i++) {
+    if (nums[i] == null) nums[i] = i ? nums[i - 1] : 0;
+    nums[i] = clamp(nums[i], -3, 3);
+  }
+  while (nums.length < 15) nums.push(nums[nums.length - 1] || 0);
+  return nums;
+}
+
+// Convert AI cumulative % path into a 16-point cumulative log-return curve (index 0 = 0).
+function aiPathToLogCurve(pathPct) {
+  const curve = [0];
+  for (let i = 0; i < 15; i++) {
+    const pct = pathPct[i] != null ? pathPct[i] : (pathPct[i - 1] || 0);
+    curve.push(Math.log(1 + pct / 100));
+  }
+  return curve;
+}
+
 function buildWindowPrediction(start, anchor) {
   const rows = WH2.rows.filter(w => Array.isArray(w.path) && w.path.length >= 12 && w.path[0] > 0 && w.path.every(v => v == null || (isFinite(v) && v > 0))).slice(-400);
   if (rows.length < 8 || !(anchor > 0)) return null;
@@ -388,6 +464,46 @@ function buildWindowPrediction(start, anchor) {
     scored.forEach((x,j)=>{ if (x.ret[i] != null) { v += x.ret[i]*weights[j]; wt += weights[j]; } });
     curve.push(wt ? v/wt : (curve[i-1] || 0));
   }
+
+  // --- AI path / direction blend (optional) ---
+  // When enabled and a recent AI result exists, blend the bootstrap cumulative log curve
+  // with the AI path (preferred) or apply a mild directional tilt from the AI call.
+  let aiBlendUsed = false, aiBlendMode = null, aiBlendW = 0;
+  const aiFresh = AI && AI.last && AI.last.at && (nowS() - AI.last.at) < 20 * 60;
+  const aiBlendOn = ST.aiBlendPath !== false && PROF.aiOn && aiFresh;
+  if (aiBlendOn && AI.last) {
+    const aiPath = Array.isArray(AI.last.path) ? AI.last.path : null;
+    const conf01 = clamp((AI.last.confidence || 50) / 100, 0.05, 1);
+    if (aiPath && aiPath.length >= 15) {
+      const aiCurve = aiPathToLogCurve(aiPath);
+      // Weight grows with AI confidence but never lets AI fully dominate the bootstrap.
+      aiBlendW = clamp(0.18 + conf01 * 0.42, 0.18, 0.6);
+      for (let i = 0; i < 16; i++) {
+        const a = aiCurve[i] != null ? aiCurve[i] : curve[i];
+        curve[i] = (1 - aiBlendW) * curve[i] + aiBlendW * a;
+      }
+      aiBlendUsed = true;
+      aiBlendMode = "path";
+    } else if (AI.last.call === "UP" || AI.last.call === "DOWN") {
+      // Direction-only tilt: gently scale the path end toward the AI call.
+      const end = curve[15] || 0;
+      const wantUp = AI.last.call === "UP";
+      const agree = (end >= 0) === wantUp;
+      const tilt = (agree ? 0.08 : 0.22) * conf01; // stronger when AI disagrees with bootstrap
+      const targetEnd = wantUp ? Math.max(Math.abs(end), 0.00015) : -Math.max(Math.abs(end), 0.00015);
+      const delta = (targetEnd - end) * tilt;
+      if (Math.abs(end) > 1e-9) {
+        const factor = 1 + delta / end;
+        for (let i = 1; i < 16; i++) curve[i] *= factor;
+      } else {
+        for (let i = 1; i < 16; i++) curve[i] += delta * (i / 15);
+      }
+      aiBlendUsed = true;
+      aiBlendMode = "direction";
+      aiBlendW = tilt;
+    }
+  }
+
   // Scale historical shape to current realized volatility; never claim a point forecast is certain.
   const histVol = Math.sqrt(curve.slice(1).reduce((a,v,i)=>a+(v-curve[i])**2,0)/15);
   const liveVol = Math.max(SIG()*Math.sqrt(60), 0.00002);
@@ -397,16 +513,34 @@ function buildWindowPrediction(start, anchor) {
   let confidence0 = clamp((usable.length/80)*Math.exp(-dispersion0*2e7),0.12,0.72);
   if (cal.n >= 5) confidence0 = clamp(confidence0 * clamp(0.7 + 0.6 * cal.hit, 0.7, 1.15), 0.08, 0.72);
   const confShrink = 0.45 + 0.55 * clamp(confidence0 / 0.72, 0, 1);
-  const candles=[]; let prev=anchor;
+  const candles=[]; let prev=anchor, cumFix = 0;
   for(let i=0;i<15;i++) {
     const raw = (curve[i+1]-curve[i])*scale*cal.shrink*confShrink + cal.correction/15;
-    const close = prev * Math.exp(raw);
+    // Per-candle learned cumulative log-shift (in %/100). Apply only the delta since the
+    // previous candle so each minute is nudged toward where history actually landed.
+    const target = cal.perCandle && Number.isFinite(cal.perCandle[i]) ? cal.perCandle[i] : 0;
+    const fix = target - cumFix;
+    cumFix = target;
+    const close = prev * Math.exp(raw + fix);
     const spread = Math.max(Math.abs(raw)*0.35, liveVol*0.22);
     const high = Math.max(prev,close)*Math.exp(spread), low = Math.min(prev,close)*Math.exp(-spread);
     candles.push({t:start+i*60,o:prev,c:close,h:high,l:low}); prev=close;
   }
+  let confidence = confidence0;
+  // Slight confidence bump when AI path agreed with the bootstrap end direction.
+  if (aiBlendUsed && AI.last && AI.last.call !== "WAIT") {
+    const bootDirUp = (candles[14].c >= anchor);
+    const aiUp = AI.last.call === "UP";
+    if (bootDirUp === aiUp) confidence = clamp(confidence * (1 + 0.08 * clamp((AI.last.confidence || 50) / 100, 0, 1)), 0.08, 0.78);
+  }
+  let method = "historical-window bootstrap + preserved-forecast calibration";
+  if (aiBlendUsed) {
+    method = aiBlendMode === "path"
+      ? ("historical-window bootstrap + AI path blend (" + Math.round(aiBlendW * 100) + "%)")
+      : ("historical-window bootstrap + AI direction tilt (" + Math.round(aiBlendW * 100) + "%)");
+  }
   return {for:start, created:nowS(), updated:nowS(), anchor, candles, sample:usable.length, neighbors:scored.length,
-    confidence:confidence0, cal, confShrink, method:"historical-window bootstrap + preserved-forecast calibration + low-confidence shrink"};
+    confidence, cal, confShrink, method, aiBlend: aiBlendUsed ? {mode: aiBlendMode, weight: aiBlendW, call: AI.last && AI.last.call, conf: AI.last && AI.last.confidence} : null};
 }
 function scoreWindowPrediction(actualStart) {
   const f = PRED_HIST.find(x => x.for === actualStart); if (!f || f.res) return false;
@@ -425,7 +559,19 @@ function scoreWindowPrediction(actualStart) {
     PRED_SCORES.push({t: actualStart, mae, dir: hit, end, n: pairs.length});
     PRED_SCORES = PRED_SCORES.slice(-200); try { localStorage.setItem(PRED_SCORE_KEY, JSON.stringify(PRED_SCORES)); } catch (e) {}
   }
-  f.res = {mae, dir: hit, end, partial: !!f.partial, gradedAt: nowS()}; savePH();
+  // Track per-candle signed errors (forecast minus actual, in %). Index 0 = first candle
+  // after the anchor, index 14 = candle 15. Signed so we can learn both magnitude and bias.
+  const candleErrs = [];
+  for (let i = startIdx + 1; i < 16; i++) {
+    if (actual[i] != null && forecast[i] != null && actual[i] != 0) {
+      const ci = i - startIdx - 1; // 0..14
+      if (ci >= 0 && ci <= 14) candleErrs[ci] = (forecast[i] - actual[i]) / Math.abs(actual[i]) * 100;
+    }
+  }
+  // Store per-candle error array in res if we have enough data
+  const res = {mae, dir: hit, end, partial: !!f.partial, gradedAt: nowS()};
+  if (candleErrs.some(e => Number.isFinite(e))) res.candleErrs = candleErrs;
+  f.res = res; savePH();
   return true;
 }
 function scorePastForecasts() {
@@ -458,10 +604,7 @@ function backfillWindowPaths() {
   for (const w of WH2.rows) {
     if (Array.isArray(w.path) && w.path.filter(v => v != null).length >= 12) continue;
     const open = w.open || (w.close - 900), path = [];
-    for (let i=0;i<16;i++) {
-      const c = byTime.get(open + i*60);
-      path.push(c ? (i === 0 ? c[1] : c[2]) : null);
-    }
+    for (let i=0;i<16;i++) { const c = byTime.get(open + i*60); path.push(c ? (i === 0 ? c[1] : c[2]) : null); }
     if (path.filter(v => v != null).length >= 12) { w.path = path; w.pathSrc = "coinbase-candles"; histSave(w); filled++; }
   }
   return filled;
@@ -521,7 +664,7 @@ function predictionStatusText() {
   if (next) parts.push("next-window forecast " + (next.lockedAt ? "locked" : "refreshing until lock") + " · " + next.neighbors + " similar windows · " + Math.round(next.confidence * 100) + "% confidence");
   const rem = LIVE_REMAINDER && LIVE_REMAINDER.for === S.open ? LIVE_REMAINDER : null;
   if (rem && rem.candles.length) parts.push("live remainder end " + fmt$(rem.candles[rem.candles.length-1].c) + " (not graded)");
-  if (cal.n) parts.push("accuracy from " + cal.n + " graded preserved forecasts · direction " + Math.round(cal.hit * 100) + "% · path error " + (cal.mae * 100).toFixed(3) + "% · bias correction " + (cal.correction * 100 >= 0 ? "+" : "") + (cal.correction * 100).toFixed(3) + "%");
+  if (cal.n) parts.push("accuracy from " + cal.n + " graded preserved forecasts · direction " + Math.round(cal.hit * 100) + "% · path error " + (cal.mae * 100).toFixed(3) + "% · bias correction " + (cal.correction * 100 >= 0 ? "+" : "") + (cal.correction * 100).toFixed(3) + "%" + (cal.totalWrong ? " · " + cal.totalWrong + " wrong candles" : ""));
   else parts.push("awaiting first graded forecast");
   return parts.join(" · ");
 }
@@ -599,8 +742,12 @@ function renderMom() {
   const mo = ST.showMom === false ? null : momentum();
   if (!mo) { e.textContent = ""; return; }
   const hs = mo.tag !== "CALM" ? momHist(mo.tag) : null;
+  const contPct = hs ? Math.round(hs.cont * 100) : null;
+  const contTxt = hs ? " · kept going " + contPct + "% (" + hs.n + " cases)" : "";
+  if (mo.tag === "PUMP") e.textContent = "Pumps like this faded " + (hs ? Math.round((1 - hs.cont) * 100) : 0) + "% of the time" + contTxt;
+  else if (mo.tag === "DUMP") e.textContent = "Dumps like this bounced " + (hs ? Math.round((1 - hs.cont) * 100) : 0) + "% of the time" + contTxt;
+  else e.textContent = "Price is calm — no clear directional bias" + contTxt;
   e.style.color = mo.tag === "PUMP" ? "var(--up)" : mo.tag === "DUMP" ? "var(--dn)" : "var(--mut)";
-  e.textContent = mo.tag + " " + (mo.z >= 0 ? "+" : "") + mo.z.toFixed(1) + "σ" + (hs ? " · kept going " + Math.round(hs.cont * 100) + "% (" + hs.n + ")" : "");
 }
 function histP() {
   if (ST.useHist === false || WH2.n < 40) return null;
@@ -699,13 +846,18 @@ function renderCalls(m, now, tp) {
   $("#cmSub").textContent = "Live odds · " + left + " left · $" + stake + " stake";
   const chip = $("#cmChip"); chip.textContent = topEv > 0 ? "edge found" : "no edge"; chip.className = "chip " + (topEv > 0 ? "g" : "");
   const kdiff = m.pk == null ? "" : " Model " + (m.pm * 100).toFixed(0) + "% vs Kalshi " + (m.pk * 100).toFixed(0) + "% for UP.";
-  let html = '<div class="best"><span class="chip ' + (topEv > 0 ? "g" : "a") + '">' + (topEv > 0 ? top.pl : "SKIP") + '</span><span>' +
-    (topEv > 0 ? "<b>" + top.side + "</b> looks best: " + (top.pl === "SCALP" ? "grab a quick +" + tp + "¢" : "hold to the close") + ", about " + sg$(topEv) + " per contract after fees." : "<b>No edge right now.</b> Both sides are priced at or above their win chance.") + kdiff + "</span></div>";
+  const bb = bestBet(m);
+  const leanSide = m.p >= 0.5 ? "UP" : "DOWN", leanPct = Math.round(Math.max(m.p, 1 - m.p) * 100);
+  const leanLab = '<span class="chip ' + (m.p >= 0.5 ? "g" : "r") + '">Model lean ' + leanSide + ' ' + leanPct + '%</span>';
+  const betLab = bb ? '<span class="chip ' + (bb.verdict === "GO" ? "g" : "a") + '">Best bet ' + bb.side + ' ' + (bb.edgeAfterFees >= 0 ? "+" : "") + bb.edgeAfterFees.toFixed(1) + '¢ edge · ' + bb.verdict + '</span>' : '<span class="chip a">Best bet —</span>';
+  let html = '<div class="best"><div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:6px">' + leanLab + betLab + '</div>' +
+    '<span class="chip ' + (topEv > 0 ? "g" : "a") + '">' + (topEv > 0 ? top.pl : "SKIP") + '</span><span>' +
+    (topEv > 0 ? "<b>" + top.side + "</b> has the best fee-adjusted edge: " + (top.pl === "SCALP" ? "grab a quick +" + tp + "¢" : "hold to the close") + ", about " + sg$(topEv) + " per contract." : "<b>No edge right now.</b> Both sides are priced at or above their win chance.") + kdiff + "</span></div>";
   const upPct = Math.round(m.p * 100), downPct = 100 - upPct;
   const predictedSide = m.p >= 0.5 ? "UP" : "DOWN";
   const predictedPct = Math.max(upPct, downPct);
   const projected = S.strike * Math.exp(probit(clamp(m.p, 0.01, 0.99)) * SIG() * Math.sqrt(Math.max(m.left - 30, 2)));
-  html += '<div class="predline"><div><b>Projected close: ' + predictedSide + '</b><small>' +
+  html += '<div class="predline"><div><b>Model lean: ' + predictedSide + '</b><small>' +
     predictedPct + '% model probability · estimated BTC close ' + fmt$(projected) + ' · target ' + fmt$(S.strike) +
     '</small></div><div class="pred-pct">' + predictedPct + '%</div></div>';
   html += '<div class="cgrid">';
@@ -957,6 +1109,118 @@ function renderWhales(now) {
   box.innerHTML = html;
 }
 
+// ---------- forecaster module card ----------
+function renderForecaster(now) {
+  const box = $("#forecaster"), sub = $("#fcSub"), chip = $("#fcChip");
+  if (!box) return;
+  const cal = forecastCalibration();
+  const cur = PRED_HIST.find((f) => f.for === S.open);
+  const next = PRED && PRED.for === S.close ? PRED : PRED_HIST.find((f) => f.for === S.close && !f.partial);
+  const f = next || cur;
+  const curErrs = cur && cur.res && cur.res.candleErrs ? cur.res.candleErrs : null;
+  const wrong = wrongCandleCount(curErrs);
+  const graded = PRED_HIST.filter((x) => x.res && !x.partial).length;
+
+  if (!f) {
+    if (sub) sub.textContent = "Waiting for saved windows (" + WH2.rows.length + "/8)";
+    if (chip) { chip.textContent = "building"; chip.className = "chip a"; }
+    box.innerHTML = '<div class="empty">No forecast yet. The forecaster needs about 8 saved windows with price paths before it can predict.</div>';
+    return;
+  }
+
+  const last = f.candles[f.candles.length - 1];
+  const dirUp = last.c >= f.anchor;
+  const confPct = Math.round((f.confidence == null ? 0 : f.confidence) * 100);
+  const drift = S.price && last ? (S.price - last.c) / last.c * 100 : null;
+  const aiTag = f.aiBlend ? (" · AI " + f.aiBlend.mode + " " + Math.round((f.aiBlend.weight || 0) * 100) + "%") : "";
+  if (sub) sub.textContent = (next ? "Next window " + fmtT(next.for) : "Current window") + " · " + (f.neighbors || 0) + " similar windows" + aiTag;
+  if (chip) {
+    chip.textContent = (dirUp ? "▲ UP " : "▼ DOWN ") + confPct + "%";
+    chip.className = "chip " + (dirUp ? "g" : "r");
+  }
+
+  const dirHit = cal.n ? Math.round((cal.hit || 0) * 100) : "—";
+  const pathErr = cal.n ? ((cal.mae || 0) * 100).toFixed(3) : "—";
+  const totalWrong = cal.n ? cal.totalWrong : "—";
+  const facts = [
+    ["Forecast end", fmt$(last.c)],
+    ["Live vs forecast", drift == null ? "—" : (drift >= 0 ? "+" : "") + drift.toFixed(3) + "%"],
+    ["Direction accuracy", dirHit + "%"],
+    ["Path error", pathErr + "%"],
+    ["Wrong candles", curErrs ? wrong + " of " + curErrs.length : "—"],
+    ["Graded windows", totalWrong === "—" ? "—" : graded]
+  ];
+  let html = '<div class="tiles fc-tiles">' + facts.map(([k, v]) => '<div class="tile"><span>' + k + '</span><b>' + escapeHtml(v) + '</b></div>').join("") + '</div>';
+  if (f.method) html += '<div class="tiny fc-note" style="margin-top:6px">' + escapeHtml(f.method) + '</div>';
+
+  // --- Candle accuracy GUI: 15-candle status grid + detail list for the misses ---
+  if (curErrs && curErrs.length) {
+    const okCount = curErrs.filter((e, i) => Number.isFinite(e) && Math.abs(e) < wrongCandleTolerance(i)).length;
+    const finCount = curErrs.filter((e) => Number.isFinite(e)).length;
+    const pctOk = finCount ? Math.round(okCount / finCount * 100) : 0;
+    html += '<div class="tsec">Candle accuracy</div>' +
+      '<div class="fchd"><div class="fcgauge"><b>' + pctOk + '%</b><span>candles inside tolerance</span></div>' +
+      '<div class="fccount"><span class="chip g">' + okCount + ' correct</span><span class="chip ' + (wrong ? "r" : "g") + '">' + wrong + ' wrong</span>' +
+      (finCount < curErrs.length ? '<span class="chip">' + (curErrs.length - finCount) + ' pending</span>' : '') + '</div></div>' +
+      '<div class="fcgrid">';
+    curErrs.forEach((e, i) => {
+      if (!Number.isFinite(e)) {
+        html += '<div class="fccell fc-pend" title="Minute ' + (i + 1) + ' not graded yet"><span class="fcmn">M' + (i + 1) + '</span><b class="fcv">…</b><span class="fcl">pending</span></div>';
+        return;
+      }
+      const tol = wrongCandleTolerance(i), bad = Math.abs(e) >= tol;
+      const over = Math.max(Math.abs(e) - tol, 0);
+      const fill = clamp(Math.abs(e) / Math.max(tol * 4, 1e-6) * 100, 4, 100);
+      html += '<div class="fccell ' + (bad ? "fc-bad" : "fc-ok") + '" title="Minute ' + (i + 1) + ' · error ' + (e >= 0 ? "+" : "") + e.toFixed(3) + '% · tolerance ' + tol.toFixed(3) + '%">' +
+        '<span class="fcmn">M' + (i + 1) + '</span>' +
+        '<b class="fcv">' + (e >= 0 ? "+" : "") + e.toFixed(2) + '%</b>' +
+        '<span class="fcl">' + (bad ? "wrong" : "ok") + '</span>' +
+        '<div class="fcd"><i style="width:' + fill + '%"></i></div>' +
+        (bad ? '<span class="fcby">by ' + over.toFixed(2) + '%</span>' : '') + '</div>';
+    });
+    html += '</div>';
+    const misses = curErrs.map((e, i) => ({e, i})).filter(({e, i}) => Number.isFinite(e) && Math.abs(e) >= wrongCandleTolerance(i))
+      .sort((a, b) => Math.abs(b.e) - Math.abs(a.e));
+    if (misses.length) {
+      html += '<div class="tsec">Biggest misses</div><div class="fcmiss">' + misses.slice(0, 5).map(({e, i}) =>
+        '<div class="fcmrow"><span class="chip r">M' + (i + 1) + '</span><span class="fcmn">off by <b>' + Math.abs(e).toFixed(2) + '%</b></span>' +
+        '<span class="fcmt">tolerance ' + wrongCandleTolerance(i).toFixed(3) + '%</span><span class="fcmv ' + (e > 0 ? "up" : "dn") + '">forecast was ' + (e > 0 ? "too high" : "too low") + '</span></div>').join("") + '</div>';
+    } else {
+      html += '<div class="fc-allok"><span class="chip g">every graded candle inside tolerance</span></div>';
+    }
+  } else {
+    html += '<div class="tsec">Candle accuracy</div><div class="empty">No graded current-window forecast yet. Wrong-candle learning starts after the first forecast closes (15 min).</div>';
+  }
+
+  // --- Learned corrections strip ---
+  if (cal.n) {
+    const fixes = Array.isArray(cal.perCandle) && cal.perCandle.length
+      ? cal.perCandle.map((v, i) => {
+          const fix = v == null ? 0 : v * 100;
+          const dir = fix >= 0 ? "+" : "";
+          const cls = Math.abs(fix) < 0.05 ? "fc-n" : (fix > 0 ? "fc-p" : "fc-m");
+          return '<div class="fcf ' + cls + '"><span class="fcm">M' + (i + 1) + '</span><b class="fcv">' + dir + fix.toFixed(2) + '%</b></div>';
+        }).join("")
+      : "—";
+    html += '<div class="tsec">Learned per-minute corrections (% · from ' + cal.n + ' graded)</div><div class="fcfx">' + fixes + '</div>' +
+      '<div class="tiny fc-note">Direction ' + dirHit + '% · path error ' + pathErr + '% · ' + totalWrong + ' wrong candles total · recency-weighted over the last ' + Math.min(cal.n, 30) + ' graded windows.</div>';
+  } else {
+    html += '<div class="tsec">Learned corrections</div><div class="empty">Wrong-candle learning starts after the first forecast grades (15 min).</div>';
+  }
+
+  // --- 15-candle forecast path strip ---
+  html += '<div class="tsec">Forecast path · 15 candles</div><div class="fcpath">';
+  f.candles.forEach((c, i) => {
+    const chg = i === 0 ? 0 : (c.c - f.candles[i - 1].c) / f.candles[i - 1].c * 100;
+    const cls = i === 0 ? "fc-anchor" : (chg >= 0 ? "fc-up" : "fc-dn");
+    html += '<div class="fcc ' + cls + '"><div class="fcmn">M' + (i + 1) + '</div>' +
+      '<div class="fcp">' + fmt$(c.c) + '</div>' +
+      '<div class="fcchg ' + (chg >= 0 ? "g" : "r") + '">' + (chg >= 0 ? "+" : "") + chg.toFixed(2) + '%</div></div>';
+  });
+  html += '</div><div class="tiny fc-note">M1 = anchor (live price) · M15 = forecast window end · color = per-candle move direction · anchor is not graded.</div>';
+  box.innerHTML = html;
+}
+
 // ---------- auto trader + calibration ----------
 function outc(q) { return q.status === "won" ? 1 : q.status === "lost" ? 0 : (q.out === 1 || q.out === 0) ? q.out : null; }
 function calib() {
@@ -977,10 +1241,43 @@ function sideGuard(side, m) {
   const z = Math.log(S.price / S.strike) / (SIG() * Math.sqrt(Math.max(m.left, 2))), t = Math.max(0, +ST.autoGuardZ || 0);
   return side === "UP" ? z <= -t : z >= t;
 }
+// ---------- single source of truth for the best bet ----------
+// Returns { side, ask, calibratedWinProb, feeCents, edgeAfterFees, breakEvenPct, verdict,
+//           leanDir, modelLean, plan, topEv }. Called by Teller, Coach, Call Maker headline,
+//           Auto Trader and AI Advisor so they can never disagree about what to do.
+function bestBet(m) {
+  if (!m || !CALLS || CALLS.close !== S.close || !CALLS.rs) return null;
+  const stake = parseFloat($("#stake").value) || 10;
+  const feeOn = $("#fee").checked;
+  const fee = (c) => feeOn ? feeCents(c) : 0;
+  const cal = calib();
+  const cands = CALLS.rs.map((r) => {
+    const side = r.side, up = side === "UP";
+    const pw = r.a.pw;                    // model win prob (fraction) for this side
+    const leanDir = m.p >= 0.5 ? "UP" : "DOWN";
+    const modelLean = up ? m.p : (1 - m.p);
+    const calWin = ST.useCalib !== false ? pw * cal.k : pw;   // calibrated win prob
+    const be = r.od.be;                   // break-even percent of cost
+    const edgeCents = calWin * 100 - r.c - fee(r.c);   // cents per contract after fees
+    return {side, c: r.c, pw, calWin, edge: edgeCents / 100, breakEvenPct: be, leanDir, modelLean, plan: r.pl, r};
+  });
+  cands.sort((x, y) => y.edge - x.edge);
+  const b = cands[0];
+  const minEdge = +ST.minEdge || 3;
+  const verdict = b.edge * 100 >= minEdge ? "GO" : "WAIT";
+  return {side: b.side, ask: b.c, calibratedWinProb: b.calWin, feeCents: fee(b.c),
+          edgeAfterFees: b.edge / 100, breakEvenPct: b.breakEvenPct, verdict,
+          leanDir: b.leanDir, modelLean: b.modelLean, plan: b.plan, topEv: Math.max(b.r.a.evH, b.r.a.evS)};
+}
+var autoWhy = "", autoGoSince = 0, autoFreePick = {close: null, side: null};
 function autoTrade(m, now) {
   // Fail closed: stale/offline quotes must never trigger simulated entries.
   if (!ST.auto || !TELL || TELL.close !== S.close || now - S.lastTickAt > 8) return;
   if (kalshiRequired() && !kFresh(now)) return; // optional/off: Coinbase/model prices are enough
+  // Run AI prediction if enabled and not already querying
+  if (PROF.aiOn && PROF.aiEndpoint && !AI.busy && S.close != null) {
+    try { maybeAutoAskAI(now); } catch (_) {}
+  }
   const mode = ST.autoMode || "signal";
   for (const q of A.pos) {
     if (q.status !== "open" || !q.auto || q.close !== S.close) continue;
@@ -996,42 +1293,44 @@ function autoTrade(m, now) {
     if (why) { q.exitWhy = why; if (why === "stop" || why === "trail" || why === "reversal") { if (ST.autoStopWait) autoStopWindow = S.close; } sell(q.id); }
   }
   if (checkRiskGuardrail()) return;
-  if (autoLastWindow !== S.close) { autoLastWindow = S.close; autoLastEntry = 0; AUTO_TAPE.UP.length = 0; AUTO_TAPE.DOWN.length = 0; }
+  if (autoLastWindow !== S.close) { autoLastWindow = S.close; autoLastEntry = 0; autoGoSince = 0; AUTO_TAPE.UP.length = 0; AUTO_TAPE.DOWN.length = 0; }
   if (autoStopWindow === S.close) return;
-  const b = TELL.b, late = mode === "late";
-  if (!b || TELL.closing || m.left < Math.max(10, +ST.autoMinLeft || 45)) return;
-  if (late && m.left > Math.max(30, +ST.autoLateSec || 150)) return;
-  const side = b.r.side, ask = askC(side, m), tape = AUTO_TAPE[side];
-  tape.push({t: now, c: ask});
-  while (tape.length && now - tape[0].t > 90) tape.shift();
-  const recentHigh = tape.length ? Math.max(...tape.map(x => x.c)) : ask;
-  const dip = recentHigh - ask;
-  const dipNeeded = Math.max(0, +ST.autoDip || 0);
-  const dipReady = late || dipNeeded === 0 || dip >= dipNeeded;
-  const entryLimit = b.lim || maxEntry(b.r.a.pw, ST.minEdge);
-  const priceReady = ask <= entryLimit;
-  const signalReady = b.v === "GO" && !b.opp;
-  if (!signalReady || !priceReady || !dipReady) return;
-  if (sideGuard(side, m)) return;
-  if (ST.autoMomBlock) { const mo = momentum(); if (mo && ((side === "DOWN" && mo.tag === "PUMP") || (side === "UP" && mo.tag === "DUMP"))) return; }
-  if (mode === "trend" && autoTrend(side) !== true) return;
-  if (late && b.r.a.pw * 100 < (+ST.autoLateProb || 80)) return;
-  if ((+ST.autoMinPw || 0) > 0 && b.r.a.pw * 100 < ST.autoMinPw) return;
+  const late = mode === "late", free = mode === "free";
+  // keep both sides' ask history running so the dip filter always has real data
+  for (const sd of ["UP", "DOWN"]) { const a0 = askC(sd, m); if (a0 != null) { const tp = AUTO_TAPE[sd]; tp.push({t: now, c: a0}); while (tp.length && now - tp[0].t > 90) tp.shift(); } }
+  autoWhy = "";
+  if (TELL.closing || m.left < Math.max(10, +ST.autoMinLeft || 45)) return;
+  const BBT = bestBet(m);
+  if (!free && (!BBT || BBT.verdict !== "GO")) { autoGoSince = 0; autoWhy = BBT ? "best edge " + (BBT.edgeAfterFees * 100).toFixed(1) + "¢ is under your " + ST.minEdge + "¢ minimum" : "waiting for prices"; return; }
+  if (!free && !autoGoSince) autoGoSince = now;
+  if (late && m.left > Math.max(30, +ST.autoLateSec || 150)) { autoWhy = "late entry opens with " + Math.round(+ST.autoLateSec || 150) + "s left"; return; }
+  if (free && 900 - m.left < (+ST.freeDelay || 0)) { autoWhy = "free-fire starts " + Math.round(+ST.freeDelay || 0) + "s into the window"; return; }
+  const pick = free ? (ST.freeSide === "best" && BBT ? BBT.side : ST.freeSide === "random" ? (Math.random() < 0.5 ? "UP" : "DOWN") : (m.p >= 0.5 ? "UP" : "DOWN")) : BBT.side;
+  if (free && autoFreePick.close !== S.close) autoFreePick = {close: S.close, side: pick};
+  const side = free ? autoFreePick.side : pick, ask = askC(side, m);
+  if (ask == null) { autoWhy = "waiting for a " + side + " price"; return; }
+  const tape = AUTO_TAPE[side], recentHigh = tape.length ? Math.max(...tape.map(x => x.c)) : ask, dip = recentHigh - ask;
+  if (!free) {
+    const dipNeeded = Math.max(0, +ST.autoDip || 0);
+    if (!(late || dipNeeded === 0 || dip >= dipNeeded || now - autoGoSince >= (+ST.autoDipWait || 45))) { autoWhy = "GO " + side + " · waiting for a " + dipNeeded + "¢ dip (now " + dip.toFixed(0) + "¢)"; return; }
+    if (sideGuard(side, m)) { autoWhy = "GO " + side + " blocked: BTC is clearly on the other side of the strike"; return; }
+    if (ST.autoMomBlock) { const mo = momentum(); if (mo && ((side === "DOWN" && mo.tag === "PUMP") || (side === "UP" && mo.tag === "DUMP"))) { autoWhy = "GO " + side + " blocked by " + mo.tag.toLowerCase() + " filter"; return; } }
+    if (mode === "trend" && autoTrend(side) !== true) { autoWhy = "GO " + side + " · waiting for BTC trend to agree"; return; }
+    if (late && BBT.calibratedWinProb * 100 < (+ST.autoLateProb || 80)) { autoWhy = "win chance under your late-entry minimum"; return; }
+    if ((+ST.autoMinPw || 0) > 0 && BBT.calibratedWinProb * 100 < ST.autoMinPw) { autoWhy = "win chance under your " + ST.autoMinPw + "% minimum"; return; }
+  }
   const count = A.pos.filter(q => q.auto && q.close === S.close).length;
-  if (count >= clamp(parseInt(ST.autoMax, 10) || 4, 1, 12)) return;
-  if (now - autoLastEntry < Math.max(0, +ST.autoCooldown || 0)) return;
+  if (count >= clamp(parseInt(ST.autoMax, 10) || 4, 1, 12)) { autoWhy = "max bets for this window reached"; return; }
+  if (now - autoLastEntry < Math.max(0, +ST.autoCooldown || 0)) { autoWhy = "cooldown between bets"; return; }
   const stake = +ST.autoStakePct > 0 ? Math.max(1, A.balance * ST.autoStakePct / 100) : (parseFloat($("#stake").value) || 10);
   const n = Math.floor(stake / (ask / 100) + 1e-9), cost = n * ask / 100;
   const fee = $("#fee").checked ? feeFor(n, ask) : 0;
-  if (n < 1 || cost + fee > A.balance + 1e-9) return;
-  // Cap combined auto exposure in one 15-minute window at 8% of available balance.
-  const windowExposure = A.pos.filter(q => q.auto && q.close === S.close && q.status === "open").reduce((s,q)=>s+(q.cost||0)+(q.fee||0),0);
-  if (windowExposure + cost + fee > Math.min(A.balance, Math.max(0, A.balance * 0.08))) return;
-  const pwc = clamp(b.r.a.pw * calib().k, 0, 1);
-  const ev = pwc * 100 - ask - feeCents(ask);
-  if (ev < ST.minEdge) return;
+  if (n < 1 || cost + fee > A.balance + 1e-9) { autoWhy = "not enough paper balance for this stake"; return; }
+  const windowExposure = A.pos.filter(q => q.auto && q.close === S.close && q.status === "open").reduce((s, q) => s + (q.cost || 0) + (q.fee || 0), 0);
+  if (windowExposure + cost + fee > Math.min(A.balance, Math.max(0, A.balance * 0.08))) { autoWhy = "per-window exposure cap (8% of balance)"; return; }
   autoLastEntry = now;
-  bet(side, {auto: true, pw: b.r.a.pw, pa: TELL.patDir === side ? "agree" : "neutral", plan: mode === "scalp" ? "SCALP" : mode === "signal" ? b.r.pl : "HOLD", amode: mode, dip, recentHigh});
+  const pwRaw = side === "UP" ? m.p : 1 - m.p;
+  bet(side, {auto: true, pw: pwRaw, pa: TELL.patDir === side ? "agree" : "neutral", plan: mode === "scalp" ? "SCALP" : mode === "signal" && BBT ? BBT.plan : "HOLD", amode: mode, dip, recentHigh});
 }
 function syncAutoUI() {
   const t = $("#autoOn"); if (t && t.checked !== !!ST.auto) t.checked = !!ST.auto;
@@ -1054,10 +1353,11 @@ function renderAuto(now) {
     else if (!mm || !TELL || TELL.close !== S.close) autoSub = "On · waiting for live signals";
     else if (mm.left < Math.max(10, +ST.autoMinLeft || 45)) autoSub = "On · waiting for the next window";
     else if (autoLastWindow === S.close && now - autoLastEntry < Math.max(0, +ST.autoCooldown || 0)) autoSub = "On · auto cooldown active";
-    else if (TELL.b && TELL.b.v === "GO") autoSub = "On · GO signal — waiting for entry conditions";
+    else if (autoWhy) autoSub = "On · " + autoWhy;
+    else if (TELL.b && TELL.b.v === "GO") autoSub = "On · GO signal — checking entry conditions";
     else autoSub = "On · watching for a GO signal";
   }
-  if (ST.auto) autoSub += " · " + ({signal: "signal pick", scalp: "scalp", hold: "hold to close", trend: "trend follow", late: "late entry"}[ST.autoMode || "signal"] || "");
+  if (ST.auto) autoSub += " · " + ({signal: "signal pick", scalp: "scalp", hold: "hold to close", trend: "trend follow", late: "late entry", free: "paper free-fire"}[ST.autoMode || "signal"] || "");
   $("#autoSub").textContent = autoSub;
   const grp = (label, f) => {
     const xs = au.filter((q) => outc(q) != null && f(q)); if (!xs.length) return "";
@@ -1353,6 +1653,13 @@ function sendWebhook(content, dryRun) {
 }
 
 // ---------- betting ----------
+function kalshiMirror(q) {
+  if (!ST.kDemo || !q.ticker) return;
+  const tk = localStorage.getItem("btc15_rec_token"); if (!tk) return toast("Kalshi demo: set your recorder token first");
+  fetch("/api/kdemo/order", {method: "POST", headers: {Authorization: "Bearer " + tk, "Content-Type": "application/json"}, body: JSON.stringify({ticker: q.ticker, side: q.side === "UP" ? "yes" : "no", count: q.n, price: q.c, ref: q.id})})
+    .then((r) => r.json().then((j) => ({ok: r.ok, j}))).then(({ok, j}) => { q.kdemo = ok ? (j.order_id || "sent") : "failed"; if (!ok) toast("Kalshi demo: " + (j.error || "order failed")); save(); })
+    .catch(() => toast("Kalshi demo: could not reach the worker"));
+}
 function bet(side, opts) {
   const now = nowS(), m = model(now);
   if (!m) return toast("Waiting for live price…");
@@ -1389,6 +1696,7 @@ function bet(side, opts) {
   const msg = (opts && opts.auto ? "Auto bought " : "Bought ") + n + " " + side + " @ " + c + "¢ · " + fmt$(cost + fee) + " · scalp " + sgn$(sp) + " at " + goal + "¢";
   toast(msg, opts && opts.auto ? undefined : q.id);
   sendWebhook(msg);
+  try { kalshiMirror(q); } catch (e) {}
 }
 function undo(id) {
   const i = A.pos.findIndex((q) => q.id === id && q.status === "open");
@@ -1463,35 +1771,62 @@ function ui(now) {
     kmode === "off" ? "Paper money only. Kalshi support is off; quotes are Coinbase/model estimates." :
     "Paper money only. Kalshi support is offline; Coinbase/model estimates keep the app running.";
   samplePaths(m, now);
-  try { refreshWindowPrediction(); const pe = $("#predictionStatus"); if (pe) pe.textContent = predictionStatusText(); } catch(e) { logErr("forecast", e); }
+  try {
+    refreshWindowPrediction();
+    const pe = $("#predictionStatus"); if (pe) pe.textContent = predictionStatusText();
+    const cur = PRED_HIST.find((f) => f.for === S.open);
+    const curErrs = cur && cur.res && cur.res.candleErrs ? cur.res.candleErrs : null;
+    const wrong = wrongCandleCount(curErrs);
+    const we = $("#wrongCandles");
+    if (we) {
+      if (ST.showWrongCandles === false) { we.style.display = "none"; }
+      else {
+        we.style.display = "";
+        we.textContent = !curErrs ? "wrong candles: awaiting a graded forecast" :
+          (wrong ? wrong + " wrong candle" + (wrong === 1 ? "" : "s") + " · " + (wrong > 0 ? "forecast drifted" : "within tolerance") : "0 wrong candles · all inside tolerance");
+      }
+    }
+    const wcEl = $("#s_wcReadout");
+    if (wcEl) {
+      const cal = forecastCalibration();
+      const fixes = Array.isArray(cal.perCandle) ? cal.perCandle.map((v) => v == null ? "—" : (v * 100 >= 0 ? "+" : "") + (v * 100).toFixed(3)).join(" ") : "";
+      wcEl.textContent = ST.showWrongCandles === false ? "Wrong-candle readout is hidden." :
+        !cal.n ? "No graded forecasts yet. Wrong-candle learning starts once forecasts close." :
+        "Learned per-minute correction (%): " + fixes + " · " + cal.totalWrong + " wrong candles across " + cal.n + " graded windows";
+    }
+  } catch(e) { logErr("forecast", e); }
   try { maybeAutoAskAI(now); } catch(e) {}
   try {
     const coach = $("#tradeCoachText");
     if (coach) {
-      const side = m.p >= 0.5 ? "UP" : "DOWN", prob = Math.round(Math.max(m.p,1-m.p)*100), ask = askC(side,m), edge = Math.round((Math.max(m.p,1-m.p)*100-ask)*10)/10;
+      const bb = bestBet(m);
+      const side = m.p >= 0.5 ? "UP" : "DOWN", prob = Math.round(Math.max(m.p,1-m.p)*100), ask = askC(side,m);
       const stale = now-S.lastTickAt>8;
-      const dist = S.price - S.strike, distTxt = fmt$(Math.abs(dist), 0) + (dist >= 0 ? " above" : " below") + " strike";
+      const dist = S.price - S.strike;
       let patTxt = "";
       try {
         const pr = PS.res && PS.res.rows ? PS.res.rows.filter(r => r.dir && r.n >= ST.minN) : [];
         if (pr.length) {
           const top = pr.slice().sort((a,b) => (b.hit || 0) - (a.hit || 0))[0];
-          patTxt = " Top pattern: " + top.name + " " + (top.dir > 0 ? "UP" : "DOWN") + (top.hit != null ? " (" + Math.round(top.hit*100) + "% hit)" : "") + ".";
+          patTxt = top.name + " " + (top.dir > 0 ? "UP" : "DOWN") + (top.hit != null ? " (" + Math.round(top.hit*100) + "% hit)" : "");
         }
       } catch (e) {}
+      const leanLab = '<span class="chip ' + (side === "UP" ? "g" : "r") + '">Model lean ' + side + ' ' + prob + '%</span>';
+      const betLab = bb ? '<span class="chip ' + (bb.verdict === "GO" ? "g" : "a") + '">Best bet ' + bb.side + ' · ' + (bb.edgeAfterFees >= 0 ? "+" : "") + bb.edgeAfterFees.toFixed(1) + '¢ · ' + bb.verdict + '</span>' : '<span class="chip a">Best bet —</span>';
       coach.innerHTML = stale ? '<div class="tiny">Live BTC feed is stale. Auto entries are paused until fresh prices return.</div>' :
-        '<div class="tiles"><div class="tile"><span>Lean</span><b style="color:' + (side === "UP" ? "var(--up)" : "var(--dn)") + '">' + side + " " + prob + '%</b></div>' +
+        '<div class="tiles"><div class="tile"><span>Model lean</span><b style="color:' + (side === "UP" ? "var(--up)" : "var(--dn)") + '">' + side + ' ' + prob + '%</b></div>' +
+        '<div class="tile"><span>Best bet</span><b>' + (bb ? bb.side + ' @ ' + bb.ask + '¢' : '—') + '</b></div>' +
         '<div class="tile"><span>Vs strike</span><b>' + (dist >= 0 ? "+" : "-") + fmt$(Math.abs(dist), 0) + '</b></div>' +
-        '<div class="tile"><span>Time left</span><b>' + fmtLeft(m.left) + '</b></div>' +
-        '<div class="tile"><span>Edge / min</span><b style="color:' + (edge >= ST.minEdge ? "var(--up)" : "var(--dn)") + '">' + edge + "¢ / " + ST.minEdge + '¢</b></div></div>' +
-        (patTxt ? '<div style="margin-top:6px"><span class="chip a">' + patTxt.replace(" Top pattern: ", "").replace(/\.$/, "") + '</span></div>' : "") +
-        '<div class="tiny" style="margin-top:6px">Ask ' + ask + '¢ · ' + (edge < ST.minEdge ? "edge is below your minimum, so waiting is safer." : "clears the edge filter; check the Teller before entering.") + '</div>';
-        "Model leans " + side + " (" + prob + "%). Price is " + distTxt + ", " + fmtLeft(m.left) + " left." + patTxt + " Current paper ask: " + ask + "¢; edge before fees: " + edge + "¢. " + (edge < ST.minEdge ? "Edge is below your " + ST.minEdge + "¢ minimum, so waiting is safer." : "Signal clears the basic edge filter; check the opposing signals and risk limits before acting.");
+        '<div class="tile"><span>Time left</span><b>' + fmtLeft(m.left) + '</b></div></div>' +
+        '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">' + leanLab + betLab + '</div>' +
+        (patTxt ? '<div style="margin-top:6px"><span class="chip a">' + patTxt + '</span></div>' : "") +
+        '<div class="tiny" style="margin-top:6px">Break-even ' + (bb ? bb.breakEvenPct.toFixed(0) + '% · ' : '') + (bb ? (bb.verdict === "GO" ? "edge clears your " + ST.minEdge + "¢ minimum." : "edge is under your " + ST.minEdge + "¢ minimum — wait.") : "waiting for live odds.") + '</div>';
     }
   } catch(e) {}
 
-  if (now - lastAn > 3) { lastAn = now; try { runAnalysis(m, now); } catch (e) { logErr("call-maker", e); } if (ST.showPat) { try { renderPatterns(now); } catch (e) { logErr("patterns", e); } } if (ST.showBoard) { try { renderBoard(now); } catch (e) { logErr("scoreboard", e); } } try { renderWhales(now); } catch (e) { logErr("whales", e); } try { renderAuto(now); } catch (e) { logErr("auto-card", e); } dirty = true; }
+  if (now - lastAn > 3) { lastAn = now; try { runAnalysis(m, now); } catch (e) { logErr("call-maker", e); } if (ST.showPat) { try { renderPatterns(now); } catch (e) { logErr("patterns", e); } } if (ST.showBoard) { try { renderBoard(now); } catch (e) { logErr("scoreboard", e); } } try { renderWhales(now); } catch (e) { logErr("whales", e); } if (ST.showForecaster !== false) { try { renderForecaster(now); } catch (e) { logErr("forecaster", e); } } try { renderAuto(now); } catch (e) { logErr("auto-card", e); } dirty = true; }
   if ((ST.showTell || ST.auto) && now - lastTell > 1) { lastTell = now; try { renderTeller(m, now); } catch (e) { logErr("teller", e); } try { autoTrade(m, now); } catch (e) { logErr("auto-trade", e); } }
+  if (ST.auto && PROF.aiOn && PROF.aiEndpoint) { try { runAutoAI(now); } catch (_) {} }
   if (dirty || now - lastList > 1) {
     renderLists();
     if (curView === "home") renderHome();
@@ -2182,8 +2517,9 @@ function drawArrow(g, AR, X, Y, now, L, T, PW, PH, upCol, dnCol) {
   if (ST.arrowLabel) { g.globalAlpha = 1; g.fillStyle = CC("arrowFontColor", c); g.font = "bold " + CC("arrowFont", 11) + "px system-ui"; g.textAlign = "right"; g.textBaseline = "bottom"; g.fillText((upD ? "UP" : "DOWN") + " · conf " + Math.round(conf * 100) + "%", xEnd - 2, y1 - hs * 1.6 - 2); }
   g.restore();
 }
+const chartLabelMode = () => ST.chartLabels === "off" ? "off" : ST.chartLabels === "minimal" ? "minimal" : "full";
 function drawChartLabel(g, text, x, y, color, L, PW) {
-  g.save();
+  if (chartLabelMode() === "off") return;
   g.font = "bold 10px system-ui";
   g.textAlign = "left";
   g.textBaseline = "top";
@@ -2196,6 +2532,7 @@ function drawChartLabel(g, text, x, y, color, L, PW) {
   g.restore();
 }
 function drawSawBadge(g, AR, L, T, PW, compact, forecastsVisible) {
+  if (chartLabelMode() === "off") return;
   const sw = AR.saw, bt = AR.bt, lines = [];
   if (sw) {
     const long = sw.detected ? "Sawtooth · " + sw.b + " of " + sw.n + " sharp moves snapped back this hour" : "No sawtooth · " + (sw.er >= 0.25 ? "trending" : "mixed");
@@ -2208,7 +2545,7 @@ function drawSawBadge(g, AR, L, T, PW, compact, forecastsVisible) {
   g.save(); g.font = "11px system-ui"; g.textAlign = "right"; g.textBaseline = "middle";
   let y = T + (compact && forecastsVisible ? 48 : 12);
   for (const ln of lines) {
-    let txt = compact ? ln.s : ln.t;
+    let txt = (compact || chartLabelMode() === "minimal") ? ln.s : ln.t;
     const maxWidth = Math.max(70, PW - 24);
     while (txt.length > 8 && g.measureText(txt).width > maxWidth - 14) txt = txt.slice(0, -2).trimEnd() + "…";
     const w = Math.min(g.measureText(txt).width + 14, maxWidth), x = L + PW - 6;
@@ -2322,7 +2659,8 @@ function draw() {
         g.strokeRect(x - hw / 2, Math.min(Y(c.o), Y(c.c)), hw, Math.max(1.5, Math.abs(Y(c.c) - Y(c.o))));
       }
       g.setLineDash([]);
-      const flabel = f.res ? (f.res.dir ? "✓ " : "✗ ") + (w < 520 ? "" : "FORECAST ") + (f.res.end >= 0 ? "+" : "") + (f.res.end * 100).toFixed(3) + "%" :
+      const wrong = f.res && f.res.candleErrs ? wrongCandleCount(f.res.candleErrs) : 0;
+      const flabel = f.res ? (f.res.dir ? "✓ " : "✗ ") + (w < 520 ? "" : "FORECAST ") + (f.res.end >= 0 ? "+" : "") + (f.res.end * 100).toFixed(3) + "%" + (wrong ? " · " + wrong + " wrong" : "") :
         f.for === S.open ? (f.partial ? "FORECAST · current remainder" : "FORECAST · current window") : "FORECAST · preserved";
       drawChartLabel(g, flabel, X(Math.max(f.for, f.candles[0] ? f.candles[0].t : f.for)) + 4, T + PH - 20, ST.ghostColor || "#b388ff", L, PW);
       g.restore();
@@ -2601,6 +2939,7 @@ function applySettings() {
   const ac = $("#autoCard"); if (ac) ac.hidden = ST.showAuto === false;
   const cc = $("#coachCard"); if (cc) cc.hidden = ST.showCoach === false;
   const aic = $("#aiCard"); if (aic) aic.hidden = ST.showAI === false;
+  const fcc = $("#forecasterCard"); if (fcc) fcc.hidden = ST.showForecaster === false;
   if (ST.showPat || ST.showBoard) PS.key = "";
   lastAn = 0; lastTell = 0;
 }
@@ -2676,14 +3015,23 @@ function applySettings() {
   bind("#s_adip", "autoDip", (e) => clamp(parseInt(e.value, 10) || 0, 0, 20));
   bind("#s_acool", "autoCooldown", (e) => clamp(parseInt(e.value, 10) || 0, 0, 300));
   bind("#s_amin", "autoMinLeft", (e) => clamp(parseInt(e.value, 10) || 45, 10, 300));
-  bind("#s_amode", "autoMode", (e) => e.value); bind("#s_asl", "autoSL", (e) => clamp(parseInt(e.value, 10) || 0, 0, 60)); bind("#s_atrail", "autoTrail", (e) => clamp(parseInt(e.value, 10) || 0, 0, 60));
+  bind("#s_amode", "autoMode", (e) => e.value); bind("#s_asl", "autoSL", (e) => clamp(parseInt(e.value, 10) || 0, 0, 60)); bind("#s_atrail", "autoTrail", (e) => clamp(parseInt(e.value, 10) || 0, 0, 60)); bind("#s_atrailSteps", "autoTrailSteps", (e) => clamp(parseInt(e.value, 10) || 0, 0, 10));
+  bind("#s_freeside", "freeSide", (e) => e.value); bind("#s_freedelay", "freeDelay", (e) => clamp(parseInt(e.value, 10) || 0, 0, 800)); bind("#s_dipwait", "autoDipWait", (e) => clamp(parseInt(e.value, 10) || 0, 0, 600));
+  $("#s_freeside").value = ST.freeSide || "lean"; $("#s_freedelay").value = ST.freeDelay || 0; $("#s_dipwait").value = ST.autoDipWait != null ? ST.autoDipWait : 45;
   bind("#s_arev", "autoRev", (e) => clamp(parseFloat(e.value) || 0, 0, 5000)); bind("#s_atp", "autoTP", (e) => clamp(parseInt(e.value, 10) || 0, 0, 60)); bind("#s_atrend", "autoTrendMin", (e) => clamp(parseInt(e.value, 10) || 3, 1, 15));
   bind("#s_alate", "autoLateSec", (e) => clamp(parseInt(e.value, 10) || 150, 30, 600)); bind("#s_alprob", "autoLateProb", (e) => clamp(parseFloat(e.value) || 80, 55, 99)); bind("#s_aguardz", "autoGuardZ", (e) => clamp(parseFloat(e.value) || 0, 0, 3));
   bind("#s_aguard", "autoGuard", (e) => e.checked); bind("#s_astopw", "autoStopWait", (e) => e.checked); bind("#s_uhist", "useHist", (e) => e.checked);
-  [["#s_amode", "autoMode"], ["#s_asl", "autoSL"], ["#s_atrail", "autoTrail"], ["#s_arev", "autoRev"], ["#s_atp", "autoTP"], ["#s_atrend", "autoTrendMin"], ["#s_alate", "autoLateSec"], ["#s_alprob", "autoLateProb"], ["#s_aguardz", "autoGuardZ"]].forEach(([i, k]) => { $(i).value = ST[k]; });
+  [["#s_amode", "autoMode"], ["#s_asl", "autoSL"], ["#s_atrail", "autoTrail"], ["#s_atrailSteps", "autoTrailSteps"], ["#s_arev", "autoRev"], ["#s_atp", "autoTP"], ["#s_atrend", "autoTrendMin"], ["#s_alate", "autoLateSec"], ["#s_alprob", "autoLateProb"], ["#s_aguardz", "autoGuardZ"]].forEach(([i, k]) => { $(i).value = ST[k]; });
   [["#s_aguard", "autoGuard"], ["#s_astopw", "autoStopWait"], ["#s_uhist", "useHist"]].forEach(([i, k]) => { $(i).checked = ST[k] !== false; });
-  bind("#s_aminpw", "autoMinPw", (e) => clamp(parseFloat(e.value) || 0, 0, 95)); bind("#s_astake", "autoStakePct", (e) => clamp(parseFloat(e.value) || 0, 0, 50)); bind("#s_spcts", "stakePcts", (e) => e.value.replace(/[^0-9.,]/g, "")); bind("#s_sdyn", "stakeDyn", (e) => e.checked); $("#s_spcts").value = ST.stakePcts || "1,2,5,10"; $("#s_sdyn").checked = ST.stakeDyn !== false; bind("#s_ucal", "useCalib", (e) => e.checked);
-  $("#s_aminpw").value = ST.autoMinPw; $("#s_astake").value = ST.autoStakePct; $("#s_ucal").checked = ST.useCalib !== false;
+  bind("#s_aminpw", "autoMinPw", (e) => clamp(parseFloat(e.value) || 0, 0, 95)); bind("#s_astake", "autoStakePct", (e) => clamp(parseFloat(e.value) || 0, 0, 50)); bind("#s_spcts", "stakePcts", (e) => e.value.replace(/[^0-9.,]/g, "")); bind("#s_sdyn", "stakeDyn", (e) => e.checked); $("#s_spcts").value = ST.stakePcts || "1,2,5,10"; $("#s_sdyn").checked = ST.stakeDyn !== false; bind("#s_ucal", "useCalib", (e) => e.checked); bind("#s_wrongCandles", "showWrongCandles", (e) => e.checked); bind("#s_showForecaster", "showForecaster", (e) => e.checked); bind("#s_chartLabels", "chartLabels", (e) => e.value);
+  $("#s_aminpw").value = ST.autoMinPw; $("#s_astake").value = ST.autoStakePct; $("#s_ucal").checked = ST.useCalib !== false; $("#s_wrongCandles").checked = ST.showWrongCandles !== false; $("#s_chartLabels").value = ST.chartLabels || "full";
+  bind("#s_wcThreshold", "wcThreshold", (e) => clamp(parseFloat(e.value) || 0.05, 0.01, 0.5));
+  bind("#s_learnCandles", "learnCandles", (e) => e.checked);
+  bind("#s_learnHalf", "learnHalf", (e) => clamp(parseInt(e.value, 10) || 8, 1, 50));
+  bind("#s_chartLabels", "chartLabels", (e) => e.value);
+  $("#s_wcThreshold").value = ST.wcThreshold != null ? ST.wcThreshold : 0.05;
+  $("#s_learnCandles").checked = ST.learnCandles !== false;
+  $("#s_learnHalf").value = ST.learnHalf != null ? ST.learnHalf : 8;
   $("#s_apreset").onchange = (e) => { const p = PRESETS[e.target.value]; if (p && confirm("Apply the " + e.target.value + " preset? It overwrites your auto trader settings and reloads the app.")) { Object.assign(ST, p); saveST(); setTimeout(() => location.reload(), 200); } else e.target.value = ""; };
   $("#s_mtrain").onclick = () => { loadHist(); setTimeout(() => { memStatus(); const c = calib(); toast("Rebuilt from " + WH2.n + " windows and " + c.n + " auto bets"); }, 500); };
   $("#s_mrw").onclick = () => memReset("win"); $("#s_mrc").onclick = () => memReset("cal"); $("#s_mrp").onclick = () => memReset("pat"); $("#s_mra").onclick = () => memReset("all");
@@ -2841,15 +3189,12 @@ $("#exportHist").onclick = () => {
 };
 if ($("#exportForecast")) $("#exportForecast").onclick = () => {
   const payload = {
-    exportedAt: new Date().toISOString(),
-    url: location.href,
+    exportedAt: new Date().toISOString(), url: location.href,
     calibration: forecastCalibration(),
     savedWindows: WH2.rows.length,
     usablePathWindows: WH2.rows.filter(w => Array.isArray(w.path) && w.path.filter(v => v != null).length >= 12).length,
-    preservedForecasts: PRED_HIST,
-    forecastScores: PRED_SCORES,
-    currentForecast: PRED,
-    liveRemainderForecast: LIVE_REMAINDER,
+    preservedForecasts: PRED_HIST, forecastScores: PRED_SCORES,
+    currentForecast: PRED, liveRemainderForecast: LIVE_REMAINDER,
     windowHistory: WH2.rows
   };
   const a = document.createElement("a");
@@ -2899,6 +3244,7 @@ const AI = {busy: false, last: null, lastWindow: null, autoWindow: null, lastAut
 function buildAiPrompt(m, now) {
   const activePats = (PS.res && PS.res.rows) ? PS.res.rows.filter(r => r.dir).map(r => r.name + " (" + (r.dir > 0 ? "UP" : "DOWN") + (r.hit != null ? ", " + Math.round(r.hit * 100) + "% hit" : "") + ")") : [];
   const mo = momentum();
+  const bootEnd = PRED && PRED.candles && PRED.candles[14] ? PRED.candles[14].c : null;
   const snap = {
     asset: "BTC-USD",
     windowCloseInSec: Math.round(m.left),
@@ -2912,9 +3258,19 @@ function buildAiPrompt(m, now) {
     activePatterns: activePats,
     whaleDir: WL.dir || "none",
     historicalSampleSize: WH2.n,
-    recentBootstrapForecast: PRED ? {direction: PRED.candles[14].c >= PRED.anchor ? "UP" : "DOWN", confidence: +PRED.confidence.toFixed(2)} : null
+    recentBootstrapForecast: PRED ? {
+      direction: PRED.candles[14].c >= PRED.anchor ? "UP" : "DOWN",
+      confidence: +PRED.confidence.toFixed(2),
+      endPrice: bootEnd != null ? +bootEnd.toFixed(2) : null,
+      method: PRED.method || null
+    } : null
   };
-  return "You are a quantitative BTC 15-minute binary contract analyst. Return ONLY valid JSON with keys: \"call\" (\"UP\", \"DOWN\", or \"WAIT\"), \"confidence\" (integer 0-100), and \"reason\" (max 25 words). Snapshot: " + JSON.stringify(snap);
+  return "You are a quantitative BTC 15-minute binary contract analyst. Return ONLY valid JSON with keys: " +
+    "\"call\" (\"UP\", \"DOWN\", or \"WAIT\"), " +
+    "\"confidence\" (integer 0-100), " +
+    "\"reason\" (max 25 words), " +
+    "and optionally \"path\" (array of exactly 15 numbers = cumulative percent change from the live price to each successive 1-minute close of the next 15-minute window, e.g. [0.02, 0.05, -0.01, ...]; use small realistic BTC moves, typically within ±0.8%). " +
+    "Prefer including path when you have a directional view — it is blended into the app's candle forecast. Snapshot: " + JSON.stringify(snap);
 }
 function renderAI() {
   const chip = $("#aiChip"), sub = $("#aiSub"), body = $("#aiBody"), state = $("#intAiState");
@@ -2926,12 +3282,13 @@ function renderAI() {
     if ($("#aiApiKey")) $("#aiApiKey").value = PROF.aiApiKey || "";
     if ($("#aiOn")) $("#aiOn").checked = !!PROF.aiOn;
     if ($("#aiAutoPoll")) $("#aiAutoPoll").checked = !!PROF.aiAutoPoll;
+    if ($("#aiBlendPath")) $("#aiBlendPath").checked = ST.aiBlendPath !== false;
   }
   if (!chip || !sub || !body) return;
   if (!configured) {
     chip.textContent = "OFF"; chip.className = "chip";
     sub.textContent = PROF.aiEndpoint ? "Paused · enable in Configure" : "Not configured · optional model boost";
-    body.textContent = "Connect an OpenAI-compatible API endpoint in Plugins → AI Prediction API to blend external AI reasoning with live odds and patterns.";
+    body.textContent = "Connect an OpenAI-compatible API endpoint in Plugins → AI Prediction API. When enabled, AI path/direction is blended into the bootstrap candle forecast.";
     return;
   }
   if (AI.busy) { chip.textContent = "…"; chip.className = "chip a"; sub.textContent = "Asking " + (PROF.aiModel || "model") + "…"; return; }
@@ -2940,22 +3297,75 @@ function renderAI() {
     const c = AI.last.call;
     chip.textContent = c + " " + AI.last.confidence + "%";
     chip.className = "chip " + (c === "UP" ? "g" : c === "DOWN" ? "r" : "a");
-    sub.textContent = (PROF.aiModel || "AI") + " · " + agoT(nowS() - AI.last.at);
-    body.textContent = AI.last.reason;
+    const blendNote = ST.aiBlendPath === false ? "blend off"
+      : (AI.last.path ? "path → forecast" : (c === "WAIT" ? "no tilt" : "dir tilt → forecast"));
+    sub.textContent = (PROF.aiModel || "AI") + " · " + agoT(nowS() - AI.last.at) + " · " + blendNote;
+    body.textContent = AI.last.reason || (AI.last.path ? "Path received (" + AI.last.path.length + " minutes)." : "No reason returned.");
   } else {
     chip.textContent = "READY"; chip.className = "chip a";
     sub.textContent = PROF.aiModel || "Connected";
-    body.textContent = "Click \"Ask AI Now\" to request a live prediction from your configured model.";
+    body.textContent = "Click \"Ask AI Now\" to request a live prediction. A path (15 cumulative % moves) will be blended into the candle forecast when available.";
   }
 }
 function maybeAutoAskAI(now) {
-  if (!PROF.aiOn || !PROF.aiAutoPoll || S.close == null || AI.busy) return;
+  if (!PROF.aiOn || AI.busy) return;
   if (AI.autoWindow === S.close) return;
-  if (AI.lastAutoAt && now - AI.lastAutoAt < 60) return;
+  if (AI.lastAutoAt && now - AI.lastAutoAt < 15) return;
   AI.autoWindow = S.close;
   AI.lastAutoAt = now;
   askAI(false);
 }
+
+// Runs an AI prediction against the configured endpoint. Tries the Worker proxy first
+// so it keeps working even when the page is backgrounded/closed (Worker cron), then
+// falls back to calling the endpoint directly from the client.
+async function runAutoAI(now) {
+  if (!PROF.aiOn || !PROF.aiEndpoint) return null;
+  if (AI.busy) return null;
+  if (AI.autoWindow === S.close) return null;               // one call per 15-minute window
+  if (AI.lastAutoAt && now - AI.lastAutoAt < 30) return null; // hard floor between calls
+  const m = model(now);
+  if (!m) return null;
+  AI.autoWindow = S.close;
+  AI.lastAutoAt = now;
+  AI.busy = true;
+  try {
+    const data = await callAIViaWorker(m, now);
+    if (data && data.err) { AI.err = data.err; return null; }
+    if (!data || !data.call) return null;
+    applyAiResultToForecast(data, false);
+    return AI.last;
+  } catch (_) { return null; }
+  finally { AI.busy = false; renderAI(); }
+}
+function applyAiResultToForecast(parsed, manual) {
+  const call = ["UP", "DOWN", "WAIT"].includes(String(parsed.call || "").toUpperCase()) ? String(parsed.call).toUpperCase() : "WAIT";
+  const path = parseAiPath(parsed);
+  AI.last = {
+    call,
+    confidence: clamp(parseInt(parsed.confidence, 10) || 50, 0, 100),
+    reason: String(parsed.reason || "").slice(0, 180),
+    path: path || null,
+    at: nowS(),
+    close: S.close
+  };
+  AI.lastWindow = S.close;
+  AI.err = "";
+  // Rebuild next-window forecast so the blend takes effect immediately when enabled.
+  if (ST.aiBlendPath !== false && PROF.aiOn && (path || call === "UP" || call === "DOWN")) {
+    try {
+      PRED_HIST = PRED_HIST.filter((f) => !(f.for === S.close && !f.partial));
+      PRED = null;
+      try { localStorage.removeItem(PRED_KEY); } catch (_) {}
+      refreshWindowPrediction();
+    } catch (_) {}
+  }
+  if (manual) {
+    const pathNote = path ? " · path blended" : (ST.aiBlendPath !== false ? " · direction tilt" : "");
+    toast("AI call: " + call + " (" + AI.last.confidence + "%)" + pathNote);
+  }
+}
+
 async function askAI(manual) {
   const now = nowS(), m = model(now);
   if (!PROF.aiEndpoint || (!PROF.aiOn && !manual)) { if (manual) toast("Configure and enable the AI Prediction API first"); return; }
@@ -2970,43 +3380,25 @@ async function askAI(manual) {
   try {
     const headers = {"Content-Type": "application/json"};
     if (PROF.aiApiKey) headers["Authorization"] = "Bearer " + PROF.aiApiKey;
-    const prompt = buildAiPrompt(m, now);
-    const isGemini = /generativelanguage\.googleapis\.com/i.test(PROF.aiEndpoint);
-    const models = [PROF.aiModel || "gpt-4o-mini"];
-    if (isGemini) ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen"].forEach((x) => { if (!models.includes(x)) models.push(x); });
-    let res = null, lastErr = "";
-    for (const modelName of models) {
-      res = await fetch(PROF.aiEndpoint, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          model: modelName,
-          temperature: 0.2,
-          messages: [
-            {role: "system", content: "You analyze short-term BTC binary prediction markets. Respond strictly in JSON."},
-            {role: "user", content: prompt}
-          ]
-        })
-      });
-      if (res.ok) {
-        if (modelName !== PROF.aiModel) { PROF.aiModel = modelName; saveProf(); if (manual) toast("AI model fallback: " + modelName); }
-        break;
-      }
-      let detail = "";
-      try { const ej = await res.clone().json(); detail = (ej && ej.error && (ej.error.message || ej.error.status)) || ""; } catch (e) {}
-      lastErr = "HTTP " + res.status + (detail ? " · " + String(detail).slice(0, 160) : "") + " · model " + modelName;
-      if (!isGemini || ![404, 429, 503].includes(res.status)) break;
-    }
-    if (!res || !res.ok) throw new Error(lastErr || "Request failed");
+    const res = await fetch(PROF.aiEndpoint, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        model: PROF.aiModel || "gpt-4o-mini",
+        temperature: 0.2,
+        messages: [
+          {role: "system", content: "You analyze short-term BTC binary prediction markets. Respond strictly in JSON with keys call, confidence, reason, and optional path (15 cumulative % moves)."},
+          {role: "user", content: buildAiPrompt(m, now)}
+        ]
+      })
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status);
     const data = await res.json();
     const raw = (data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || "";
     const match = raw.match(/\{[\s\S]*\}/);
     const parsed = match ? JSON.parse(match[0]) : null;
     if (!parsed) throw new Error("Model did not return JSON");
-    const call = ["UP", "DOWN", "WAIT"].includes(String(parsed.call || "").toUpperCase()) ? String(parsed.call).toUpperCase() : "WAIT";
-    AI.last = {call, confidence: clamp(parseInt(parsed.confidence, 10) || 50, 0, 100), reason: String(parsed.reason || "").slice(0, 180), at: nowS(), close: S.close};
-    AI.lastWindow = S.close;
-    if (manual) toast("AI call: " + call + " (" + AI.last.confidence + "%)");
+    applyAiResultToForecast(parsed, manual);
   } catch (e) {
     const msg = e && e.message ? e.message : "";
     AI.err = /Failed to fetch|NetworkError|CORS/i.test(msg) ? "Network or CORS blocked. Use local Ollama/LM Studio or an HTTPS proxy." : (msg || "Request failed");
@@ -3015,6 +3407,57 @@ async function askAI(manual) {
     AI.busy = false; renderAI();
   }
 }
+// Client helper: POST to the Worker's /api/ai-call (used when tab is backgrounded; Worker cron also calls this)
+async function callAIViaWorker(m, now) {
+  const endpoint = PROF.aiEndpoint || "";
+  if (!endpoint) return null;
+  const model = PROF.aiModel || "gpt-4o-mini";
+  const apiKey = PROF.aiApiKey || "";
+  const snap = buildAiPrompt(m, now);
+  const token = localStorage.getItem("btc15_rec_token") || "";
+  try {
+    const res = await fetch("/api/ai-call", {
+      method: "POST",
+      headers: {"Content-Type": "application/json", "Authorization": "Bearer " + token},
+      body: JSON.stringify({
+        endpoint,
+        model,
+        apiKey,
+        messages: [
+          {role: "system", content: "You analyze short-term BTC binary prediction markets. Respond strictly in JSON with keys: call (UP/DOWN/WAIT), confidence (0-100 integer), reason (max 25 words), and optional path (array of 15 cumulative percent moves from live price to each 1-minute close)."},
+          {role: "user", content: snap}
+        ]
+      })
+    });
+    if (!res.ok) {
+      const txt = await res.text();
+      return {err: res.status === 0 ? "Network error" : res.status === 522 ? "Worker busy" : "HTTP " + res.status + ": " + (txt || "")};
+    }
+    const data = await res.json();
+    // Normalize path if the worker returned it under a different key or as strings.
+    if (data && !data.path) {
+      const p = parseAiPath(data);
+      if (p) data.path = p;
+    }
+    return data;
+  } catch (e) {
+    return {err: e && e.message ? e.message : "Unknown error"};
+  }
+}
+
+// Push the AI config to the Worker so its cron can poll while the tab is closed.
+async function syncAiConfigToWorker() {
+  const token = localStorage.getItem("btc15_rec_token") || "";
+  if (!token || !PROF.aiEndpoint) return;
+  try {
+    await fetch("/api/ai-config", {
+      method: "POST",
+      headers: {"Content-Type": "application/json", "Authorization": "Bearer " + token},
+      body: JSON.stringify({endpoint: PROF.aiEndpoint, model: PROF.aiModel, apiKey: PROF.aiApiKey, on: !!PROF.aiOn})
+    });
+  } catch (_) {}
+}
+
 if ($("#aiAskBtn")) $("#aiAskBtn").onclick = () => askAI(true);
 if ($("#pgTestAiBtn")) $("#pgTestAiBtn").onclick = () => askAI(true);
 if ($("#aiSaveBtn")) $("#aiSaveBtn").onclick = () => {
@@ -3031,10 +3474,20 @@ if ($("#aiSaveBtn")) $("#aiSaveBtn").onclick = () => {
   PROF.aiApiKey = ($("#aiApiKey").value || "").trim();
   PROF.aiOn = !!$("#aiOn").checked;
   PROF.aiAutoPoll = !!$("#aiAutoPoll").checked;
+  ST.aiBlendPath = !!($("#aiBlendPath") && $("#aiBlendPath").checked);
   saveProf();
+  saveST();
+  syncAiConfigToWorker();
   $("#modalAI").classList.remove("open");
   renderAI();
-  toast("AI Prediction API saved locally");
+  // Rebuild forecast so the new blend preference takes effect on the next-window path.
+  try {
+    PRED_HIST = PRED_HIST.filter((f) => !(f.for === S.close && !f.partial));
+    PRED = null;
+    try { localStorage.removeItem(PRED_KEY); } catch (_) {}
+    refreshWindowPrediction();
+  } catch (_) {}
+  toast("AI Prediction API saved · path blend " + (ST.aiBlendPath !== false ? "on" : "off"));
 };
 // Wire modalAuth buttons so there are no dead controls
 if ($("#authSubmitBtn")) $("#authSubmitBtn").onclick = () => {
@@ -3055,5 +3508,16 @@ if ("serviceWorker" in navigator && location.protocol.startsWith("http")) naviga
 connect(); loadCandles(); loadKalshi();
 setInterval(poll, 2000); setInterval(loadKalshi, 3000);
 setInterval(() => { const now = nowS(); const candleAge = now - lastCandleFetch; if (candleAge > 30 || (S.candles.length < 60 && candleAge > 10)) loadCandles(); settleAll(now); roll(now); ui(now); }, 250);
+
+// ---- Kalshi DEMO panel (demo money only; the worker holds the key and enforces the limits) ----
+(function kalshiDemoUI() {
+  const cb = $("#s_kdemo"), st = $("#s_kstat"), kb = $("#s_kkill"); if (!cb) return;
+  const tk = () => localStorage.getItem("btc15_rec_token") || "", api = (p, o = {}) => fetch("/api/kdemo/" + p, Object.assign({headers: {Authorization: "Bearer " + tk(), "Content-Type": "application/json"}}, o)).then((r) => r.json().then((j) => { if (!r.ok) throw new Error(j.error || "Error " + r.status); return j; }));
+  let killed = false;
+  cb.checked = !!ST.kDemo; cb.onchange = () => { ST.kDemo = cb.checked; saveST(); };
+  async function check() { try { const x = await api("status"); killed = x.killed; st.textContent = "DEMO · " + (x.keyConfigured ? "key found" : "no key set on the worker") + " · " + (x.killed ? "KILL SWITCH ON" : "orders allowed") + (x.balance != null ? " · balance $" + (x.balance / 100).toFixed(2) : "") + " · today " + x.ordersToday + " orders, $" + x.spentToday.toFixed(2); kb.textContent = x.killed ? "Turn kill switch off" : "Kill switch: stop all orders"; } catch (e) { st.textContent = e.message; } }
+  $("#s_kcheck").onclick = check;
+  kb.onclick = async () => { try { await api("kill", {method: "POST", body: JSON.stringify({on: !killed})}); check(); } catch (e) { st.textContent = e.message; } };
+})();
 requestAnimationFrame(draw);
 })();
