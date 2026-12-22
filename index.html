@@ -255,7 +255,10 @@
             <label class="srow"><span>Auto entry pullback<small>Cents below the recent ask before an entry</small></span><input type="number" id="s_adip" min="0" max="20" step="1"></label>
             <label class="srow"><span>Auto cooldown (sec)<small>Minimum seconds between auto entries</small></span><input type="number" id="s_acool" min="0" max="300" step="1"></label>
             <label class="srow"><span>Auto minimum time left (sec)<small>Do not open auto bets below this many seconds</small></span><input type="number" id="s_amin" min="10" max="300" step="5"></label>
-            <label class="srow"><span>Auto mode<small>How auto bets are placed and closed</small></span><select id="s_amode"><option value="signal">Signal picks (scalp or hold)</option><option value="scalp">Scalp only</option><option value="hold">Hold to the close</option><option value="trend">Trend follow (hold)</option><option value="late">Late entry (hold)</option></select></label>
+            <label class="srow"><span>Auto mode<small>How auto bets are placed and closed</small></span><select id="s_amode"><option value="signal">Signal picks (scalp or hold)</option><option value="scalp">Scalp only</option><option value="hold">Hold to the close</option><option value="trend">Trend follow (hold)</option><option value="late">Late entry (hold)</option><option value="free">Paper free-fire (no entry conditions)</option></select></label>
+            <label class="srow"><span>Free-fire side<small>Paper free-fire mode only</small></span><select id="s_freeside"><option value="lean">Model lean</option><option value="best">Best price</option><option value="random">Random</option></select></label>
+            <label class="srow"><span>Free-fire start (sec into window)<small>0 = bet right away</small></span><input type="number" id="s_freedelay" min="0" max="800" step="10"></label>
+            <label class="srow"><span>Dip patience (sec)<small>After a GO signal, stop waiting for the dip after this long. 0 = never skip</small></span><input type="number" id="s_dipwait" min="0" max="600" step="5"></label>
             <label class="srow"><span>Stop-loss (¢)<small>Sell if the bid falls this far below entry. 0 = off</small></span><input type="number" id="s_asl" min="0" max="60" step="1"></label>
             <label class="srow"><span>Trailing stop (¢)<small>Sell if the bid drops this far from its peak. 0 = off</small></span><input type="number" id="s_atrail" min="0" max="60" step="1"></label>
             <label class="srow"><span>Trailing steps<small>Tighten the trail in this many steps. 0 = off</small></span><input type="number" id="s_atrailSteps" min="0" max="10" step="1"></label>
@@ -400,6 +403,10 @@
             <div style="display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 10px"><button class="btn2" id="s_mtrain" type="button">Train now</button><button class="btn2" id="s_mrw" type="button">Reset windows</button><button class="btn2" id="s_mrc" type="button">Reset calibration</button><button class="btn2" id="s_mrp" type="button">Reset patterns</button><button class="btn2" id="s_mra" type="button">Reset all memory</button></div>
             <label class="srow"><span>Access token<small>The TOKEN secret you set in Cloudflare</small></span><input type="password" id="s_rtok" class="field" autocomplete="off"></label>
             <div class="tiny" id="s_rstat">&mdash;</div>
+            <div class="set-g">Kalshi DEMO (demo money only)</div>
+            <label class="srow"><span>Mirror my bets to the Kalshi demo account<small>Sends each paper bet to Kalshi DEMO through your worker. Never real money.</small></span><input type="checkbox" class="sw" id="s_kdemo"></label>
+            <div class="tiny" id="s_kstat" style="margin:0 2px 8px">Not checked yet</div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 10px"><button class="btn2" id="s_kcheck" type="button">Check connection</button><button class="btn2" id="s_kkill" type="button">Kill switch: stop all orders</button></div>
             <div><button class="btn2" id="s_rsync" type="button">Sync recorded windows</button></div>
 
             <div class="set-g">Data</div>

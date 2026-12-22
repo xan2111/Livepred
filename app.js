@@ -1206,14 +1206,15 @@ function bestBet(m) {
     const edgeCents = calWin * 100 - r.c - fee(r.c);   // cents per contract after fees
     return {side, c: r.c, pw, calWin, edge: edgeCents / 100, breakEvenPct: be, leanDir, modelLean, plan: r.pl, r};
   });
-  cands.sort((x, y) => y.edge - x.edge || y.topEv - x.topEv);
+  cands.sort((x, y) => y.edge - x.edge);
   const b = cands[0];
   const minEdge = +ST.minEdge || 3;
-  const verdict = b.edge >= minEdge ? "GO" : "WAIT";
+  const verdict = b.edge * 100 >= minEdge ? "GO" : "WAIT";
   return {side: b.side, ask: b.c, calibratedWinProb: b.calWin, feeCents: fee(b.c),
           edgeAfterFees: b.edge / 100, breakEvenPct: b.breakEvenPct, verdict,
           leanDir: b.leanDir, modelLean: b.modelLean, plan: b.plan, topEv: Math.max(b.r.a.evH, b.r.a.evS)};
 }
+var autoWhy = "", autoGoSince = 0, autoFreePick = {close: null, side: null};
 function autoTrade(m, now) {
   // Fail closed: stale/offline quotes must never trigger simulated entries.
   if (!ST.auto || !TELL || TELL.close !== S.close || now - S.lastTickAt > 8) return;
@@ -1237,45 +1238,44 @@ function autoTrade(m, now) {
     if (why) { q.exitWhy = why; if (why === "stop" || why === "trail" || why === "reversal") { if (ST.autoStopWait) autoStopWindow = S.close; } sell(q.id); }
   }
   if (checkRiskGuardrail()) return;
-  if (autoLastWindow !== S.close) { autoLastWindow = S.close; autoLastEntry = 0; AUTO_TAPE.UP.length = 0; AUTO_TAPE.DOWN.length = 0; }
+  if (autoLastWindow !== S.close) { autoLastWindow = S.close; autoLastEntry = 0; autoGoSince = 0; AUTO_TAPE.UP.length = 0; AUTO_TAPE.DOWN.length = 0; }
   if (autoStopWindow === S.close) return;
-  const b = TELL.b, late = mode === "late";
-  if (!b || TELL.closing || m.left < Math.max(10, +ST.autoMinLeft || 45)) return;
-  // Read the shared best-bet helper so auto entries match the Teller/Coach/Call Maker exactly.
+  const late = mode === "late", free = mode === "free";
+  // keep both sides' ask history running so the dip filter always has real data
+  for (const sd of ["UP", "DOWN"]) { const a0 = askC(sd, m); if (a0 != null) { const tp = AUTO_TAPE[sd]; tp.push({t: now, c: a0}); while (tp.length && now - tp[0].t > 90) tp.shift(); } }
+  autoWhy = "";
+  if (TELL.closing || m.left < Math.max(10, +ST.autoMinLeft || 45)) return;
   const BBT = bestBet(m);
-  if (!BBT || BBT.verdict !== "GO") return;
-  if (late && m.left > Math.max(30, +ST.autoLateSec || 150)) return;
-  const side = BBT.side, ask = askC(side, m), tape = AUTO_TAPE[side];
-  tape.push({t: now, c: ask});
-  while (tape.length && now - tape[0].t > 90) tape.shift();
-  const recentHigh = tape.length ? Math.max(...tape.map(x => x.c)) : ask;
-  const dip = recentHigh - ask;
-  const dipNeeded = Math.max(0, +ST.autoDip || 0);
-  const dipReady = late || dipNeeded === 0 || dip >= dipNeeded;
-  const entryLimit = b.lim || maxEntry(b.r.a.pw, ST.minEdge);
-  const priceReady = ask <= entryLimit;
-  const signalReady = b.v === "GO" && !b.opp;
-  if (!signalReady || !priceReady || !dipReady) return;
-  if (sideGuard(side, m)) return;
-  if (ST.autoMomBlock) { const mo = momentum(); if (mo && ((side === "DOWN" && mo.tag === "PUMP") || (side === "UP" && mo.tag === "DUMP"))) return; }
-  if (mode === "trend" && autoTrend(side) !== true) return;
-  if (late && BBT.calibratedWinProb * 100 < (+ST.autoLateProb || 80)) return;
-  if ((+ST.autoMinPw || 0) > 0 && BBT.calibratedWinProb * 100 < ST.autoMinPw) return;
+  if (!free && (!BBT || BBT.verdict !== "GO")) { autoGoSince = 0; autoWhy = BBT ? "best edge " + (BBT.edgeAfterFees * 100).toFixed(1) + "¢ is under your " + ST.minEdge + "¢ minimum" : "waiting for prices"; return; }
+  if (!free && !autoGoSince) autoGoSince = now;
+  if (late && m.left > Math.max(30, +ST.autoLateSec || 150)) { autoWhy = "late entry opens with " + Math.round(+ST.autoLateSec || 150) + "s left"; return; }
+  if (free && 900 - m.left < (+ST.freeDelay || 0)) { autoWhy = "free-fire starts " + Math.round(+ST.freeDelay || 0) + "s into the window"; return; }
+  const pick = free ? (ST.freeSide === "best" && BBT ? BBT.side : ST.freeSide === "random" ? (Math.random() < 0.5 ? "UP" : "DOWN") : (m.p >= 0.5 ? "UP" : "DOWN")) : BBT.side;
+  if (free && autoFreePick.close !== S.close) autoFreePick = {close: S.close, side: pick};
+  const side = free ? autoFreePick.side : pick, ask = askC(side, m);
+  if (ask == null) { autoWhy = "waiting for a " + side + " price"; return; }
+  const tape = AUTO_TAPE[side], recentHigh = tape.length ? Math.max(...tape.map(x => x.c)) : ask, dip = recentHigh - ask;
+  if (!free) {
+    const dipNeeded = Math.max(0, +ST.autoDip || 0);
+    if (!(late || dipNeeded === 0 || dip >= dipNeeded || now - autoGoSince >= (+ST.autoDipWait || 45))) { autoWhy = "GO " + side + " · waiting for a " + dipNeeded + "¢ dip (now " + dip.toFixed(0) + "¢)"; return; }
+    if (sideGuard(side, m)) { autoWhy = "GO " + side + " blocked: BTC is clearly on the other side of the strike"; return; }
+    if (ST.autoMomBlock) { const mo = momentum(); if (mo && ((side === "DOWN" && mo.tag === "PUMP") || (side === "UP" && mo.tag === "DUMP"))) { autoWhy = "GO " + side + " blocked by " + mo.tag.toLowerCase() + " filter"; return; } }
+    if (mode === "trend" && autoTrend(side) !== true) { autoWhy = "GO " + side + " · waiting for BTC trend to agree"; return; }
+    if (late && BBT.calibratedWinProb * 100 < (+ST.autoLateProb || 80)) { autoWhy = "win chance under your late-entry minimum"; return; }
+    if ((+ST.autoMinPw || 0) > 0 && BBT.calibratedWinProb * 100 < ST.autoMinPw) { autoWhy = "win chance under your " + ST.autoMinPw + "% minimum"; return; }
+  }
   const count = A.pos.filter(q => q.auto && q.close === S.close).length;
-  if (count >= clamp(parseInt(ST.autoMax, 10) || 4, 1, 12)) return;
-  if (now - autoLastEntry < Math.max(0, +ST.autoCooldown || 0)) return;
+  if (count >= clamp(parseInt(ST.autoMax, 10) || 4, 1, 12)) { autoWhy = "max bets for this window reached"; return; }
+  if (now - autoLastEntry < Math.max(0, +ST.autoCooldown || 0)) { autoWhy = "cooldown between bets"; return; }
   const stake = +ST.autoStakePct > 0 ? Math.max(1, A.balance * ST.autoStakePct / 100) : (parseFloat($("#stake").value) || 10);
   const n = Math.floor(stake / (ask / 100) + 1e-9), cost = n * ask / 100;
   const fee = $("#fee").checked ? feeFor(n, ask) : 0;
-  if (n < 1 || cost + fee > A.balance + 1e-9) return;
-  // Cap combined auto exposure in one 15-minute window at 8% of available balance.
-  const windowExposure = A.pos.filter(q => q.auto && q.close === S.close && q.status === "open").reduce((s,q)=>s+(q.cost||0)+(q.fee||0),0);
-  if (windowExposure + cost + fee > Math.min(A.balance, Math.max(0, A.balance * 0.08))) return;
-  const pwc = clamp(b.r.a.pw * calib().k, 0, 1);
-  const ev = pwc * 100 - ask - feeCents(ask);
-  if (ev < ST.minEdge) return;
+  if (n < 1 || cost + fee > A.balance + 1e-9) { autoWhy = "not enough paper balance for this stake"; return; }
+  const windowExposure = A.pos.filter(q => q.auto && q.close === S.close && q.status === "open").reduce((s, q) => s + (q.cost || 0) + (q.fee || 0), 0);
+  if (windowExposure + cost + fee > Math.min(A.balance, Math.max(0, A.balance * 0.08))) { autoWhy = "per-window exposure cap (8% of balance)"; return; }
   autoLastEntry = now;
-  bet(side, {auto: true, pw: b.r.a.pw, pa: TELL.patDir === side ? "agree" : "neutral", plan: mode === "scalp" ? "SCALP" : mode === "signal" ? b.r.pl : "HOLD", amode: mode, dip, recentHigh});
+  const pwRaw = side === "UP" ? m.p : 1 - m.p;
+  bet(side, {auto: true, pw: pwRaw, pa: TELL.patDir === side ? "agree" : "neutral", plan: mode === "scalp" ? "SCALP" : mode === "signal" && BBT ? BBT.plan : "HOLD", amode: mode, dip, recentHigh});
 }
 function syncAutoUI() {
   const t = $("#autoOn"); if (t && t.checked !== !!ST.auto) t.checked = !!ST.auto;
@@ -1298,10 +1298,11 @@ function renderAuto(now) {
     else if (!mm || !TELL || TELL.close !== S.close) autoSub = "On · waiting for live signals";
     else if (mm.left < Math.max(10, +ST.autoMinLeft || 45)) autoSub = "On · waiting for the next window";
     else if (autoLastWindow === S.close && now - autoLastEntry < Math.max(0, +ST.autoCooldown || 0)) autoSub = "On · auto cooldown active";
-    else if (TELL.b && TELL.b.v === "GO") autoSub = "On · GO signal — waiting for entry conditions";
+    else if (autoWhy) autoSub = "On · " + autoWhy;
+    else if (TELL.b && TELL.b.v === "GO") autoSub = "On · GO signal — checking entry conditions";
     else autoSub = "On · watching for a GO signal";
   }
-  if (ST.auto) autoSub += " · " + ({signal: "signal pick", scalp: "scalp", hold: "hold to close", trend: "trend follow", late: "late entry"}[ST.autoMode || "signal"] || "");
+  if (ST.auto) autoSub += " · " + ({signal: "signal pick", scalp: "scalp", hold: "hold to close", trend: "trend follow", late: "late entry", free: "paper free-fire"}[ST.autoMode || "signal"] || "");
   $("#autoSub").textContent = autoSub;
   const grp = (label, f) => {
     const xs = au.filter((q) => outc(q) != null && f(q)); if (!xs.length) return "";
@@ -1597,6 +1598,13 @@ function sendWebhook(content, dryRun) {
 }
 
 // ---------- betting ----------
+function kalshiMirror(q) {
+  if (!ST.kDemo || !q.ticker) return;
+  const tk = localStorage.getItem("btc15_rec_token"); if (!tk) return toast("Kalshi demo: set your recorder token first");
+  fetch("/api/kdemo/order", {method: "POST", headers: {Authorization: "Bearer " + tk, "Content-Type": "application/json"}, body: JSON.stringify({ticker: q.ticker, side: q.side === "UP" ? "yes" : "no", count: q.n, price: q.c, ref: q.id})})
+    .then((r) => r.json().then((j) => ({ok: r.ok, j}))).then(({ok, j}) => { q.kdemo = ok ? (j.order_id || "sent") : "failed"; if (!ok) toast("Kalshi demo: " + (j.error || "order failed")); save(); })
+    .catch(() => toast("Kalshi demo: could not reach the worker"));
+}
 function bet(side, opts) {
   const now = nowS(), m = model(now);
   if (!m) return toast("Waiting for live price…");
@@ -1633,6 +1641,7 @@ function bet(side, opts) {
   const msg = (opts && opts.auto ? "Auto bought " : "Bought ") + n + " " + side + " @ " + c + "¢ · " + fmt$(cost + fee) + " · scalp " + sgn$(sp) + " at " + goal + "¢";
   toast(msg, opts && opts.auto ? undefined : q.id);
   sendWebhook(msg);
+  try { kalshiMirror(q); } catch (e) {}
 }
 function undo(id) {
   const i = A.pos.findIndex((q) => q.id === id && q.status === "open");
@@ -2944,6 +2953,8 @@ function applySettings() {
   bind("#s_acool", "autoCooldown", (e) => clamp(parseInt(e.value, 10) || 0, 0, 300));
   bind("#s_amin", "autoMinLeft", (e) => clamp(parseInt(e.value, 10) || 45, 10, 300));
   bind("#s_amode", "autoMode", (e) => e.value); bind("#s_asl", "autoSL", (e) => clamp(parseInt(e.value, 10) || 0, 0, 60)); bind("#s_atrail", "autoTrail", (e) => clamp(parseInt(e.value, 10) || 0, 0, 60)); bind("#s_atrailSteps", "autoTrailSteps", (e) => clamp(parseInt(e.value, 10) || 0, 0, 10));
+  bind("#s_freeside", "freeSide", (e) => e.value); bind("#s_freedelay", "freeDelay", (e) => clamp(parseInt(e.value, 10) || 0, 0, 800)); bind("#s_dipwait", "autoDipWait", (e) => clamp(parseInt(e.value, 10) || 0, 0, 600));
+  $("#s_freeside").value = ST.freeSide || "lean"; $("#s_freedelay").value = ST.freeDelay || 0; $("#s_dipwait").value = ST.autoDipWait != null ? ST.autoDipWait : 45;
   bind("#s_arev", "autoRev", (e) => clamp(parseFloat(e.value) || 0, 0, 5000)); bind("#s_atp", "autoTP", (e) => clamp(parseInt(e.value, 10) || 0, 0, 60)); bind("#s_atrend", "autoTrendMin", (e) => clamp(parseInt(e.value, 10) || 3, 1, 15));
   bind("#s_alate", "autoLateSec", (e) => clamp(parseInt(e.value, 10) || 150, 30, 600)); bind("#s_alprob", "autoLateProb", (e) => clamp(parseFloat(e.value) || 80, 55, 99)); bind("#s_aguardz", "autoGuardZ", (e) => clamp(parseFloat(e.value) || 0, 0, 3));
   bind("#s_aguard", "autoGuard", (e) => e.checked); bind("#s_astopw", "autoStopWait", (e) => e.checked); bind("#s_uhist", "useHist", (e) => e.checked);
@@ -3418,5 +3429,16 @@ if ("serviceWorker" in navigator && location.protocol.startsWith("http")) naviga
 connect(); loadCandles(); loadKalshi();
 setInterval(poll, 2000); setInterval(loadKalshi, 3000);
 setInterval(() => { const now = nowS(); const candleAge = now - lastCandleFetch; if (candleAge > 30 || (S.candles.length < 60 && candleAge > 10)) loadCandles(); settleAll(now); roll(now); ui(now); }, 250);
+
+// ---- Kalshi DEMO panel (demo money only; the worker holds the key and enforces the limits) ----
+(function kalshiDemoUI() {
+  const cb = $("#s_kdemo"), st = $("#s_kstat"), kb = $("#s_kkill"); if (!cb) return;
+  const tk = () => localStorage.getItem("btc15_rec_token") || "", api = (p, o = {}) => fetch("/api/kdemo/" + p, Object.assign({headers: {Authorization: "Bearer " + tk(), "Content-Type": "application/json"}}, o)).then((r) => r.json().then((j) => { if (!r.ok) throw new Error(j.error || "Error " + r.status); return j; }));
+  let killed = false;
+  cb.checked = !!ST.kDemo; cb.onchange = () => { ST.kDemo = cb.checked; saveST(); };
+  async function check() { try { const x = await api("status"); killed = x.killed; st.textContent = "DEMO · " + (x.keyConfigured ? "key found" : "no key set on the worker") + " · " + (x.killed ? "KILL SWITCH ON" : "orders allowed") + (x.balance != null ? " · balance $" + (x.balance / 100).toFixed(2) : "") + " · today " + x.ordersToday + " orders, $" + x.spentToday.toFixed(2); kb.textContent = x.killed ? "Turn kill switch off" : "Kill switch: stop all orders"; } catch (e) { st.textContent = e.message; } }
+  $("#s_kcheck").onclick = check;
+  kb.onclick = async () => { try { await api("kill", {method: "POST", body: JSON.stringify({on: !killed})}); check(); } catch (e) { st.textContent = e.message; } };
+})();
 requestAnimationFrame(draw);
 })();
