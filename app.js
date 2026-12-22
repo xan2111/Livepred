@@ -972,11 +972,11 @@ function renderCalls(m, now, tp) {
   CALLS = {rs, top, topEv, tp, close: S.close};
   $("#cmSub").textContent = "Live odds · " + left + " left · $" + stake + " stake";
   const chip = $("#cmChip"); chip.textContent = topEv > 0 ? "edge found" : "no edge"; chip.className = "chip " + (topEv > 0 ? "g" : "");
-  const kdiff = m.pk == null ? "" : " Model " + (m.pm * 100).toFixed(0) + "% vs Kalshi " + (m.pk * 100).toFixed(0) + "% for UP.";
+  const kdiff = (m.pk == null || ST.showKdiff === false) ? "" : " Model " + (m.pm * 100).toFixed(0) + "% vs Kalshi " + (m.pk * 100).toFixed(0) + "% for UP.";
   const bb = bestBet(m);
   const leanSide = m.p >= 0.5 ? "UP" : "DOWN", leanPct = Math.round(Math.max(m.p, 1 - m.p) * 100);
   const leanLab = '<span class="chip ' + (m.p >= 0.5 ? "g" : "r") + '">Model lean ' + leanSide + ' ' + leanPct + '%</span>';
-  const betLab = bb ? '<span class="chip ' + (bb.verdict === "GO" ? "g" : "a") + '">Best bet ' + bb.side + ' ' + (bb.edgeAfterFees >= 0 ? "+" : "") + bb.edgeAfterFees.toFixed(1) + '¢ edge · ' + bb.verdict + '</span>' : '<span class="chip a">Best bet —</span>';
+  const betLab = bb ? '<span class="chip ' + (bb.verdict === "GO" ? "g" : "a") + '">Best bet ' + bb.side + ' ' + (bb.edgeAfterFees >= 0 ? "+" : "") + (bb.edgeAfterFees*100).toFixed(1) + '¢ edge · ' + bb.verdict + '</span>' : '<span class="chip a">Best bet —</span>';
   let html = '<div class="best"><div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:6px">' + leanLab + betLab + '</div>' +
     '<span class="chip ' + (topEv > 0 ? "g" : "a") + '">' + (topEv > 0 ? top.pl : "SKIP") + '</span><span>' +
     (topEv > 0 ? "<b>" + top.side + "</b> has the best fee-adjusted edge: " + (top.pl === "SCALP" ? "grab a quick +" + tp + "¢" : "hold to the close") + ", about " + sg$(topEv) + " per contract." : "<b>No edge right now.</b> Both sides are priced at or above their win chance.") + kdiff + "</span></div>";
@@ -1168,7 +1168,7 @@ function renderPatterns(now) {
   for (const r of act) {
     const up = r.dir > 0, good = r.hit != null && r.hit >= 0.5, P = PATS.find((x) => x.id === r.id);
     html += '<div class="prow"><div class="pdot ' + (up ? "u" : "d") + '">' + (up ? "▲" : "▼") + '</div><div class="pn">' + r.name + '</div>' +
-      '<span class="chip ' + (r.n < ST.minN ? "" : good ? "g" : "r") + '">' + (r.hit == null ? "no history" : (r.hit * 100).toFixed(0) + "% · " + r.n + "×") + '</span>' +
+      '<span class="chip ' + (r.n < ST.minN ? "" : good ? "g" : "r") + '">' + (r.hit == null ? "no history" : ST.patConf === false ? r.n + "× cases" : (r.hit * 100).toFixed(0) + "% · " + r.n + "×") + '</span>' +
       '<div class="ps">' + P.say(r.dir) + (r.n < ST.minN ? " Too few past cases to trust." : good ? "" : " It has not been working lately.") + '</div></div>';
   }
   if (quiet.length) html += '<div class="quiet"><span class="tiny">Not firing</span>' + quiet.map((r) => '<span class="chip">' + r.name + '</span>').join("") + '</div>';
@@ -1245,7 +1245,7 @@ function renderWhales(now) {
     '<div class="tile"><span>Biggest burst, 15 min</span><b>' + (mx ? (mx.d > 0 ? "BUY " : "SELL ") + usdK(mx.usd) : "—") + '</b></div>' +
     '<div class="tile"><span>Whale calls right, 5 min</span><b>▲ ' + rec(WH.stats.buy) + ' · ▼ ' + rec(WH.stats.sell) + '</b></div></div>';
   if (big.length) {
-    html += '<div class="tsec">Recent whales</div><div>' + big.slice(-8).reverse().map((x) => '<div class="trow"><span class="chip ' + (x.d > 0 ? "g" : "r") + '">' + (x.d > 0 ? "BUY" : "SELL") + '</span><span><b>' + usdK(x.usd) + '</b> at $' + Math.round(x.px).toLocaleString() + '</span><span class="r tiny">' + agoT(now - x.t1) + '</span></div>').join("") + '</div>';
+    html += '<div class="tsec">Recent whales</div><div>' + big.slice(-8).reverse().map((x) => '<div class="trow">' + (ST.whaleChips === false ? "" : '<span class="chip ' + (x.d > 0 ? "g" : "r") + '">' + (x.d > 0 ? "BUY" : "SELL") + '</span>') + '<span><b>' + usdK(x.usd) + '</b> at $' + Math.round(x.px).toLocaleString() + '</span><span class="r tiny">' + agoT(now - x.t1) + '</span></div>').join("") + '</div>';
   } else html += '<div class="empty" style="margin-top:8px">No bursts over ' + usdK(ST.whale) + ' in the last 15 min.</div>';
   html += '<div class="tiny" style="margin-top:10px">Counts fills on Coinbase only. Calls right = price moved the whale\'s way 5 min later. Proven: ' + (whaleProven() ? "yes" : "not yet") + '.</div>';
   box.innerHTML = html;
@@ -1409,7 +1409,7 @@ function bestBet(m) {
   const minEdge = +ST.minEdge || 3;
   const verdict = b.edge * 100 >= minEdge ? "GO" : "WAIT";
   return {side: b.side, ask: b.c, calibratedWinProb: b.calWin, feeCents: fee(b.c),
-          edgeAfterFees: b.edge / 100, breakEvenPct: b.breakEvenPct, verdict,
+          edgeAfterFees: b.edge, breakEvenPct: b.breakEvenPct, verdict,
           leanDir: b.leanDir, modelLean: b.modelLean, plan: b.plan, topEv: Math.max(b.r.a.evH, b.r.a.evS)};
 }
 var autoWhy = "", autoGoSince = 0, autoFreePick = {close: null, side: null};
@@ -1428,7 +1428,7 @@ function autoTrade(m, now) {
     q.peak = Math.max(q.peak != null ? q.peak : q.c, bid);
     let why = null;
     if (+ST.autoSL > 0 && bid <= q.c - ST.autoSL) why = "stop";
-    else if (+ST.autoTrail > 0 && q.peak > q.c && bid <= q.peak - ST.autoTrail) why = "trail";
+    else if (+ST.autoTrail > 0 && q.peak > q.c && bid <= q.peak - Math.max(1, ST.autoTrail - (+ST.autoTrailSteps > 0 ? Math.min(+ST.autoTrailSteps, Math.floor((q.peak - q.c) / 2)) : 0))) why = "trail";
     else if (+ST.autoRev > 0 && S.price != null && q.btc != null && (q.side === "UP" ? S.price <= q.btc - ST.autoRev : S.price >= q.btc + ST.autoRev)) why = "reversal";
     else if (autoHoldQ(q)) { if (+ST.autoTP > 0 && bid >= q.c + ST.autoTP) why = "goal"; }
     else if (q.amode === "scalp" || q.plan !== "HOLD") { if (q.goal != null && bid >= q.goal) why = "goal"; }
@@ -1470,7 +1470,7 @@ function autoTrade(m, now) {
   const fee = $("#fee").checked ? feeFor(n, ask) : 0;
   if (n < 1 || cost + fee > A.balance + 1e-9) { autoWhy = "not enough paper balance for this stake"; return; }
   const windowExposure = A.pos.filter(q => q.auto && q.close === S.close && q.status === "open").reduce((s, q) => s + (q.cost || 0) + (q.fee || 0), 0);
-  if (windowExposure + cost + fee > Math.min(A.balance, Math.max(0, A.balance * 0.08))) { autoWhy = "per-window exposure cap (8% of balance)"; return; }
+  if (windowExposure + cost + fee > Math.min(A.balance, Math.max(1.5, A.balance * 0.08))) { autoWhy = "per-window exposure cap (8% of balance)"; return; }
   autoLastEntry = now;
   const pwRaw = side === "UP" ? m.p : 1 - m.p;
   bet(side, {auto: true, pw: pwRaw, pa: TELL.patDir === side ? "agree" : "neutral", plan: mode === "scalp" ? "SCALP" : mode === "signal" && BBT ? BBT.plan : "HOLD", amode: mode, dip, recentHigh});
@@ -1514,6 +1514,7 @@ function renderAuto(now) {
     '<div class="tile"><span>Calibration</span><b>' + (C.n >= 20 ? "×" + C.k.toFixed(2) : "learning " + C.n + "/20") + '</b></div></div>';
   const rows = grp("▲ UP", (q) => q.side === "UP") + grp("▼ DOWN", (q) => q.side === "DOWN") + grp("Patterns agreed", (q) => q.pa === "agree") + grp("Patterns neutral", (q) => q.pa === "neutral") + grp("Hold plan", (q) => q.plan === "HOLD") + grp("Scalp plan", (q) => q.plan === "SCALP") + grp("Mode: hold", (q) => q.amode === "hold") + grp("Mode: trend", (q) => q.amode === "trend") + grp("Mode: late", (q) => q.amode === "late") + grp("Stop rule hit", (q) => ["stop", "trail", "reversal"].includes(q.exitWhy));
   if (rows) html += '<div class="tsec">What is working</div><div>' + rows + '</div>';
+  if (ST.autoTape !== false && au.length) html += '<div class="tsec">Auto tape</div><div>' + au.slice(-6).reverse().map((q) => '<div class="trow"><span class="chip ' + (q.side === "UP" ? "g" : "r") + '">' + q.side + '</span><span>' + q.n + ' @ ' + q.c + '¢ · ' + q.status + (q.exitWhy ? " (" + q.exitWhy + ")" : "") + '</span><span class="r ' + (q.pnl == null ? "" : q.pnl >= 0 ? "win" : "lose") + '">' + (q.pnl == null ? "open" : sgn$(q.pnl)) + '</span></div>').join("") + '</div>';
   html += '<div class="tiny" style="margin-top:10px">Runs only while this page is open.</div>';
   box.innerHTML = html;
 }
@@ -1801,6 +1802,7 @@ function sendWebhook(content, dryRun) {
 /* Multi-tab leader lease: only one tab may auto-trade or mirror to Kalshi LIVE */
 window.__lpTabId = Math.random().toString(36).slice(2);
 window.__lpIsLeader = function(){
+  if(window.__lpDead)return false;
   try{
     const key="livepred_tab_lease", now=Date.now();
     const cur=JSON.parse(localStorage.getItem(key)||"null");
@@ -1833,7 +1835,8 @@ function bet(side, opts) {
   const ask = askC(side, m), ov = parseInt($("#entry").value, 10);
   if (!(opts && opts.auto) && ov >= 1 && ov <= 99 && ov < ask) return toast("Entry limit below ask (" + ask + "¢). Order would not fill.");
   const c = ask, feeOn = $("#fee").checked;
-  const n = Math.floor(stake / (c / 100) + 1e-9);
+  let n = Math.floor(stake / (c / 100) + 1e-9);
+  while (n > 1 && n * c / 100 + (feeOn ? feeFor(n, c) : 0) > stake + 1e-9) n--;
   if (n < 1) return toast("Stake too small for a " + c + "¢ contract");
   const cost = n * c / 100, fee = feeOn ? feeFor(n, c) : 0;
   if (cost + fee > A.balance + 1e-9) return toast("Not enough balance (" + fmt$(A.balance) + ")");
@@ -1973,7 +1976,7 @@ function ui(now) {
         }
       } catch (e) {}
       const leanLab = '<span class="chip ' + (side === "UP" ? "g" : "r") + '">Model lean ' + side + ' ' + prob + '%</span>';
-      const betLab = bb ? '<span class="chip ' + (bb.verdict === "GO" ? "g" : "a") + '">Best bet ' + bb.side + ' · ' + (bb.edgeAfterFees >= 0 ? "+" : "") + bb.edgeAfterFees.toFixed(1) + '¢ · ' + bb.verdict + '</span>' : '<span class="chip a">Best bet —</span>';
+      const betLab = bb ? '<span class="chip ' + (bb.verdict === "GO" ? "g" : "a") + '">Best bet ' + bb.side + ' · ' + (bb.edgeAfterFees >= 0 ? "+" : "") + (bb.edgeAfterFees*100).toFixed(1) + '¢ · ' + bb.verdict + '</span>' : '<span class="chip a">Best bet —</span>';
       coach.innerHTML = stale ? '<div class="tiny">Live BTC feed is stale. Auto entries are paused until fresh prices return.</div>' :
         '<div class="tiles"><div class="tile"><span>Model lean</span><b style="color:' + (side === "UP" ? "var(--up)" : "var(--dn)") + '">' + side + ' ' + prob + '%</b></div>' +
         '<div class="tile"><span>Best bet</span><b>' + (bb ? bb.side + ' @ ' + bb.ask + '¢' : '—') + '</b></div>' +
@@ -3771,12 +3774,15 @@ setInterval(() => { const now = nowS(); const candleAge = now - lastCandleFetch;
 
 // ---- Kalshi LIVE panel (real money; the worker holds the key and enforces the limits) ----
 (function kalshiDemoUI() {
-  const cb = $("#s_kdemo"), st = $("#s_kstat"), kb = $("#s_kkill"); if (!cb) return;
+  const cb = $("#s_kdemo"), st = $("#s_kstat"), kb = $("#s_kkill"), lk = $("#s_klink"); if (lk) { lk.checked = !!ST.kLinkBal; lk.onchange = () => { ST.kLinkBal = lk.checked; saveST(); if (lk.checked) check(); }; } if (!cb) return;
   const tk = () => localStorage.getItem("btc15_rec_token") || "", api = (p, o = {}) => fetch("/api/klive/" + p, Object.assign({headers: {Authorization: "Bearer " + tk(), "Content-Type": "application/json"}}, o)).then((r) => r.json().then((j) => { if (!r.ok) throw new Error(j.error || "Error " + r.status); return j; }));
   let killed = false;
   cb.checked = !!ST.kDemo; cb.onchange = () => { if (cb.checked && !confirm("Mirror paper bets to Kalshi LIVE only? This uses REAL money. Worker caps and kill switch still apply.")) { cb.checked = false; return; } ST.kDemo = cb.checked; saveST(); toast(ST.kDemo ? "Kalshi LIVE mirror on" : "Kalshi LIVE mirror off"); };
-  async function check() { try { const x = await api("status"); killed = x.killed; st.textContent = "LIVE · " + (x.keyConfigured ? "key found" : "no key configured") + " · " + (x.killed ? "KILL SWITCH ON" : "orders allowed") + (x.balance != null ? " · balance $" + (x.balance / 100).toFixed(2) : "") + " · today " + x.ordersToday + " orders, $" + x.spentToday.toFixed(2); kb.textContent = x.killed ? "Turn kill switch off" : "Kill switch: stop all orders"; } catch (e) { st.textContent = e.message; } }
-  $("#s_kcheck").onclick = check;
+  async function check() { try { const x = await api("status"); killed = x.killed; st.textContent = "LIVE · " + (x.keyConfigured ? "key found" : "no key configured") + " · " + (x.killed ? "KILL SWITCH ON" : "orders allowed") + (x.balance != null ? " · balance $" + (x.balance / 100).toFixed(2) : "") + " · today " + x.ordersToday + " orders, $" + x.spentToday.toFixed(2); kb.textContent = x.killed ? "Turn kill switch off" : "Kill switch: stop all orders";
+    if (ST.kLinkBal && x.balance != null) { const open = A.pos.filter((q) => q.status === "open").length;
+      if (!open) { A.balance = x.balance / 100; save(); dirty = true; st.textContent += " · paper balance linked: " + fmt$(A.balance); }
+      else st.textContent += " · paper link skipped: " + open + " open paper position(s)"; } } catch (e) { st.textContent = e.message; } }
+  $("#s_kcheck").onclick = check; if (ST.kLinkBal) setTimeout(check, 1500);
   kb.onclick = async () => { try { await api("kill", {method: "POST", body: JSON.stringify({on: !killed})}); check(); } catch (e) { st.textContent = e.message; } };
   const ks=$("#kSaveBtn"); if(ks) ks.onclick=async()=>{const stat=$("#kCfgStat");try{
     if($("#kMirror").checked && !confirm("Enable Kalshi LIVE mirror? Paper bets will also place REAL-money orders, subject to caps and kill switch."))return;

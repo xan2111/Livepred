@@ -9,8 +9,8 @@
 <link rel="icon" href="icon-192.png" type="image/png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="styles.css?v=20261222i">
-<link rel="stylesheet" href="qol.css?v=20261222i">
+<link rel="stylesheet" href="styles.css?v=20261222o">
+<link rel="stylesheet" href="qol.css?v=20261222o">
 </head>
 <body>
 <div id="shell">
@@ -417,6 +417,7 @@
             <div style="display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 10px"><button class="btn2" id="s_bgSync" type="button">Sync settings to background</button><button class="btn2" id="s_bgCheck" type="button">Check background</button><button class="btn2" id="s_bgReset" type="button">Reset background wallet</button></div>
             <div class="set-g">Kalshi Live API (real money)</div>
             <label class="srow"><span>Mirror paper bets to Kalshi LIVE<small>Off by default. REAL money. Kill switch starts ON. Configure API key, caps, then check connection before enabling.</small></span><input type="checkbox" class="sw" id="s_kdemo"></label>
+            <label class="srow"><span>Link paper balance to Kalshi balance<small>On Check connection, paper cash is set to your real Kalshi cash (only when no paper positions are open). Paper P&amp;L history is kept.</small></span><input type="checkbox" class="sw" id="s_klink"></label>
             <div class="tiny" id="s_kstat" style="margin:0 2px 8px">Not checked yet</div>
             <div style="display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 10px"><button class="btn2" data-modal="modalKalshi" type="button">Configure Kalshi API</button><button class="btn2" id="s_kcheck" type="button">Check connection</button><button class="btn2" id="s_kkill" type="button">Kill switch: stop all orders</button></div>
             <div><button class="btn2" id="s_rsync" type="button">Sync recorded windows</button></div>
@@ -715,8 +716,8 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=20261222i"></script>
-<script src="qol.js?v=20261222i"></script>
+<script src="app.js?v=20261222o"></script>
+<script src="qol.js?v=20261222o"></script>
 <script>
 /* Modules panel show/hide (tablet and up) */
 (function () {

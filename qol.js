@@ -87,8 +87,8 @@ function buildSettingsQoL(){
 function embedUrl(kind,url){
   try{
     const u=new URL(url.trim());
-    if(kind==="soundcloud"&&/(^|\.)soundcloud\.com$/.test(u.hostname))
-      return "https://w.soundcloud.com/player/?url="+encodeURIComponent(u.href)+"&color=%230052ff&auto_play=false&hide_related=true&show_comments=false";
+    if(kind==="soundcloud"&&/(^|\.)(soundcloud\.com|snd\.sc)$/.test(u.hostname))
+      return "https://w.soundcloud.com/player/?url="+encodeURIComponent(u.href)+"&color=%230052ff&auto_play=false&hide_related=true&show_comments=false&show_user=true&show_reposts=false&show_teaser=true&visual=false";
     if(kind==="spotify"&&u.hostname==="open.spotify.com"){
       const parts=u.pathname.split("/").filter(Boolean);
       if(parts.length>=2)return "https://open.spotify.com/embed/"+parts[0]+"/"+parts[1]+"?utm_source=generator";
@@ -122,8 +122,12 @@ function buildMedia(){
   view.appendChild(card);
   $$(".media-plugin",card).forEach(box=>{
     const kind=box.dataset.kind,input=$("input",box),slot=$("[data-slot]",box),state=$("[data-state]",box);
-    $("[data-load]",box).onclick=()=>{
-      const src=embedUrl(kind,input.value);
+    $("[data-load]",box).onclick=async()=>{
+      let src=embedUrl(kind,input.value);
+      if(kind==="soundcloud"&&src){state.textContent="Resolving SoundCloud link…";
+        try{const r=await fetch("https://soundcloud.com/oembed?format=json&url="+encodeURIComponent(input.value.trim()));
+          if(r.ok){const j=await r.json();const m=/src="([^"]+)"/.exec(j.html||"");
+            if(m)src=m[1].replace(/&amp;/g,"&");}}catch(e){}}
       if(!src){state.textContent="That link doesn't look like a "+kind+" link";return;}
       P.media[kind]=input.value.trim();save();
       slot.innerHTML=`<iframe title="${kind} player" loading="lazy" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen class="${kind==="spotify"?"tall":""}" src="${esc(src)}"></iframe>`;
@@ -202,14 +206,65 @@ function buildPresetsColors(){
   $("#qolSlotLoad",box).onclick=()=>{const m=P.colorSlots[$("#qolSlot",box).value];if(m){applyColors(m);syncQuickColors();}};
 }
 
+
+/* Administrator PIN + close-other-tabs */
+async function lpHash(t){const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode("livepred-admin:"+t));return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("");}
+window.__lpAdminUnlocked=()=>!localStorage.getItem("livepred_admin_pin")||sessionStorage.getItem("livepred_admin_ok")==="1";
+async function lpAdminLogin(){
+  const has=!!localStorage.getItem("livepred_admin_pin");
+  const pin=prompt(has?"Administrator PIN:":"Create administrator PIN (4+ digits):");if(!pin)return false;
+  if(!has){if(pin.length<4){alert("PIN too short");return false;}localStorage.setItem("livepred_admin_pin",await lpHash(pin));}
+  else if(await lpHash(pin)!==localStorage.getItem("livepred_admin_pin")){alert("Wrong PIN");return false;}
+  sessionStorage.setItem("livepred_admin_ok","1");alert("Administrator unlocked for this tab session.");return true;
+}
+window.__lpCloseOthers=async()=>{
+  if(!window.__lpAdminUnlocked()&&!await lpAdminLogin())return;
+  const msg={from:window.__lpTabId,t:Date.now()};
+  try{new BroadcastChannel("livepred_tabs").postMessage({type:"close",...msg});}catch(e){}
+  localStorage.setItem("livepred_close_others",JSON.stringify(msg));
+  localStorage.setItem("livepred_tab_lease",JSON.stringify({id:window.__lpTabId,t:Date.now()}));
+  const w=document.querySelector("#tabWarn");if(w)w.remove();
+  alert("Close request sent to other Livepred tabs. This tab is now leader.");
+};
+function lpCloseSelf(from){
+  if(from===window.__lpTabId)return;window.__lpDead=true;
+  try{const cur=JSON.parse(localStorage.getItem("livepred_tab_lease")||"null");if(cur&&cur.id===window.__lpTabId)localStorage.removeItem("livepred_tab_lease");}catch(e){}
+  document.body.innerHTML="<div style='min-height:100dvh;display:grid;place-items:center;background:#0b0f14;color:#e8eef5;font-family:system-ui;text-align:center;padding:24px'><div><h2>Livepred tab closed</h2><p>Another tab took over as leader.</p><button onclick='location.reload()' style='padding:12px 20px;border-radius:999px;border:0;background:#0052ff;color:#fff'>Reopen here</button></div></div>";
+  setTimeout(()=>{try{window.close();}catch(e){}},300);
+}
+try{const bc=new BroadcastChannel("livepred_tabs");bc.onmessage=e=>{if(e.data&&e.data.type==="close")lpCloseSelf(e.data.from);};}catch(e){}
+window.addEventListener("storage",e=>{if(e.key==="livepred_close_others"&&e.newValue){try{lpCloseSelf(JSON.parse(e.newValue).from);}catch(err){}}});
+document.addEventListener("click",async e=>{
+  const t=e.target.closest&&e.target.closest("button");if(!t)return;
+  if(/Configure Kalshi API|Turn kill switch off/.test(t.textContent)&&!window.__lpAdminUnlocked()){
+    e.preventDefault();e.stopImmediatePropagation();if(await lpAdminLogin())t.click();
+  }
+},true);
+
+document.addEventListener("change",async e=>{
+  const t=e.target;if(!t||(t.id!=="s_kdemo"&&t.id!=="kMirror")||!t.checked)return;
+  if(window.__lpAdminUnlocked())return;
+  t.checked=false;e.stopImmediatePropagation();
+  if(await lpAdminLogin()){t.checked=true;t.dispatchEvent(new Event("change",{bubbles:true}));}
+},true);
+function buildAdmin(){
+  const box=document.querySelector("#qolSettings");if(!box||document.querySelector("#lpAdmin"))return;
+  const d=document.createElement("div");d.id="lpAdmin";d.className="qol-bar";
+  d.innerHTML="<b>Administrator</b><button id='lpAdminBtn'>Admin login / set PIN</button><button id='lpCloseBtn'>Close other tabs</button><button id='lpLockBtn'>Lock admin</button>";
+  box.prepend(d);
+  d.querySelector("#lpAdminBtn").onclick=lpAdminLogin;
+  d.querySelector("#lpCloseBtn").onclick=()=>window.__lpCloseOthers();
+  d.querySelector("#lpLockBtn").onclick=()=>{sessionStorage.removeItem("livepred_admin_ok");alert("Administrator locked.");};
+}
+
 function tabGuard(){
-  const id=Math.random().toString(36).slice(2),key="livepred_tab_lease";
-  const beat=()=>{try{const cur=JSON.parse(localStorage.getItem(key)||"null");
-    if(cur&&cur.id!==id&&Date.now()-cur.t<6000){if(!$("#tabWarn")){const d=document.createElement("div");d.id="tabWarn";d.textContent="Livepred is open in another tab. Close the other tab before using Auto Trader or Kalshi LIVE mirror to avoid duplicate trades.";document.body.appendChild(d);}return;}
+  const id=window.__lpTabId||Math.random().toString(36).slice(2);window.__lpTabId=id;const key="livepred_tab_lease";
+  const beat=()=>{if(window.__lpDead)return;try{const cur=JSON.parse(localStorage.getItem(key)||"null");
+    if(cur&&cur.id!==id&&Date.now()-cur.t<6000){if(!$("#tabWarn")){const d=document.createElement("div");d.id="tabWarn";d.innerHTML="<span>Another Livepred tab is leader. Auto/Kalshi LIVE are paused here.</span> <button id=\"tabTake\">Take over here</button> <button id=\"tabCloseOthers\">Close other tabs</button>";setTimeout(()=>{const t=$("#tabTake"),c=$("#tabCloseOthers");if(t)t.onclick=()=>{localStorage.setItem(key,JSON.stringify({id,t:Date.now()}));d.remove();};if(c)c.onclick=()=>window.__lpCloseOthers&&window.__lpCloseOthers();},0);document.body.appendChild(d);}return;}
     localStorage.setItem(key,JSON.stringify({id,t:Date.now()}));const warn=$("#tabWarn");if(warn)warn.remove();
   }catch(e){}};
   beat();setInterval(beat,3000);
 }
-function init(){tabGuard();buildDock();buildSettingsQoL();buildPresetsColors();buildMedia();applyFit();}
+function init(){tabGuard();buildDock();buildSettingsQoL();buildAdmin();buildPresetsColors();buildMedia();applyFit();}
 if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",init);else init();
 })();
