@@ -86,3 +86,16 @@ Plugins → Feed Diagnostics includes **Export bug report** and **Copy bug repor
 - Settings → Risk guardrails → Active trade limit master toggle (max open positions cap).
 - Both default ON to preserve existing behavior; turning one off ignores its limit without erasing the numeric setting.
 - GUI refined toward Coinbase: clean rounded cards, blue primary/pill controls, calmer hierarchy, blurred top/bottom bars, tabular price numerals.
+
+## Background paper trader (2026-12-22)
+- Settings → Background trader: Worker cron checks every minute while the app is closed.
+- Paper-only D1 wallet/trades (`bg_trades`), separate from browser wallet.
+- Syncs current auto settings: mode (signal/free), stake/% , min edge/win chance, max/window, active limit toggle, trade cooldown toggle, daily loss, loss-streak cooldown.
+- Uses actual Coinbase ticks recorded by Worker + Kalshi support quotes/strike when available; model probability from recorded-window volatility.
+- Turn browser Auto Trader off when background is on to avoid double trading.
+- Requires deployed worker.js + D1 binding + TOKEN secret + cron trigger (`* * * * *` in wrangler.jsonc). Check status/reset in Settings.
+- Resume sync: returning to the tab/app (visibility/pageshow/online/focus) reconnects Coinbase, polls price, refreshes Kalshi, reloads candles, backfills missing window paths, settles/grades, and syncs cloud-recorded windows when a token is set.
+- Chart history: Coinbase 1-minute candles fetched in 300-candle chunks to cover 24 hours (single call only returns ~5h); range buttons add 6 hours / 24 hours.
+- Chart also stitches recorded/saved window minute paths (and end prices for pathless windows) into older ranges, so graph history follows saved windows, not only candle fetch.
+- Saved-window upgrades: pattern backtest stitches saved-window minute paths with candles (up to 1,200 minutes); AI prompt includes saved-window stats (prior, after-UP/DOWN, volatility, forecast/snapshot accuracy); pathless older windows backfill from Coinbase minute candles in throttled batches of 10.
+- Grader repair: pathOf uses saved-window path first, then ticks, then candles; graded forecasts missing candleErrs are regraded; dedupe never erases graded res; wrong candles stored in compact ledger (btc15_wrong_candles_v1) and restored; savePH compacts and retries smaller on quota instead of silently stale. Wrong-candle readout shows latest graded. Chart adds 3/12/48h, candle history 48h. Cache-bust v=20261222c, SW v6, DEPLOY.md added.

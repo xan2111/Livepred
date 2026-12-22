@@ -9,7 +9,8 @@
 <link rel="icon" href="icon-192.png" type="image/png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="styles.css?v=20261222c">
+<link rel="stylesheet" href="styles.css?v=20261222e">
+<link rel="stylesheet" href="qol.css?v=20261222e">
 </head>
 <body>
 <div id="shell">
@@ -312,7 +313,7 @@
             <details class="set-cat">
               <summary>Forecast settings</summary>
               <div style="margin:4px 0 4px">
-                <label class="srow"><span>Wrong-candle threshold<small>% error to count as wrong</small></span><input type="number" id="s_wcThreshold" min="0.01" max="0.5" step="0.01" value="0.05"></label>
+                <label class="srow"><span>Wrong-candle threshold<small>% error to count as wrong (try 0.02–0.03)</small></span><input type="number" id="s_wcThreshold" min="0.01" max="0.5" step="0.01" value="0.03"></label>
               </div>
               <div style="margin:4px 0 4px">
                 <label class="srow"><span>Per-candle learning<small>Enable learned corrections for future forecasts</small></span><input type="checkbox" class="sw" id="s_learnCandles"></label>
@@ -689,7 +690,8 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=20261222c"></script>
+<script src="app.js?v=20261222e"></script>
+<script src="qol.js?v=20261222e"></script>
 <script>
 /* Modules panel show/hide (tablet and up) */
 (function () {

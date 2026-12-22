@@ -1,0 +1,26 @@
+/* Livepred QoL: fit-all modules, settings search, media plugins */
+#modDock{position:sticky;top:0;z-index:5;display:flex;gap:6px;flex-wrap:wrap;padding:8px;border-radius:14px;background:rgba(10,15,25,.92);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.08)}
+#modDock button{border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.06);color:inherit;border-radius:999px;padding:6px 10px;font-size:12px;cursor:pointer}
+#modDock button.on{background:#0052ff;color:#fff;border-color:#0052ff}
+body.fit-mods #sidePanel{display:grid!important;grid-template-columns:1fr 1fr;gap:8px;align-content:start;overflow-y:auto;max-height:calc(100dvh - var(--nav-h,56px));padding:8px}
+body.fit-mods #sidePanel>#modDock,body.fit-mods #sidePanel>#forecasterCard,body.fit-mods #sidePanel>#settingsCard{grid-column:1/-1}
+body.fit-mods #sidePanel>.card{padding:9px 10px;margin:0;min-width:0;overflow:hidden}
+body.fit-mods #sidePanel .sec-t{font-size:13px}
+body.fit-mods #sidePanel .sec-s,body.fit-mods #sidePanel .tiny{font-size:11px;line-height:1.35}
+body.fit-mods #sidePanel .card.qol-collapsed>*:not(.sec-h){display:none!important}
+body.fit-mods #sidePanel .card .sec-h{cursor:pointer;margin-bottom:5px}
+body.fit-mods #sidePanel .card.qol-collapsed .sec-h{margin-bottom:0}
+body.fit-mods #sidePanel .card:not(.qol-collapsed){max-height:42dvh;overflow-y:auto;scrollbar-width:thin}
+body.fit-mods #forecasterCard:not(.qol-collapsed){max-height:58dvh}
+@media(max-width:900px){body.fit-mods #sidePanel{grid-template-columns:1fr 1fr}body.fit-mods #sidePanel>#callCard,body.fit-mods #sidePanel>#autoCard{grid-column:1/-1}}
+@media(max-width:560px){body.fit-mods #sidePanel{grid-template-columns:1fr}}
+.qol-bar{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:8px 0}
+.qol-bar input[type=search]{flex:1;min-width:160px;padding:10px 12px;border-radius:999px;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.06);color:inherit;font-size:16px}
+.qol-bar button,.media-plugin button{border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.07);color:inherit;border-radius:999px;padding:8px 12px;cursor:pointer}
+.qol-hide{display:none!important}
+.media-plugin iframe{width:100%;height:166px;border:0;border-radius:12px;background:#111}
+.media-plugin iframe.tall{height:352px}
+.media-plugin input{width:100%;box-sizing:border-box;padding:10px;border-radius:10px;border:1px solid rgba(255,255,255,.16);background:rgba(0,0,0,.25);color:inherit;font-size:14px;margin:8px 0}
+body.qol-reduce-motion *{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+body.qol-large-text{font-size:17px}
+body.qol-large-text .tiny,body.qol-large-text .sec-s{font-size:13px!important}

@@ -68,7 +68,7 @@ let PROF = loadProfile();
 const saveProf = () => { try { localStorage.setItem(PKEY, JSON.stringify(PROF)); } catch (e) { warnStorage(e); } };
 
 const SKEY = "btc15_settings_v1";
-const ST = Object.assign({kalshiMode: "optional", showCalls: true, showPat: true, look: "auto", minN: 8, confirmSell: true, vibrate: true, wake: true, startBal: 1000, pats: {}, showBoard: true, showTell: true, minEdge: 3, auto: false, autoMax: 6, autoDip: 0, autoCooldown: 12, autoMinLeft: 45, autoMode: "signal", autoSL: 0, autoTrail: 0, autoTrailSteps: 0, autoRev: 0, autoTP: 0, autoTrendMin: 3, autoLateSec: 150, autoLateProb: 80, autoGuard: true, autoGuardZ: 0.5, autoStopWait: true, useHist: true, autoMinPw: 0, autoStakePct: 0, useCalib: true, memFrom: 0, fps: 30, bgUrl: "", bgDim: 45, bgBlur: 0, bgFit: "cover", cardAlpha: 100, cc: false, arrowUp: "#2ee59d", arrowDn: "#ff5a5f", arrowFontColor: "#ffffff", lineColor: "#ffffff", strikeColor: "#f7931a", gridColor: "#1c2733", axisColor: "#8593a3", tagText: "#081018", arrowSize: 100, arrowFont: 11, fillAlpha: 24, axisSize: 11, strikeWidth: 1.5, strikeStyle: "dash", arrowLabel: false, showMom: true, momZ: 1.5, autoMomBlock: false, ghost: true, ghostMin: 15, ghostColor: "#b388ff", ghostFit: false, showWrongCandles: true, showForecaster: true, wcThreshold: 0.05, learnCandles: true, learnHalf: 8, chartLabels: "full",
+const ST = Object.assign({kalshiMode: "optional", showCalls: true, showPat: true, look: "auto", minN: 8, confirmSell: true, vibrate: true, wake: true, startBal: 1000, pats: {}, showBoard: true, showTell: true, minEdge: 3, auto: false, autoMax: 6, autoDip: 0, autoCooldown: 12, autoMinLeft: 45, autoMode: "signal", autoSL: 0, autoTrail: 0, autoTrailSteps: 0, autoRev: 0, autoTP: 0, autoTrendMin: 3, autoLateSec: 150, autoLateProb: 80, autoGuard: true, autoGuardZ: 0.5, autoStopWait: true, useHist: true, autoMinPw: 0, autoStakePct: 0, useCalib: true, memFrom: 0, fps: 30, bgUrl: "", bgDim: 45, bgBlur: 0, bgFit: "cover", cardAlpha: 100, cc: false, arrowUp: "#2ee59d", arrowDn: "#ff5a5f", arrowFontColor: "#ffffff", lineColor: "#ffffff", strikeColor: "#f7931a", gridColor: "#1c2733", axisColor: "#8593a3", tagText: "#081018", arrowSize: 100, arrowFont: 11, fillAlpha: 24, axisSize: 11, strikeWidth: 1.5, strikeStyle: "dash", arrowLabel: false, showMom: true, momZ: 1.5, autoMomBlock: false, ghost: true, ghostMin: 15, ghostColor: "#b388ff", ghostFit: false, showWrongCandles: true, showForecaster: true, wcThreshold: 0.03, learnCandles: true, learnHalf: 8, chartLabels: "full",
   aiBlendPath: true,
   showWhale: true, whale: 500000, collapsed: {},
   theme: "midnight", upColor: "#2ee59d", dnColor: "#ff5a5f", accentColor: "#f7931a",
@@ -340,10 +340,11 @@ const WRONG_CANDLE_PCT = 0.05;
 // Tolerance grows with the horizon (later minutes can legitimately wander further) and
 // widens in fast tape so a volatile window does not flag every candle as wrong.
 function wrongCandleTolerance(i) {
-  let vol = 0.00004;
-  try { if (typeof SIG === "function") vol = Math.max(SIG() * Math.SQRT1_2, 1e-6); } catch (e) {}
-  const volMult = clamp(vol / 0.00004, 0.7, 2.5);
-  return clamp(+ST.wcThreshold || WRONG_CANDLE_PCT, 0.01, 0.5) * volMult * (1 + clamp(+i || 0, 0, 14) / 15);
+  // Keep tolerance honest: base threshold with only mild horizon widening.
+  // Old version multiplied by current volatility (up to 2.5x) and horizon (up to ~1.93x),
+  // so a 0.05% setting could silently become ~0.24% and mark bad candles OK.
+  const base = clamp(+ST.wcThreshold || WRONG_CANDLE_PCT, 0.01, 0.5);
+  return base * (1 + clamp(+i || 0, 0, 14) / 60); // M1=1.00x ... M15=1.23x max
 }
 // Count candles whose signed error (forecast - actual, %) exceeded their tolerance.
 function wrongCandleCount(errs) {
