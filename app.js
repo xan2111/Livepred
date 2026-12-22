@@ -1000,39 +1000,84 @@ function renderForecaster(now) {
     chip.className = "chip " + (dirUp ? "g" : "r");
   }
 
+  const dirHit = cal.n ? Math.round((cal.hit || 0) * 100) : "—";
+  const pathErr = cal.n ? ((cal.mae || 0) * 100).toFixed(3) : "—";
+  const totalWrong = cal.n ? cal.totalWrong : "—";
   const facts = [
     ["Forecast end", fmt$(last.c)],
     ["Live vs forecast", drift == null ? "—" : (drift >= 0 ? "+" : "") + drift.toFixed(3) + "%"],
+    ["Direction accuracy", dirHit + "%"],
+    ["Path error", pathErr + "%"],
     ["Wrong candles", curErrs ? wrong + " of " + curErrs.length : "—"],
-    ["Graded windows", graded]
+    ["Graded windows", totalWrong === "—" ? "—" : graded]
   ];
-  let html = '<div class="tiles">' + facts.map(([k, v]) => '<div class="tile"><span>' + k + '</span><b>' + escapeHtml(v) + '</b></div>').join("") + '</div>';
+  let html = '<div class="tiles fc-tiles">' + facts.map(([k, v]) => '<div class="tile"><span>' + k + '</span><b>' + escapeHtml(v) + '</b></div>').join("") + '</div>';
 
-  // Per-minute learned corrections and per-candle error bars.
+  // --- Candle accuracy GUI: 15-candle status grid + detail list for the misses ---
   if (curErrs && curErrs.length) {
-    html += '<div class="tsec">Candle accuracy</div><div class="sbrd">';
+    const okCount = curErrs.filter((e, i) => Number.isFinite(e) && Math.abs(e) < wrongCandleTolerance(i)).length;
+    const finCount = curErrs.filter((e) => Number.isFinite(e)).length;
+    const pctOk = finCount ? Math.round(okCount / finCount * 100) : 0;
+    html += '<div class="tsec">Candle accuracy</div>' +
+      '<div class="fchd"><div class="fcgauge"><b>' + pctOk + '%</b><span>candles inside tolerance</span></div>' +
+      '<div class="fccount"><span class="chip g">' + okCount + ' correct</span><span class="chip ' + (wrong ? "r" : "g") + '">' + wrong + ' wrong</span>' +
+      (finCount < curErrs.length ? '<span class="chip">' + (curErrs.length - finCount) + ' pending</span>' : '') + '</div></div>' +
+      '<div class="fcgrid">';
     curErrs.forEach((e, i) => {
-      if (!Number.isFinite(e)) return;
+      if (!Number.isFinite(e)) {
+        html += '<div class="fccell fc-pend" title="Minute ' + (i + 1) + ' not graded yet"><span class="fcmn">M' + (i + 1) + '</span><b class="fcv">…</b><span class="fcl">pending</span></div>';
+        return;
+      }
       const tol = wrongCandleTolerance(i), bad = Math.abs(e) >= tol;
-      const pct = clamp(Math.abs(e) / Math.max(tol * 4, 1e-6) * 100, 0, 100);
-      html += '<div class="srk"><div class="rk' + (bad ? " g1" : "") + '">' + (i + 1) + '</div>' +
-        '<div class="sn">Minute ' + (i + 1) + '<span class="chip ' + (bad ? "r" : "g") + '">' + (bad ? "wrong" : "ok") + '</span></div>' +
-        '<div class="sc">' + (e >= 0 ? "+" : "") + e.toFixed(2) + '<small>%ERR</small></div>' +
-        '<div class="sbar"><i style="width:' + pct + '%;background:' + (bad ? "var(--dn)" : "var(--up)") + '"></i></div>' +
-        '<div class="sd"><span class="chip">tolerance ' + tol.toFixed(3) + '%</span></div></div>';
+      const over = Math.max(Math.abs(e) - tol, 0);
+      const fill = clamp(Math.abs(e) / Math.max(tol * 4, 1e-6) * 100, 4, 100);
+      html += '<div class="fccell ' + (bad ? "fc-bad" : "fc-ok") + '" title="Minute ' + (i + 1) + ' · error ' + (e >= 0 ? "+" : "") + e.toFixed(3) + '% · tolerance ' + tol.toFixed(3) + '%">' +
+        '<span class="fcmn">M' + (i + 1) + '</span>' +
+        '<b class="fcv">' + (e >= 0 ? "+" : "") + e.toFixed(2) + '%</b>' +
+        '<span class="fcl">' + (bad ? "wrong" : "ok") + '</span>' +
+        '<div class="fcd"><i style="width:' + fill + '%"></i></div>' +
+        (bad ? '<span class="fcby">by ' + over.toFixed(2) + '%</span>' : '') + '</div>';
     });
     html += '</div>';
+    const misses = curErrs.map((e, i) => ({e, i})).filter(({e, i}) => Number.isFinite(e) && Math.abs(e) >= wrongCandleTolerance(i))
+      .sort((a, b) => Math.abs(b.e) - Math.abs(a.e));
+    if (misses.length) {
+      html += '<div class="tsec">Biggest misses</div><div class="fcmiss">' + misses.slice(0, 5).map(({e, i}) =>
+        '<div class="fcmrow"><span class="chip r">M' + (i + 1) + '</span><span class="fcmn">off by <b>' + Math.abs(e).toFixed(2) + '%</b></span>' +
+        '<span class="fcmt">tolerance ' + wrongCandleTolerance(i).toFixed(3) + '%</span><span class="fcmv ' + (e > 0 ? "up" : "dn") + '">forecast was ' + (e > 0 ? "too high" : "too low") + '</span></div>').join("") + '</div>';
+    } else {
+      html += '<div class="fc-allok"><span class="chip g">every graded candle inside tolerance</span></div>';
+    }
+  } else {
+    html += '<div class="tsec">Candle accuracy</div><div class="empty">No graded current-window forecast yet. Wrong-candle learning starts after the first forecast closes (15 min).</div>';
   }
 
+  // --- Learned corrections strip ---
   if (cal.n) {
     const fixes = Array.isArray(cal.perCandle) && cal.perCandle.length
-      ? cal.perCandle.map((v) => v == null ? "—" : (v * 100 >= 0 ? "+" : "") + (v * 100).toFixed(2)).join(" ")
+      ? cal.perCandle.map((v, i) => {
+          const fix = v == null ? 0 : v * 100;
+          const dir = fix >= 0 ? "+" : "";
+          const cls = Math.abs(fix) < 0.05 ? "fc-n" : (fix > 0 ? "fc-p" : "fc-m");
+          return '<div class="fcf ' + cls + '"><span class="fcm">M' + (i + 1) + '</span><b class="fcv">' + dir + fix.toFixed(2) + '%</b></div>';
+        }).join("")
       : "—";
-    html += '<div class="tiny" style="margin-top:8px">Learned from ' + cal.n + ' graded forecasts · direction ' + Math.round((cal.hit || 0) * 100) + '% · path error ' + ((cal.mae || 0) * 100).toFixed(3) + '% · ' + cal.totalWrong + ' wrong candles total.</div>' +
-      '<div class="tiny" style="margin-top:4px">Per-minute correction (%): ' + escapeHtml(fixes) + '</div>';
+    html += '<div class="tsec">Learned per-minute corrections (% · from ' + cal.n + ' graded)</div><div class="fcfx">' + fixes + '</div>' +
+      '<div class="tiny fc-note">Direction ' + dirHit + '% · path error ' + pathErr + '% · ' + totalWrong + ' wrong candles total · recency-weighted over the last ' + Math.min(cal.n, 30) + ' graded windows.</div>';
   } else {
-    html += '<div class="tiny" style="margin-top:8px">Wrong-candle learning starts after the first forecast grades (15 min).</div>';
+    html += '<div class="tsec">Learned corrections</div><div class="empty">Wrong-candle learning starts after the first forecast grades (15 min).</div>';
   }
+
+  // --- 15-candle forecast path strip ---
+  html += '<div class="tsec">Forecast path · 15 candles</div><div class="fcpath">';
+  f.candles.forEach((c, i) => {
+    const chg = i === 0 ? 0 : (c.c - f.candles[i - 1].c) / f.candles[i - 1].c * 100;
+    const cls = i === 0 ? "fc-anchor" : (chg >= 0 ? "fc-up" : "fc-dn");
+    html += '<div class="fcc ' + cls + '"><div class="fcmn">M' + (i + 1) + '</div>' +
+      '<div class="fcp">' + fmt$(c.c) + '</div>' +
+      '<div class="fcchg ' + (chg >= 0 ? "g" : "r") + '">' + (chg >= 0 ? "+" : "") + chg.toFixed(2) + '%</div></div>';
+  });
+  html += '</div><div class="tiny fc-note">M1 = anchor (live price) · M15 = forecast window end · color = per-candle move direction · anchor is not graded.</div>';
   box.innerHTML = html;
 }
 

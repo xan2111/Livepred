@@ -1648,6 +1648,70 @@ body.compact .tcard { padding: 9px; gap: 7px; }
 .baltiles .lbl { margin-bottom: 3px; }
 .baltiles b { font-size: 16px; font-weight: 800; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 
+/* Forecaster GUI */
+.fc-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.fchd { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.fcgauge { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.fcgauge b { font-size: 24px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+.fcgauge span { font-size: 10px; color: var(--mut2); line-height: 1.3; max-width: 110px; }
+.fccount { display: flex; flex-wrap: wrap; gap: 4px; }
+
+.fcgrid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 5px; }
+.fccell { position: relative; display: flex; flex-direction: column; align-items: center; gap: 1px; min-width: 0;
+  padding: 6px 3px 7px; border-radius: 9px; border: 1px solid var(--line); background: var(--card2); overflow: hidden; }
+.fccell .fcmn { font-size: 9px; font-weight: 800; letter-spacing: .04em; color: var(--mut2); }
+.fccell .fcv { font-size: 11px; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.fccell .fcl { font-size: 8px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; }
+.fccell .fcby { font-size: 8px; color: var(--mut2); font-variant-numeric: tabular-nums; }
+.fccell .fcd { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: rgba(255,255,255,.06); }
+.fccell .fcd i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 0 99px 99px 0; }
+.fccell.fc-ok { border-color: color-mix(in srgb, var(--up) 45%, var(--line)); background: color-mix(in srgb, var(--up) 9%, var(--card2)); }
+.fccell.fc-ok .fcl { color: var(--up); }
+.fccell.fc-ok .fcd i { background: var(--up); }
+.fccell.fc-bad { border-color: color-mix(in srgb, var(--dn) 55%, var(--line)); background: color-mix(in srgb, var(--dn) 11%, var(--card2)); }
+.fccell.fc-bad .fcl { color: var(--dn); }
+.fccell.fc-bad .fcv { color: var(--dn); }
+.fccell.fc-bad .fcd i { background: var(--dn); }
+.fccell.fc-pend { opacity: .55; }
+.fccell.fc-pend .fcl { color: var(--mut2); }
+
+.fcmiss { display: flex; flex-direction: column; gap: 4px; }
+.fcmrow { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; grid-template-areas: "chip name name" "chip tol val";
+  align-items: center; gap: 1px 8px; padding: 6px 8px; border-radius: 9px; background: color-mix(in srgb, var(--dn) 8%, var(--card2)); border: 1px solid color-mix(in srgb, var(--dn) 30%, var(--line)); }
+.fcmrow > .chip { grid-area: chip; align-self: start; }
+.fcmrow .fcmn { grid-area: name; font-size: 12px; font-weight: 600; }
+.fcmrow .fcmn b { font-variant-numeric: tabular-nums; }
+.fcmrow .fcmt { grid-area: tol; font-size: 10px; color: var(--mut2); }
+.fcmrow .fcmv { grid-area: val; justify-self: end; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+.fcmrow .fcmv.up { color: var(--up); }
+.fcmrow .fcmv.dn { color: var(--dn); }
+.fc-allok { padding: 4px 0; }
+
+.fcfx { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
+.fcf { display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 5px 2px; border-radius: 8px; background: var(--card2); border: 1px solid var(--line); }
+.fcf .fcm { font-size: 9px; font-weight: 800; color: var(--mut2); }
+.fcf .fcv { font-size: 10px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.fcf.fc-p .fcv { color: var(--up); }
+.fcf.fc-m .fcv { color: var(--dn); }
+.fcf.fc-n .fcv { color: var(--mut2); }
+.fc-note { margin-top: 5px; line-height: 1.5; }
+
+.fcpath { display: flex; gap: 4px; overflow-x: auto; padding-bottom: 3px; scrollbar-width: thin; }
+.fcc { flex: 0 0 auto; display: flex; flex-direction: column; align-items: center; gap: 1px; min-width: 56px; padding: 6px 5px;
+  border-radius: 9px; border: 1px solid var(--line); background: var(--card2); }
+.fcc .fcmn { font-size: 9px; font-weight: 800; color: var(--mut2); }
+.fcc .fcp { font-size: 10px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.fcc .fcchg { font-size: 9px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.fcc .fcchg.g { color: var(--up); }
+.fcc .fcchg.r { color: var(--dn); }
+.fcc.fc-anchor { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--card2)); }
+.fcc.fc-up { border-left: 3px solid var(--up); }
+.fcc.fc-dn { border-left: 3px solid var(--dn); }
+@media (max-width: 420px) {
+  .fcgrid, .fcfx { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .fccell .fcv, .fcf .fcv { font-size: 10px; }
+}
+
 /* Backdrop must always sit behind the whole shell, not just #app */
 #bgLayer { position: fixed; inset: 0; z-index: -1 !important; pointer-events: none; overflow: hidden; }
 #shell { position: relative; z-index: 1; }
