@@ -68,7 +68,7 @@ let PROF = loadProfile();
 const saveProf = () => { try { localStorage.setItem(PKEY, JSON.stringify(PROF)); } catch (e) { warnStorage(e); } };
 
 const SKEY = "btc15_settings_v1";
-const ST = Object.assign({kalshiMode: "optional", showCalls: true, showPat: true, look: "auto", minN: 8, confirmSell: true, vibrate: true, wake: true, startBal: 1000, pats: {}, showBoard: true, showTell: true, minEdge: 3, auto: false, autoMax: 6, autoDip: 0, autoCooldown: 12, autoMinLeft: 45, autoMode: "signal", autoSL: 0, autoTrail: 0, autoRev: 0, autoTP: 0, autoTrendMin: 3, autoLateSec: 150, autoLateProb: 80, autoGuard: true, autoGuardZ: 0.5, autoStopWait: true, useHist: true, autoMinPw: 0, autoStakePct: 0, useCalib: true, memFrom: 0, fps: 30, bgUrl: "", bgDim: 45, bgBlur: 0, bgFit: "cover", cardAlpha: 100, cc: false, arrowUp: "#2ee59d", arrowDn: "#ff5a5f", arrowFontColor: "#ffffff", lineColor: "#ffffff", strikeColor: "#f7931a", gridColor: "#1c2733", axisColor: "#8593a3", tagText: "#081018", arrowSize: 100, arrowFont: 11, fillAlpha: 24, axisSize: 11, strikeWidth: 1.5, strikeStyle: "dash", arrowLabel: false, showMom: true, momZ: 1.5, autoMomBlock: false, ghost: true, ghostMin: 15, ghostColor: "#b388ff", ghostFit: false,
+const ST = Object.assign({kalshiMode: "optional", showCalls: true, showPat: true, look: "auto", minN: 8, confirmSell: true, vibrate: true, wake: true, startBal: 1000, pats: {}, showBoard: true, showTell: true, minEdge: 3, auto: false, autoMax: 6, autoDip: 0, autoCooldown: 12, autoMinLeft: 45, autoMode: "signal", autoSL: 0, autoTrail: 0, autoTrailSteps: 0, autoRev: 0, autoTP: 0, autoTrendMin: 3, autoLateSec: 150, autoLateProb: 80, autoGuard: true, autoGuardZ: 0.5, autoStopWait: true, useHist: true, autoMinPw: 0, autoStakePct: 0, useCalib: true, memFrom: 0, fps: 30, bgUrl: "", bgDim: 45, bgBlur: 0, bgFit: "cover", cardAlpha: 100, cc: false, arrowUp: "#2ee59d", arrowDn: "#ff5a5f", arrowFontColor: "#ffffff", lineColor: "#ffffff", strikeColor: "#f7931a", gridColor: "#1c2733", axisColor: "#8593a3", tagText: "#081018", arrowSize: 100, arrowFont: 11, fillAlpha: 24, axisSize: 11, strikeWidth: 1.5, strikeStyle: "dash", arrowLabel: false, showMom: true, momZ: 1.5, autoMomBlock: false, ghost: true, ghostMin: 15, ghostColor: "#b388ff", ghostFit: false, showWrongCandles: true,
   showWhale: true, whale: 500000, collapsed: {},
   theme: "midnight", upColor: "#2ee59d", dnColor: "#ff5a5f", accentColor: "#f7931a",
   chartType: "area", chartStrike: true, chartGrid: true, chartMarkers: true, chartWidth: 2, chartHeight: 300,
@@ -321,6 +321,24 @@ function memReset(w) {
   histStatus(); memStatus(); toast("Memory reset: " + names[w]);
 }
 // ---------- saved-window bootstrap forecast (synthetic OHLC candles) ----------
+// A forecast candle counts as "wrong" when its close lands this far (%) from the actual
+// minute close. Used for per-candle learning and the "N wrong" badge on graded forecasts.
+const WRONG_CANDLE_PCT = 0.05;
+// Tolerance grows with the horizon (later minutes can legitimately wander further) and
+// widens in fast tape so a volatile window does not flag every candle as wrong.
+function wrongCandleTolerance(i) {
+  let vol = 0.00004;
+  try { if (typeof SIG === "function") vol = Math.max(SIG() * Math.SQRT1_2, 1e-6); } catch (e) {}
+  const volMult = clamp(vol / 0.00004, 0.7, 2.5);
+  return WRONG_CANDLE_PCT * volMult * (1 + clamp(+i || 0, 0, 14) / 15);
+}
+// Count candles whose signed error (forecast - actual, %) exceeded their tolerance.
+function wrongCandleCount(errs) {
+  if (!Array.isArray(errs)) return 0;
+  let c = 0;
+  for (let i = 0; i < errs.length && i < 15; i++) if (Number.isFinite(errs[i]) && Math.abs(errs[i]) >= wrongCandleTolerance(i)) c++;
+  return c;
+}
 const PRED_KEY = "btc15_window_prediction_v1", PRED_SCORE_KEY = "btc15_window_prediction_scores_v1";
 let PRED = null, PRED_SCORES = [];
 try { PRED = JSON.parse(localStorage.getItem(PRED_KEY) || "null"); if (!PRED || !Number.isFinite(+PRED.for) || !Array.isArray(PRED.candles) || PRED.candles.length !== 15 || PRED.candles.some(c => !c || ![c.t,c.o,c.c,c.h,c.l].every(Number.isFinite))) PRED = null; } catch (e) { PRED = null; }
@@ -338,15 +356,41 @@ const savePH = () => { PRED_HIST = dedupeForecasts(PRED_HIST).slice(-64); try { 
 function forecastCalibration() {
   const graded = PRED_HIST.filter((f) => f.res && !f.partial && Number.isFinite(f.res.end)).slice(-30);
   const n = graded.length;
-  if (!n) return {n: 0, hit: null, mae: null, bias: 0, shrink: 1, correction: 0};
-  const hit = graded.reduce((s, f) => s + (f.res.dir ? 1 : 0), 0) / n;
-  const mae = graded.reduce((s, f) => s + (f.res.mae || 0), 0) / n;
+  // Per-candle average signed error (forecast - actual, in %) at each minute of the window.
+  // Only candles present in at least 3 graded forecasts count, so the correction is earned, not guessed.
+  const perCandle = [];
+  for (let i = 0; i < 15; i++) {
+    let wsum = 0, wtot = 0;
+    for (let fi = 0; fi < graded.length; fi++) {
+      const f = graded[fi];
+      const e = f.res && f.res.candleErrs ? f.res.candleErrs[i] : null;
+      // Recent forecasts count more: recency weight decays back through the graded list.
+      const recency = Math.exp(-(graded.length - 1 - fi) / 8);
+      if (Number.isFinite(e)) { wsum += e * recency; wtot += recency; }
+    }
+    perCandle[i] = wtot >= 3 ? wsum / wtot : null;
+  }
+  if (!n) return {n: 0, hit: null, mae: null, bias: 0, shrink: 1, correction: 0, totalWrong: 0, perCandle: []};
+  // Recency-weighted direction accuracy and path error: recent windows drive the calibration.
+  let wHit = 0, wMae = 0, wTot = 0;
+  graded.forEach((f, fi) => {
+    const recency = Math.exp(-(graded.length - 1 - fi) / 8);
+    wHit += f.res.dir * recency; wMae += (f.res.mae || 0) * recency; wTot += recency;
+  });
+  const hit = wHit / wTot;
+  const mae = wMae / wTot;
   const bias = clamp(graded.reduce((s, f) => s + f.res.end, 0) / n, -0.0015, 0.0015);
+  // Candles flagged wrong (tolerance-aware) across the graded set, for the status readout.
+  const totalWrong = graded.reduce((s, f) => s + wrongCandleCount(f.res && f.res.candleErrs ? f.res.candleErrs : []), 0);
   // Learn from preserved forecasts: correct repeated end bias, and shrink the path
   // when direction calls have been weak. Weight grows with graded sample size.
   const weight = n / (n + 8);
   const shrink = n >= 5 ? clamp(1 - weight * (1 - clamp(0.85 + 0.6 * (hit - 0.5), 0.7, 1.05)), 0.7, 1.05) : 1;
-  return {n, hit, mae, bias, shrink, correction: -bias * weight};
+  // Candle-level learning: at minute i the forecast has, on average, been off by
+  // perCandle[i] percent (signed). Target cumulative log-shift that cancels it, weighted
+  // by recency and capped so a single outlier window cannot whip the curve around.
+  const perCandleFix = perCandle.map((e) => e == null ? null : clamp(-e / 100 * weight, -0.0025, 0.0025));
+  return {n, hit, mae, bias, shrink, correction: -bias * weight, totalWrong, perCandle: perCandleFix};
 }
 function buildWindowPrediction(start, anchor) {
   const rows = WH2.rows.filter(w => Array.isArray(w.path) && w.path.length >= 12 && w.path[0] > 0 && w.path.every(v => v == null || (isFinite(v) && v > 0))).slice(-400);
@@ -380,10 +424,15 @@ function buildWindowPrediction(start, anchor) {
   const liveVol = Math.max(SIG()*Math.sqrt(60), 0.00002);
   const scale = clamp(liveVol / Math.max(histVol, 0.00002), 0.55, 1.8);
   const cal = forecastCalibration();
-  const candles=[]; let prev=anchor;
+  const candles=[]; let prev=anchor, cumFix = 0;
   for(let i=0;i<15;i++) {
     const raw = (curve[i+1]-curve[i])*scale*cal.shrink + cal.correction/15;
-    const close = prev * Math.exp(raw);
+    // Per-candle learned cumulative log-shift (in %/100). Apply only the delta since the
+    // previous candle so each minute is nudged toward where history actually landed.
+    const target = cal.perCandle && Number.isFinite(cal.perCandle[i]) ? cal.perCandle[i] : 0;
+    const fix = target - cumFix;
+    cumFix = target;
+    const close = prev * Math.exp(raw + fix);
     const spread = Math.max(Math.abs(raw)*0.35, liveVol*0.22);
     const high = Math.max(prev,close)*Math.exp(spread), low = Math.min(prev,close)*Math.exp(-spread);
     candles.push({t:start+i*60,o:prev,c:close,h:high,l:low}); prev=close;
@@ -411,7 +460,19 @@ function scoreWindowPrediction(actualStart) {
     PRED_SCORES.push({t: actualStart, mae, dir: hit, end, n: pairs.length});
     PRED_SCORES = PRED_SCORES.slice(-200); try { localStorage.setItem(PRED_SCORE_KEY, JSON.stringify(PRED_SCORES)); } catch (e) {}
   }
-  f.res = {mae, dir: hit, end, partial: !!f.partial, gradedAt: nowS()}; savePH();
+  // Track per-candle signed errors (forecast minus actual, in %). Index 0 = first candle
+  // after the anchor, index 14 = candle 15. Signed so we can learn both magnitude and bias.
+  const candleErrs = [];
+  for (let i = startIdx + 1; i < 16; i++) {
+    if (actual[i] != null && forecast[i] != null && actual[i] != 0) {
+      const ci = i - startIdx - 1; // 0..14
+      if (ci >= 0 && ci <= 14) candleErrs[ci] = (forecast[i] - actual[i]) / Math.abs(actual[i]) * 100;
+    }
+  }
+  // Store per-candle error array in res if we have enough data
+  const res = {mae, dir: hit, end, partial: !!f.partial, gradedAt: nowS()};
+  if (candleErrs.some(e => Number.isFinite(e))) res.candleErrs = candleErrs;
+  f.res = res; savePH();
   return true;
 }
 function scorePastForecasts() {
@@ -464,7 +525,7 @@ function predictionStatusText() {
   } else if (saved < 8) parts.push("Forecast building · " + saved + "/8 saved windows with price paths");
   else parts.push("Current forecast will be preserved when the next window starts");
   if (next) parts.push("next-window forecast saved · " + next.neighbors + " similar windows · " + Math.round(next.confidence * 100) + "% confidence");
-  if (cal.n) parts.push("accuracy from " + cal.n + " graded preserved forecasts · direction " + Math.round(cal.hit * 100) + "% · path error " + (cal.mae * 100).toFixed(3) + "% · bias correction " + (cal.correction * 100 >= 0 ? "+" : "") + (cal.correction * 100).toFixed(3) + "%");
+  if (cal.n) parts.push("accuracy from " + cal.n + " graded preserved forecasts · direction " + Math.round(cal.hit * 100) + "% · path error " + (cal.mae * 100).toFixed(3) + "% · bias correction " + (cal.correction * 100 >= 0 ? "+" : "") + (cal.correction * 100).toFixed(3) + "%" + (cal.totalWrong ? " · " + cal.totalWrong + " wrong candles" : ""));
   else parts.push("awaiting first graded forecast");
   return parts.join(" · ");
 }
@@ -1410,7 +1471,30 @@ function ui(now) {
     kmode === "off" ? "Paper money only. Kalshi support is off; quotes are Coinbase/model estimates." :
     "Paper money only. Kalshi support is offline; Coinbase/model estimates keep the app running.";
   samplePaths(m, now);
-  try { refreshWindowPrediction(); const pe = $("#predictionStatus"); if (pe) pe.textContent = predictionStatusText(); } catch(e) { logErr("forecast", e); }
+  try {
+    refreshWindowPrediction();
+    const pe = $("#predictionStatus"); if (pe) pe.textContent = predictionStatusText();
+    const cur = PRED_HIST.find((f) => f.for === S.open);
+    const curErrs = cur && cur.res && cur.res.candleErrs ? cur.res.candleErrs : null;
+    const wrong = wrongCandleCount(curErrs);
+    const we = $("#wrongCandles");
+    if (we) {
+      if (ST.showWrongCandles === false) { we.style.display = "none"; }
+      else {
+        we.style.display = "";
+        we.textContent = !curErrs ? "wrong candles: awaiting a graded forecast" :
+          (wrong ? wrong + " wrong candle" + (wrong === 1 ? "" : "s") + " · " + (wrong > 0 ? "forecast drifted" : "within tolerance") : "0 wrong candles · all inside tolerance");
+      }
+    }
+    const wcEl = $("#s_wcReadout");
+    if (wcEl) {
+      const cal = forecastCalibration();
+      const fixes = Array.isArray(cal.perCandle) ? cal.perCandle.map((v) => v == null ? "—" : (v * 100 >= 0 ? "+" : "") + (v * 100).toFixed(3)).join(" ") : "";
+      wcEl.textContent = ST.showWrongCandles === false ? "Wrong-candle readout is hidden." :
+        !cal.n ? "No graded forecasts yet. Wrong-candle learning starts once forecasts close." :
+        "Learned per-minute correction (%): " + fixes + " · " + cal.totalWrong + " wrong candles across " + cal.n + " graded windows";
+    }
+  } catch(e) { logErr("forecast", e); }
   try { maybeAutoAskAI(now); } catch(e) {}
   try {
     const coach = $("#tradeCoachText");
@@ -2270,7 +2354,8 @@ function draw() {
         g.strokeRect(x - hw / 2, Math.min(Y(c.o), Y(c.c)), hw, Math.max(1.5, Math.abs(Y(c.c) - Y(c.o))));
       }
       g.setLineDash([]);
-      const flabel = f.res ? (f.res.dir ? "✓ " : "✗ ") + (w < 520 ? "" : "FORECAST ") + (f.res.end >= 0 ? "+" : "") + (f.res.end * 100).toFixed(3) + "%" :
+      const wrong = f.res && f.res.candleErrs ? wrongCandleCount(f.res.candleErrs) : 0;
+      const flabel = f.res ? (f.res.dir ? "✓ " : "✗ ") + (w < 520 ? "" : "FORECAST ") + (f.res.end >= 0 ? "+" : "") + (f.res.end * 100).toFixed(3) + "%" + (wrong ? " · " + wrong + " wrong" : "") :
         f.for === S.open ? (f.partial ? "FORECAST · current remainder" : "FORECAST · current window") : "FORECAST · preserved";
       drawChartLabel(g, flabel, X(Math.max(f.for, f.candles[0] ? f.candles[0].t : f.for)) + 4, T + PH - 20, ST.ghostColor || "#b388ff", L, PW);
       g.restore();
@@ -2616,14 +2701,14 @@ function applySettings() {
   bind("#s_adip", "autoDip", (e) => clamp(parseInt(e.value, 10) || 0, 0, 20));
   bind("#s_acool", "autoCooldown", (e) => clamp(parseInt(e.value, 10) || 0, 0, 300));
   bind("#s_amin", "autoMinLeft", (e) => clamp(parseInt(e.value, 10) || 45, 10, 300));
-  bind("#s_amode", "autoMode", (e) => e.value); bind("#s_asl", "autoSL", (e) => clamp(parseInt(e.value, 10) || 0, 0, 60)); bind("#s_atrail", "autoTrail", (e) => clamp(parseInt(e.value, 10) || 0, 0, 60));
+  bind("#s_amode", "autoMode", (e) => e.value); bind("#s_asl", "autoSL", (e) => clamp(parseInt(e.value, 10) || 0, 0, 60)); bind("#s_atrail", "autoTrail", (e) => clamp(parseInt(e.value, 10) || 0, 0, 60)); bind("#s_atrailSteps", "autoTrailSteps", (e) => clamp(parseInt(e.value, 10) || 0, 0, 10));
   bind("#s_arev", "autoRev", (e) => clamp(parseFloat(e.value) || 0, 0, 5000)); bind("#s_atp", "autoTP", (e) => clamp(parseInt(e.value, 10) || 0, 0, 60)); bind("#s_atrend", "autoTrendMin", (e) => clamp(parseInt(e.value, 10) || 3, 1, 15));
   bind("#s_alate", "autoLateSec", (e) => clamp(parseInt(e.value, 10) || 150, 30, 600)); bind("#s_alprob", "autoLateProb", (e) => clamp(parseFloat(e.value) || 80, 55, 99)); bind("#s_aguardz", "autoGuardZ", (e) => clamp(parseFloat(e.value) || 0, 0, 3));
   bind("#s_aguard", "autoGuard", (e) => e.checked); bind("#s_astopw", "autoStopWait", (e) => e.checked); bind("#s_uhist", "useHist", (e) => e.checked);
-  [["#s_amode", "autoMode"], ["#s_asl", "autoSL"], ["#s_atrail", "autoTrail"], ["#s_arev", "autoRev"], ["#s_atp", "autoTP"], ["#s_atrend", "autoTrendMin"], ["#s_alate", "autoLateSec"], ["#s_alprob", "autoLateProb"], ["#s_aguardz", "autoGuardZ"]].forEach(([i, k]) => { $(i).value = ST[k]; });
+  [["#s_amode", "autoMode"], ["#s_asl", "autoSL"], ["#s_atrail", "autoTrail"], ["#s_atrailSteps", "autoTrailSteps"], ["#s_arev", "autoRev"], ["#s_atp", "autoTP"], ["#s_atrend", "autoTrendMin"], ["#s_alate", "autoLateSec"], ["#s_alprob", "autoLateProb"], ["#s_aguardz", "autoGuardZ"]].forEach(([i, k]) => { $(i).value = ST[k]; });
   [["#s_aguard", "autoGuard"], ["#s_astopw", "autoStopWait"], ["#s_uhist", "useHist"]].forEach(([i, k]) => { $(i).checked = ST[k] !== false; });
-  bind("#s_aminpw", "autoMinPw", (e) => clamp(parseFloat(e.value) || 0, 0, 95)); bind("#s_astake", "autoStakePct", (e) => clamp(parseFloat(e.value) || 0, 0, 50)); bind("#s_spcts", "stakePcts", (e) => e.value.replace(/[^0-9.,]/g, "")); bind("#s_sdyn", "stakeDyn", (e) => e.checked); $("#s_spcts").value = ST.stakePcts || "1,2,5,10"; $("#s_sdyn").checked = ST.stakeDyn !== false; bind("#s_ucal", "useCalib", (e) => e.checked);
-  $("#s_aminpw").value = ST.autoMinPw; $("#s_astake").value = ST.autoStakePct; $("#s_ucal").checked = ST.useCalib !== false;
+  bind("#s_aminpw", "autoMinPw", (e) => clamp(parseFloat(e.value) || 0, 0, 95)); bind("#s_astake", "autoStakePct", (e) => clamp(parseFloat(e.value) || 0, 0, 50)); bind("#s_spcts", "stakePcts", (e) => e.value.replace(/[^0-9.,]/g, "")); bind("#s_sdyn", "stakeDyn", (e) => e.checked); $("#s_spcts").value = ST.stakePcts || "1,2,5,10"; $("#s_sdyn").checked = ST.stakeDyn !== false; bind("#s_ucal", "useCalib", (e) => e.checked); bind("#s_wrongCandles", "showWrongCandles", (e) => e.checked);
+  $("#s_aminpw").value = ST.autoMinPw; $("#s_astake").value = ST.autoStakePct; $("#s_ucal").checked = ST.useCalib !== false; $("#s_wrongCandles").checked = ST.showWrongCandles !== false;
   $("#s_apreset").onchange = (e) => { const p = PRESETS[e.target.value]; if (p && confirm("Apply the " + e.target.value + " preset? It overwrites your auto trader settings and reloads the app.")) { Object.assign(ST, p); saveST(); setTimeout(() => location.reload(), 200); } else e.target.value = ""; };
   $("#s_mtrain").onclick = () => { loadHist(); setTimeout(() => { memStatus(); const c = calib(); toast("Rebuilt from " + WH2.n + " windows and " + c.n + " auto bets"); }, 500); };
   $("#s_mrw").onclick = () => memReset("win"); $("#s_mrc").onclick = () => memReset("cal"); $("#s_mrp").onclick = () => memReset("pat"); $("#s_mra").onclick = () => memReset("all");

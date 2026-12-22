@@ -123,6 +123,7 @@
           </div>
           <canvas id="chart"></canvas>
           <div class="tiny prediction-status" id="predictionStatus">Waiting for saved BTC windows…</div>
+          <div class="tiny wrong-candles" id="wrongCandles">0 wrong</div>
           <div class="cz"><button id="czIn" aria-label="Zoom in">+</button><button id="czOut" aria-label="Zoom out">&minus;</button><button id="czNow" hidden>Now</button></div>
           <div class="chips" id="ranges">
             <button data-r="5">5 min</button>
@@ -251,6 +252,7 @@
             <label class="srow"><span>Auto mode<small>How auto bets are placed and closed</small></span><select id="s_amode"><option value="signal">Signal picks (scalp or hold)</option><option value="scalp">Scalp only</option><option value="hold">Hold to the close</option><option value="trend">Trend follow (hold)</option><option value="late">Late entry (hold)</option></select></label>
             <label class="srow"><span>Stop-loss (¢)<small>Sell if the bid falls this far below entry. 0 = off</small></span><input type="number" id="s_asl" min="0" max="60" step="1"></label>
             <label class="srow"><span>Trailing stop (¢)<small>Sell if the bid drops this far from its peak. 0 = off</small></span><input type="number" id="s_atrail" min="0" max="60" step="1"></label>
+            <label class="srow"><span>Trailing steps<small>Tighten the trail in this many steps. 0 = off</small></span><input type="number" id="s_atrailSteps" min="0" max="10" step="1"></label>
             <label class="srow"><span>Reversal exit ($)<small>Sell if BTC moves this far against your side. 0 = off</small></span><input type="number" id="s_arev" min="0" max="5000" step="5"></label>
             <label class="srow"><span>Take-profit in hold modes (¢)<small>Gain at which hold modes sell early. 0 = hold to close</small></span><input type="number" id="s_atp" min="0" max="60" step="1"></label>
             <label class="srow"><span>Trend lookback (min)<small>Trend follow only enters with BTC moving your way</small></span><input type="number" id="s_atrend" min="1" max="15" step="1"></label>
@@ -291,12 +293,14 @@
             <label class="srow"><span>Auto skips against pump/dump</span><input type="checkbox" class="sw" id="s_autoMomBlock"></label>
             <label class="srow"><span>Ghost forecast line<small>Dotted path + bands into next window</small></span><input type="checkbox" class="sw" id="s_ghost"></label>
             <label class="srow"><span>Zoom to fit forecast bands</span><input type="checkbox" class="sw" id="s_ghostFit"></label>
+            <label class="srow"><span>Show wrong candles<small>Toggle to display per-minute wrong count</small></span><input type="checkbox" class="sw" id="s_wrongCandles"></label>
             <label class="srow"><span>Minutes of next window to show<small>1 to 15</small></span><input type="number" id="s_ghostMin" min="1" max="15" step="1"></label>
             <label class="srow"><span>Show crosshair on hover</span><input type="checkbox" class="sw" id="s_crosshair"></label>
             <label class="srow"><span>Show window shading<small>Tint between open and close</small></span><input type="checkbox" class="sw" id="s_winShade"></label>
             <label class="srow"><span>Show open/close markers</span><input type="checkbox" class="sw" id="s_ocMarks"></label>
             <div class="tiny" id="s_gstat" style="margin:0 2px 6px"></div>
             <div style="margin:4px 0 10px"><button class="btn2" id="s_gclear" type="button">Clear forecast scoreboard</button></div>
+            <div class="tiny" id="s_wcReadout" style="margin:2px 0; font-size:10px; color:var(--mut);"></div>
 
             <div class="set-g">Chart style</div>
             <label class="srow"><span>Chart type</span><select id="s_charttype"><option value="area">Area</option><option value="line">Line</option><option value="candle">Candles</option></select></label>
