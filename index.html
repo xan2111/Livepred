@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0b0f14">
-<meta name="description" content="BTC 15-minute paper trader — live odds, pattern signals, and auto-trader for Kalshi-style windows.">
-<title>BTC 15m Paper Trader Suite</title>
+<meta name="description" content="Livepred BTC 15-minute paper trader — live odds, pattern signals, and auto-trader for Kalshi-style windows.">
+<title>Livepred — BTC 15m Paper Trader</title>
 <link rel="icon" href="icon-192.png" type="image/png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-192.png">
@@ -15,7 +15,7 @@
 <div id="shell">
   <!-- GLOBAL HEADER -->
   <header class="topbar">
-    <div class="brand"><span class="logo">₿</span> BTC 15 min <span class="tag">SUITE</span></div>
+    <div class="brand"><img class="brand-logo" src="icon-192.png" alt=""> Livepred <span class="tag">BTC 15M</span></div>
     <nav class="nav-desktop" id="navDesktop" aria-label="Primary navigation">
       <button class="nav-btn on" data-view="home">Home</button>
       <button class="nav-btn" data-view="trade">Trade</button>
@@ -253,6 +253,7 @@
             <div class="set-g">Auto trader</div>
             <label class="srow"><span>Max auto bets per window<small>1 to 12</small></span><input type="number" id="s_amax" min="1" max="12" step="1"></label>
             <label class="srow"><span>Auto entry pullback<small>Cents below the recent ask before an entry</small></span><input type="number" id="s_adip" min="0" max="20" step="1"></label>
+            <label class="srow"><span>Trade cooldown<small>Master toggle for auto-entry cooldown and loss-streak cooldown</small></span><input type="checkbox" class="sw" id="s_tradeCooldownOn"></label>
             <label class="srow"><span>Auto cooldown (sec)<small>Minimum seconds between auto entries</small></span><input type="number" id="s_acool" min="0" max="300" step="1"></label>
             <label class="srow"><span>Auto minimum time left (sec)<small>Do not open auto bets below this many seconds</small></span><input type="number" id="s_amin" min="10" max="300" step="5"></label>
             <label class="srow"><span>Auto mode<small>How auto bets are placed and closed</small></span><select id="s_amode"><option value="signal">Signal picks (scalp or hold)</option><option value="scalp">Scalp only</option><option value="hold">Hold to the close</option><option value="trend">Trend follow (hold)</option><option value="late">Late entry (hold)</option><option value="free">Paper free-fire (no entry conditions)</option></select></label>
@@ -287,6 +288,7 @@
             <div class="set-g">Risk guardrails</div>
             <label class="srow"><span>Daily loss limit<small>Pause trading after losing this much today</small></span><input type="checkbox" class="sw" id="s_rlOn"></label>
             <label class="srow"><span>Daily loss amount ($)</span><input type="number" id="s_rlAmt" min="5" step="5"></label>
+            <label class="srow"><span>Active trade limit<small>Master toggle for max open positions cap</small></span><input type="checkbox" class="sw" id="s_activeLimitOn"></label>
             <label class="srow"><span>Max open positions<small>0 = no cap</small></span><input type="number" id="s_maxOpen" min="0" max="20" step="1"></label>
             <label class="srow"><span>Loss streak cooldown<small>Consecutive losses before pausing (0 = off)</small></span><input type="number" id="s_streakN" min="0" max="10" step="1"></label>
             <label class="srow"><span>Cooldown length (min)</span><input type="number" id="s_streakMin" min="1" max="120" step="1"></label>
@@ -404,7 +406,7 @@
             <label class="srow"><span>Access token<small>The TOKEN secret you set in Cloudflare</small></span><input type="password" id="s_rtok" class="field" autocomplete="off"></label>
             <div class="tiny" id="s_rstat">&mdash;</div>
             <div class="set-g">Kalshi DEMO (demo money only)</div>
-            <label class="srow"><span>Mirror my bets to the Kalshi demo account<small>Sends each paper bet to Kalshi DEMO through your worker. Never real money.</small></span><input type="checkbox" class="sw" id="s_kdemo"></label>
+            <label class="srow"><span>Mirror paper bets to Kalshi DEMO<small>Off by default. Demo money only, worker caps apply, kill switch starts ON until you turn it off. Never real money.</small></span><input type="checkbox" class="sw" id="s_kdemo"></label>
             <div class="tiny" id="s_kstat" style="margin:0 2px 8px">Not checked yet</div>
             <div style="display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 10px"><button class="btn2" id="s_kcheck" type="button">Check connection</button><button class="btn2" id="s_kkill" type="button">Kill switch: stop all orders</button></div>
             <div><button class="btn2" id="s_rsync" type="button">Sync recorded windows</button></div>
@@ -657,7 +659,7 @@
 <div class="modal-bg" id="modalAI">
   <div class="modal">
     <div class="m-head"><h3>AI Prediction API</h3><button class="m-close" data-close="modalAI">&times;</button></div>
-    <div class="tiny">OpenAI-compatible endpoint (e.g. <code>https://api.openai.com/v1/chat/completions</code> or local <code>http://localhost:11434/v1/chat/completions</code>). API key stays strictly in your browser&rsquo;s localStorage and is never included in JSON backups.</div>
+    <div class="tiny">OpenAI-compatible endpoint (e.g. <code>https://api.openai.com/v1/chat/completions</code> or local <code>http://localhost:11434/v1/chat/completions</code>). API key is saved in your browser and, if worker AI polling is enabled, also sent to your own Worker/D1 so cron can call it while the tab is closed. It is never included in JSON backups.</div>
     <div class="tiny" style="margin-top:6px">Browser CORS can block OpenAI-compatible hosts. If calls fail, use local Ollama/LM Studio or a small HTTPS proxy that forwards requests.</div>
     <label class="tiny" for="aiEndpoint">Endpoint URL</label>
     <input id="aiEndpoint" class="field" type="url" placeholder="https://api.openai.com/v1/chat/completions" style="max-width:none">

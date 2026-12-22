@@ -69,3 +69,20 @@ Update: diagnostics, preserved forecast calibration, backdrop layering
 ## Bug report export
 
 Plugins → Feed Diagnostics includes **Export bug report** and **Copy bug report**. The report is plain text for sharing/debugging and includes feed state, candle/match counts, Kalshi mode/freshness, panel status text, forecast memory, auto state, backdrop set/not-set, and recent swallowed errors. It intentionally excludes API keys, recorder tokens, webhook URLs, and backdrop URLs/data.
+
+## Livepred polish pass (2026-12-22)
+- Rebranded to Livepred with new pulse/forecast icons (192, 512, maskable real PNGs).
+- Candle accuracy now shows the latest graded forecast (current window labelled pending), not the ungraded current window.
+- Wrong-candle threshold setting now actually controls tolerance.
+- Forecast uses saved sigma, strike distance, source quality, string/null-first paths, saved model snapshots (snap calibration), and keeps 128 preserved forecasts.
+- Recorder sync upserts and waits for IndexedDB completion before advancing its watermark.
+- AI auto-poll toggle is honored; worker AI endpoint is HTTPS/public-host validated with timeout and message caps; AI path is stored and latest call is readable.
+- Kalshi DEMO: mirror off by default with confirmation, kill switch starts ON for new installs until explicitly turned off, tighter default caps (5 contracts/order, 2 orders/market, $25/day), duplicate paper-bet refs are not re-sent.
+- PWA service worker install is resilient per-file and only caches OK responses; .assetsignore keeps worker/config/docs out of static assets.
+- UI polish: Livepred header/logo, safe-area top bar, 44px buttons, modal scrolling, mobile 16px inputs, focus/reduced-motion fixes.
+
+## Trade limits toggles + Coinbase-inspired GUI (2026-12-22)
+- Settings → Auto trader → Trade cooldown master toggle (auto-entry cooldown + loss-streak cooldown).
+- Settings → Risk guardrails → Active trade limit master toggle (max open positions cap).
+- Both default ON to preserve existing behavior; turning one off ignores its limit without erasing the numeric setting.
+- GUI refined toward Coinbase: clean rounded cards, blue primary/pill controls, calmer hierarchy, blurred top/bottom bars, tabular price numerals.

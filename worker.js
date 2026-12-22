@@ -12,9 +12,11 @@ function phi(z) {
   const erf = 1 - ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x);
   return 0.5 * (1 + s * erf);
 }
-let ready = false;
+let ready = false, initPromise = null;
 async function init(db) {
   if (ready) return;
+  if (initPromise) return initPromise;
+  initPromise = (async () => {
   await db.batch([
     db.prepare("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)"),
     db.prepare("CREATE TABLE IF NOT EXISTS ticks (t INTEGER PRIMARY KEY, p REAL)"),
@@ -22,7 +24,10 @@ async function init(db) {
     db.prepare("CREATE TABLE IF NOT EXISTS ai_calls (close INTEGER PRIMARY KEY, at INTEGER, call TEXT, confidence INTEGER, reason TEXT, err TEXT)"),
   ]);
   try { await db.prepare("ALTER TABLE windows ADD COLUMN path TEXT").run(); } catch (e) {}
+  try { await db.prepare("ALTER TABLE ai_calls ADD COLUMN path TEXT").run(); } catch (e) {}
   ready = true;
+  })();
+  try { await initPromise; } finally { initPromise = null; }
 }
 const isOn = async (db) => (await db.prepare("SELECT v FROM meta WHERE k='rec'").first("v")) === "1";
 
@@ -125,12 +130,26 @@ function parseAiPathWorker(parsed) {
   return nums;
 }
 
+function validAiEndpoint(endpoint) {
+  try { const u = new URL(endpoint); if (u.protocol !== "https:") return false;
+    const h = u.hostname.toLowerCase();
+    if (h === "localhost" || h.endsWith(".local") || h === "metadata.google.internal") return false;
+    if (/^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h)) return false;
+    return true;
+  } catch(e) { return false; }
+}
 async function runAiCall(env, endpoint, model, apiKey, messages) {
+  if (!validAiEndpoint(endpoint)) throw new Error("AI endpoint must be a public HTTPS URL");
+  const safeMessages = (Array.isArray(messages) ? messages : []).slice(0, 6).map(m => ({role: ["system","user","assistant"].includes(m && m.role) ? m.role : "user", content: String((m && m.content) || "").slice(0, 6000)}));
   const headers = {"Content-Type": "application/json"};
   if (apiKey) headers["Authorization"] = "Bearer " + apiKey;
-  const res = await fetch(endpoint, {method: "POST", headers, body: JSON.stringify({model, temperature: 0.2, messages})});
-  if (!res.ok) throw new Error("HTTP " + res.status);
-  const data = await res.json();
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 20000);
+  let res;
+  try { res = await fetch(endpoint, {method: "POST", headers, signal: ctl.signal, body: JSON.stringify({model: String(model || "gpt-4o-mini").slice(0,120), temperature: 0.2, messages: safeMessages})}); }
+  finally { clearTimeout(timer); }
+  if (!res.ok) throw new Error("HTTP " + res.status + " " + (await res.text().catch(()=>"")).slice(0,160));
+  const text = (await res.text()).slice(0, 200000);
+  const data = JSON.parse(text);
   const raw = (data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || "";
   const m = raw.match(/\{[\s\S]*\}/);
   const parsed = m ? JSON.parse(m[0]) : null;
@@ -160,8 +179,8 @@ async function aiLoop(env) {
     const r = await runAiCall(env, endpoint, (await aiGet(db, "ai_model")) || "gpt-4o-mini", (await aiGet(db, "ai_key")) || "",
       [{role: "system", content: "You analyze short-term BTC binary prediction markets. Respond strictly in JSON."},
        {role: "user", content: buildAiPromptFromSnapshot(snap)}]);
-    await db.prepare("INSERT OR REPLACE INTO ai_calls (close, at, call, confidence, reason, err) VALUES (?,?,?,?,?,NULL)")
-      .bind(close, now, r.call, r.confidence, r.reason).run();
+    await db.prepare("INSERT OR REPLACE INTO ai_calls (close, at, call, confidence, reason, err, path) VALUES (?,?,?,?,?,NULL,?)")
+      .bind(close, now, r.call, r.confidence, r.reason, r.path ? JSON.stringify(r.path) : null).run();
   } catch (e) {
     const msg = e && e.message ? e.message : "AI call failed";
     await db.prepare("INSERT OR REPLACE INTO ai_calls (close, at, call, confidence, reason, err) VALUES (?,?,?,?,?,?)")
@@ -194,7 +213,7 @@ const kerr = (r) => { const e = r.j && (r.j.message || r.j.error || r.j.code); r
 async function kroute(req, env, u, db, j) {
   if (!kready) { await db.prepare("CREATE TABLE IF NOT EXISTS korders (id INTEGER PRIMARY KEY AUTOINCREMENT, t INTEGER, ticker TEXT, side TEXT, count INTEGER, price INTEGER, ref TEXT, status TEXT, resp TEXT)").run(); kready = true; }
   const err = (m, s = 400) => new Response(JSON.stringify({error: m}), {status: s, headers: {"Content-Type": "application/json"}});
-  const killed = (await db.prepare("SELECT v FROM meta WHERE k='kkill'").first("v")) === "1", p = u.pathname.slice(11);
+  const killVal = await db.prepare("SELECT v FROM meta WHERE k='kkill'").first("v"), killed = killVal !== "0", p = u.pathname.slice(11);
   const day = Math.floor(Date.now() / 86400000) * 86400;
   try {
     if (p === "status") {
@@ -209,7 +228,7 @@ async function kroute(req, env, u, db, j) {
     if (p === "order" && req.method === "POST") {
       if (killed) return err("Kill switch is on", 403);
       if (!env.KALSHI_KEY_ID || !env.KALSHI_PRIVATE_KEY) return err("Kalshi demo key is not set on the worker");
-      const b = await req.json().catch(() => ({})), maxC = +env.KALSHI_MAX_COUNT || 10, maxMk = +env.KALSHI_MAX_ORDERS_PER_MARKET || 3, maxDay = +env.KALSHI_MAX_DAILY_SPEND || 50;
+      const b = await req.json().catch(() => ({})), maxC = Math.min(25, Math.max(1, +env.KALSHI_MAX_COUNT || 5)), maxMk = Math.min(5, Math.max(1, +env.KALSHI_MAX_ORDERS_PER_MARKET || 2)), maxDay = Math.min(100, Math.max(1, +env.KALSHI_MAX_DAILY_SPEND || 25));
       const count = Math.floor(+b.count), price = Math.round(+b.price), side = b.side === "yes" || b.side === "no" ? b.side : null;
       if (!/^KXBTC15M-[A-Z0-9-]+$/.test(b.ticker || "")) return err("Only KXBTC15M markets are allowed");
       if (!side || !(count >= 1) || !(price >= 1 && price <= 99)) return err("Bad order");
@@ -217,7 +236,9 @@ async function kroute(req, env, u, db, j) {
       const sp = await db.prepare("SELECT COALESCE(SUM(count*price),0) s FROM korders WHERE t >= ? AND status='ok'").bind(day).first("s");
       if ((sp + count * price) / 100 > maxDay) return err("Daily demo spend limit of $" + maxDay + " reached");
       if ((await db.prepare("SELECT COUNT(*) n FROM korders WHERE ticker=? AND status='ok'").bind(b.ticker).first("n")) >= maxMk) return err("Order limit for this market reached");
-      const cid = "lp-" + String(b.ref || "x").replace(/[^A-Za-z0-9]/g, "") + "-" + Date.now();
+      const ref = String(b.ref || "").slice(0, 80);
+      if (ref) { const prior = await db.prepare("SELECT status,resp FROM korders WHERE ref=? AND status='ok' ORDER BY id DESC LIMIT 1").bind(ref).first(); if (prior) return j({order_id: "already-sent", duplicate: true}); }
+      const cid = "lp-" + (ref.replace(/[^A-Za-z0-9]/g, "") || "x") + "-" + Date.now();
       let r = await kcall(env, "POST", "/portfolio/orders", {ticker: b.ticker, client_order_id: cid, side, action: "buy", count, type: "limit", [side + "_price"]: price});
       if (!r.ok && (r.status === 404 || r.status === 410)) r = await kcall(env, "POST", "/portfolio/events/orders", {ticker: b.ticker, client_order_id: cid, side: side === "yes" ? "bid" : "ask", count: count.toFixed(2), price: ((side === "yes" ? price : 100 - price) / 100).toFixed(4), time_in_force: "good_till_canceled", self_trade_prevention_type: "taker_at_cross"});
       await db.prepare("INSERT INTO korders (t,ticker,side,count,price,ref,status,resp) VALUES (?,?,?,?,?,?,?,?)").bind(Math.floor(Date.now() / 1000), b.ticker, side, count, price, String(b.ref || ""), r.ok ? "ok" : "fail", JSON.stringify(r.j).slice(0, 500)).run();
@@ -228,7 +249,7 @@ async function kroute(req, env, u, db, j) {
 }
 
 export default {
-  scheduled(event, env, ctx) { ctx.waitUntil(record(env)); ctx.waitUntil(aiLoop(env)); },
+  scheduled(event, env, ctx) { ctx.waitUntil((async () => { await record(env); await aiLoop(env); })()); },
   async fetch(req, env) {
     const u = new URL(req.url);
     if (!u.pathname.startsWith("/api/")) return new Response("Not found", {status: 404});
@@ -254,6 +275,15 @@ export default {
       await aiSet(db, "ai_key", b.apiKey);
       await aiSet(db, "ai_on", b.on ? "1" : "0");
       return j({ok: true});
+    }
+    if (u.pathname === "/api/ai-config" && req.method === "DELETE") {
+      await aiSet(db, "ai_endpoint", ""); await aiSet(db, "ai_model", ""); await aiSet(db, "ai_key", ""); await aiSet(db, "ai_on", "0");
+      return j({ok: true, cleared: true});
+    }
+    if (u.pathname === "/api/ai-latest" && req.method === "GET") {
+      const row = await db.prepare("SELECT close,at,call,confidence,reason,err,path FROM ai_calls ORDER BY close DESC LIMIT 1").first();
+      if (row && row.path) { try { row.path = JSON.parse(row.path); } catch(e) { row.path = null; } }
+      return j(row || null);
     }
     if (u.pathname === "/api/ai-call" && req.method === "POST") {
       const b = await req.json().catch(() => ({}));

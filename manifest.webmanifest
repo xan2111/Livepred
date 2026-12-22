@@ -1,16 +1,31 @@
 {
-  "name": "BTC 15m Paper Trader Suite",
-  "short_name": "BTC 15m",
-  "description": "Paper-trade Kalshi-style 15-minute BTC UP/DOWN contracts on live prices. No real money.",
+  "name": "Livepred \u2014 BTC 15m Paper Trader",
+  "short_name": "Livepred",
+  "description": "Livepred paper-trades Kalshi-style 15-minute BTC UP/DOWN contracts on live prices. No real money.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#0b0f14",
-  "theme_color": "#0b0f14",
+  "background_color": "#070b16",
+  "theme_color": "#070b16",
   "icons": [
-    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
-    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
-    { "src": "icon-512-maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icon-512-maskable.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
   ]
 }

@@ -73,7 +73,7 @@ const ST = Object.assign({kalshiMode: "optional", showCalls: true, showPat: true
   showWhale: true, whale: 500000, collapsed: {},
   theme: "midnight", upColor: "#2ee59d", dnColor: "#ff5a5f", accentColor: "#f7931a",
   chartType: "area", chartStrike: true, chartGrid: true, chartMarkers: true, chartWidth: 2, chartHeight: 300,
-  dailyLossOn: false, dailyLossLimit: 50, maxOpenPos: 0, lossStreakN: 0, lossStreakMin: 15, cooldownUntil: 0,
+  dailyLossOn: false, dailyLossLimit: 50, tradeCooldownOn: true, activeTradeLimitOn: true, maxOpenPos: 0, lossStreakN: 0, lossStreakMin: 15, cooldownUntil: 0,
   showAuto: true, showCoach: true, showAI: true, compactMod: false, startCollapsed: false, patConf: true, showKdiff: true, autoTape: true, whaleChips: true,
   crosshair: true, winShade: true, ocMarks: true, uiCustom: false,
   candleUp: "#2ee59d", candleDn: "#ff5a5f", winShadeColor: "#8593a3", crosshairColor: "#ffffff",
@@ -331,7 +331,7 @@ function wrongCandleTolerance(i) {
   let vol = 0.00004;
   try { if (typeof SIG === "function") vol = Math.max(SIG() * Math.SQRT1_2, 1e-6); } catch (e) {}
   const volMult = clamp(vol / 0.00004, 0.7, 2.5);
-  return WRONG_CANDLE_PCT * volMult * (1 + clamp(+i || 0, 0, 14) / 15);
+  return clamp(+ST.wcThreshold || WRONG_CANDLE_PCT, 0.01, 0.5) * volMult * (1 + clamp(+i || 0, 0, 14) / 15);
 }
 // Count candles whose signed error (forecast - actual, %) exceeded their tolerance.
 function wrongCandleCount(errs) {
@@ -353,7 +353,7 @@ function dedupeForecasts(list) {
 }
 PRED_HIST = dedupeForecasts(PRED_HIST);
 if (PRED && !PRED_HIST.some((f) => f.for === PRED.for)) PRED_HIST = dedupeForecasts(PRED_HIST.concat([PRED]));
-const savePH = () => { PRED_HIST = dedupeForecasts(PRED_HIST).slice(-64); try { localStorage.setItem(PH_KEY, JSON.stringify(PRED_HIST)); } catch (e) {} };
+const savePH = () => { PRED_HIST = dedupeForecasts(PRED_HIST).slice(-128); try { localStorage.setItem(PH_KEY, JSON.stringify(PRED_HIST)); } catch (e) {} };
 function forecastCalibration() {
   const graded = PRED_HIST.filter((f) => f.res && !f.partial && Number.isFinite(f.res.end)).slice(-30);
   const n = graded.length;
@@ -427,7 +427,8 @@ function aiPathToLogCurve(pathPct) {
 }
 
 function buildWindowPrediction(start, anchor) {
-  const rows = WH2.rows.filter(w => Array.isArray(w.path) && w.path.length >= 12 && w.path[0] > 0 && w.path.every(v => v == null || (isFinite(v) && v > 0))).slice(-400);
+  const normPath = (w) => { let path = w.path; if (typeof path === "string") { try { path = JSON.parse(path); } catch(e) { return null; } } return Array.isArray(path) ? path : null; };
+  const rows = WH2.rows.map(w => Object.assign({}, w, {path: normPath(w)})).filter(w => w.path && w.path.length >= 12 && w.path.filter(v => v != null && isFinite(v) && v > 0).length >= 12).slice(-400);
   if (rows.length < 8 || !(anchor > 0)) return null;
   const usable = rows.map(w => {
     const path = w.path.slice(0,16), base = path.find(v => v != null && v > 0);
@@ -452,7 +453,12 @@ function buildWindowPrediction(start, anchor) {
     const volErr = (Math.log(Math.max(histVol,0.00002)/liveVol0) * 0.0004) ** 2;
     const momErr = ((x.ret[5]-mom5)*0.35)**2 + ((x.ret[15]-mom15)*0.2)**2;
     const ageDays = Math.max(0,(nowS()-x.w.close)/86400);
-    return {ret:x.ret, score:pathErr + volErr + momErr + ageDays*1e-9, close:x.w.close};
+    const sigmaErr = Number.isFinite(x.w.sigma) && x.w.sigma > 0 ? (Math.log(x.w.sigma/Math.max(liveVol0,1e-6))*0.0003)**2 : 0;
+    const strikeDist = x.w.strike > 0 && x.w.path && x.w.path.find(v=>v!=null) ? Math.log(x.w.path.find(v=>v!=null)/x.w.strike) : 0;
+    const liveStrikeDist = S.strike > 0 ? Math.log(anchor/S.strike) : 0;
+    const strikeErr = ((strikeDist-liveStrikeDist)*0.25)**2;
+    const qualityErr = (x.w.strikeSrc === "live" ? 2e-7 : 0) + (x.w.src === "worker" ? 5e-8 : 0);
+    return {ret:x.ret, score:pathErr + volErr + momErr + sigmaErr + strikeErr + qualityErr + ageDays*1e-9, close:x.w.close};
   }).sort((a,b) => a.score-b.score || b.close-a.close).slice(0, Math.min(32, usable.length));
   const medScore = scored.length ? scored[Math.floor(scored.length/2)].score : 0.000001;
   let weights = scored.map(x => Math.exp(-x.score / Math.max(medScore, 1e-9)));
@@ -564,7 +570,7 @@ function scoreWindowPrediction(actualStart) {
   const candleErrs = [];
   for (let i = startIdx + 1; i < 16; i++) {
     if (actual[i] != null && forecast[i] != null && actual[i] != 0) {
-      const ci = i - startIdx - 1; // 0..14
+      const ci = i - 1; // preserve actual minute index for partial forecasts
       if (ci >= 0 && ci <= 14) candleErrs[ci] = (forecast[i] - actual[i]) / Math.abs(actual[i]) * 100;
     }
   }
@@ -647,6 +653,13 @@ function refreshWindowPrediction() {
     PRED_HIST = dedupeForecasts(PRED_HIST.filter(f => f.for !== next.for).concat([next])); savePH();
   } else if (current) PRED = current;
 }
+function snapCalibration() {
+  const rows = WH2.rows.filter(w => w.snap && Number.isFinite(w.snap.pm) && (w.up === 0 || w.up === 1 || w.up === true || w.up === false));
+  if (!rows.length) return {n:0};
+  const brier = rows.reduce((a,w)=>a+(w.snap.pm-(w.up?1:0))**2,0)/rows.length;
+  const hit = rows.reduce((a,w)=>a+(((w.snap.pm>=0.5)==!!w.up)?1:0),0)/rows.length;
+  return {n:rows.length,brier,hit};
+}
 function predictionStatusText() {
   const saved = WH2.rows.filter((w) => Array.isArray(w.path) && w.path.length >= 12).length;
   const cur = PRED_HIST.find((f) => f.for === S.open);
@@ -666,6 +679,10 @@ function predictionStatusText() {
   if (rem && rem.candles.length) parts.push("live remainder end " + fmt$(rem.candles[rem.candles.length-1].c) + " (not graded)");
   if (cal.n) parts.push("accuracy from " + cal.n + " graded preserved forecasts · direction " + Math.round(cal.hit * 100) + "% · path error " + (cal.mae * 100).toFixed(3) + "% · bias correction " + (cal.correction * 100 >= 0 ? "+" : "") + (cal.correction * 100).toFixed(3) + "%" + (cal.totalWrong ? " · " + cal.totalWrong + " wrong candles" : ""));
   else parts.push("awaiting first graded forecast");
+  const snapCal = snapCalibration();
+  if (snapCal.n) parts.push("saved model snapshots " + snapCal.n + " · direction " + Math.round(snapCal.hit*100) + "%");
+  const usablePaths = WH2.rows.filter(w => { let path=w.path; if(typeof path==="string"){try{path=JSON.parse(path)}catch(e){path=null}} return Array.isArray(path)&&path.filter(v=>v!=null).length>=12; }).length;
+  parts.push("saved windows used " + usablePaths + "/" + WH2.rows.length + " with paths");
   return parts.join(" · ");
 }
 
@@ -1117,7 +1134,8 @@ function renderForecaster(now) {
   const cur = PRED_HIST.find((f) => f.for === S.open);
   const next = PRED && PRED.for === S.close ? PRED : PRED_HIST.find((f) => f.for === S.close && !f.partial);
   const f = next || cur;
-  const curErrs = cur && cur.res && cur.res.candleErrs ? cur.res.candleErrs : null;
+  const latestGraded = [...PRED_HIST].reverse().find((x) => x.res && x.res.candleErrs && x.res.candleErrs.some(Number.isFinite));
+  const curErrs = latestGraded ? latestGraded.res.candleErrs : null;
   const wrong = wrongCandleCount(curErrs);
   const graded = PRED_HIST.filter((x) => x.res && !x.partial).length;
 
@@ -1158,7 +1176,7 @@ function renderForecaster(now) {
     const okCount = curErrs.filter((e, i) => Number.isFinite(e) && Math.abs(e) < wrongCandleTolerance(i)).length;
     const finCount = curErrs.filter((e) => Number.isFinite(e)).length;
     const pctOk = finCount ? Math.round(okCount / finCount * 100) : 0;
-    html += '<div class="tsec">Candle accuracy</div>' +
+    html += '<div class="tsec">Candle accuracy · last graded ' + fmtT(latestGraded.for) + (cur && !cur.res ? ' · current pending' : '') + '</div>' +
       '<div class="fchd"><div class="fcgauge"><b>' + pctOk + '%</b><span>candles inside tolerance</span></div>' +
       '<div class="fccount"><span class="chip g">' + okCount + ' correct</span><span class="chip ' + (wrong ? "r" : "g") + '">' + wrong + ' wrong</span>' +
       (finCount < curErrs.length ? '<span class="chip">' + (curErrs.length - finCount) + ' pending</span>' : '') + '</div></div>' +
@@ -1189,7 +1207,7 @@ function renderForecaster(now) {
       html += '<div class="fc-allok"><span class="chip g">every graded candle inside tolerance</span></div>';
     }
   } else {
-    html += '<div class="tsec">Candle accuracy</div><div class="empty">No graded current-window forecast yet. Wrong-candle learning starts after the first forecast closes (15 min).</div>';
+    html += '<div class="tsec">Candle accuracy</div><div class="empty">' + (graded ? graded + ' graded forecasts saved, but none include per-candle errors yet. New graded windows will populate this grid.' : 'No graded forecast yet. Wrong-candle learning starts after the first forecast closes (15 min).') + '</div>';
   }
 
   // --- Learned corrections strip ---
@@ -1321,7 +1339,7 @@ function autoTrade(m, now) {
   }
   const count = A.pos.filter(q => q.auto && q.close === S.close).length;
   if (count >= clamp(parseInt(ST.autoMax, 10) || 4, 1, 12)) { autoWhy = "max bets for this window reached"; return; }
-  if (now - autoLastEntry < Math.max(0, +ST.autoCooldown || 0)) { autoWhy = "cooldown between bets"; return; }
+  if (ST.tradeCooldownOn !== false && now - autoLastEntry < Math.max(0, +ST.autoCooldown || 0)) { autoWhy = "cooldown between bets"; return; }
   const stake = +ST.autoStakePct > 0 ? Math.max(1, A.balance * ST.autoStakePct / 100) : (parseFloat($("#stake").value) || 10);
   const n = Math.floor(stake / (ask / 100) + 1e-9), cost = n * ask / 100;
   const fee = $("#fee").checked ? feeFor(n, ask) : 0;
@@ -1352,7 +1370,7 @@ function renderAuto(now) {
     else if (kalshiRequired() && !kFresh(now)) autoSub = "On · waiting for required Kalshi feed";
     else if (!mm || !TELL || TELL.close !== S.close) autoSub = "On · waiting for live signals";
     else if (mm.left < Math.max(10, +ST.autoMinLeft || 45)) autoSub = "On · waiting for the next window";
-    else if (autoLastWindow === S.close && now - autoLastEntry < Math.max(0, +ST.autoCooldown || 0)) autoSub = "On · auto cooldown active";
+    else if (ST.tradeCooldownOn !== false && autoLastWindow === S.close && now - autoLastEntry < Math.max(0, +ST.autoCooldown || 0)) autoSub = "On · auto cooldown active";
     else if (autoWhy) autoSub = "On · " + autoWhy;
     else if (TELL.b && TELL.b.v === "GO") autoSub = "On · GO signal — checking entry conditions";
     else autoSub = "On · watching for a GO signal";
@@ -1597,6 +1615,7 @@ function todayRealizedPnl() {
               .reduce((s, q) => s + q.pnl, 0);
 }
 function updateLossStreak(pnl) {
+  if (ST.tradeCooldownOn === false) return;
   const n = Math.max(0, parseInt(ST.lossStreakN, 10) || 0);
   if (!n || pnl >= 0) return;
   const closeTime = (q) => q.status === "sold" && q.ts ? q.ts : (q.close != null ? q.close : q.t);
@@ -1610,13 +1629,13 @@ function updateLossStreak(pnl) {
 }
 function checkRiskGuardrail() {
   const now = nowS();
-  if (ST.cooldownUntil && now < ST.cooldownUntil) {
+  if (ST.tradeCooldownOn !== false && ST.cooldownUntil && now < ST.cooldownUntil) {
     return "Loss-streak cooldown (" + fmtLeft(ST.cooldownUntil - now) + " left)";
   }
   if (ST.dailyLossOn && ST.dailyLossLimit > 0 && todayRealizedPnl() <= -Math.abs(ST.dailyLossLimit)) {
     return "Daily loss limit reached (" + sgn$(todayRealizedPnl()) + " / -" + fmt$(ST.dailyLossLimit, 0) + ")";
   }
-  if (ST.maxOpenPos > 0) {
+  if (ST.activeTradeLimitOn !== false && ST.maxOpenPos > 0) {
     const openN = A.pos.filter(q => q.status === "open").length;
     if (openN >= ST.maxOpenPos) return "Max open positions cap (" + openN + "/" + ST.maxOpenPos + ")";
   }
@@ -3045,9 +3064,12 @@ function applySettings() {
   bind("#s_conf", "confirmSell", (e) => e.checked); bind("#s_vib", "vibrate", (e) => e.checked); bind("#s_wake", "wake", (e) => e.checked);
   bind("#s_bal", "startBal", (e) => clamp(parseFloat(e.value) || 1000, 100, 1e7));
   $("#s_rlOn").checked = !!ST.dailyLossOn; $("#s_rlAmt").value = ST.dailyLossLimit || 50;
+  $("#s_tradeCooldownOn").checked = ST.tradeCooldownOn !== false; $("#s_activeLimitOn").checked = ST.activeTradeLimitOn !== false;
   $("#s_maxOpen").value = ST.maxOpenPos || 0; $("#s_streakN").value = ST.lossStreakN || 0; $("#s_streakMin").value = ST.lossStreakMin || 15;
   bind("#s_rlOn", "dailyLossOn", (e) => e.checked);
   bind("#s_rlAmt", "dailyLossLimit", (e) => clamp(parseFloat(e.value) || 50, 5, 1e6));
+  bind("#s_tradeCooldownOn", "tradeCooldownOn", (e) => e.checked);
+  bind("#s_activeLimitOn", "activeTradeLimitOn", (e) => e.checked);
   bind("#s_maxOpen", "maxOpenPos", (e) => clamp(parseInt(e.value, 10) || 0, 0, 20));
   bind("#s_streakN", "lossStreakN", (e) => clamp(parseInt(e.value, 10) || 0, 0, 10));
   bind("#s_streakMin", "lossStreakMin", (e) => clamp(parseInt(e.value, 10) || 15, 1, 120));
@@ -3193,7 +3215,7 @@ if ($("#exportForecast")) $("#exportForecast").onclick = () => {
     calibration: forecastCalibration(),
     savedWindows: WH2.rows.length,
     usablePathWindows: WH2.rows.filter(w => Array.isArray(w.path) && w.path.filter(v => v != null).length >= 12).length,
-    preservedForecasts: PRED_HIST, forecastScores: PRED_SCORES,
+    preservedForecasts: PRED_HIST, forecastScores: PRED_SCORES, snapCalibration: snapCalibration(),
     currentForecast: PRED, liveRemainderForecast: LIVE_REMAINDER,
     windowHistory: WH2.rows
   };
@@ -3218,10 +3240,12 @@ if ($("#exportForecast")) $("#exportForecast").onclick = () => {
     try {
       if (!HDB.db) throw new Error("History not ready");
       const since = +localStorage.getItem("btc15_rec_since") || 0, rows = await api("windows?since=" + since);
-      const store = HDB.db.transaction("windows", "readwrite").objectStore("windows");
-      for (const w of rows) { const rq = store.add({close: w.close, open: w.open, strike: w.strike, end: w.end, up: w.up, sigma: null, snap: null, path: w.path ? JSON.parse(w.path) : null, src: "worker"}); rq.onerror = (ev) => ev.preventDefault(); }
+      const tx = HDB.db.transaction("windows", "readwrite"), store = tx.objectStore("windows");
+      let synced = 0, skipped = 0;
+      for (const w of rows) { try { let path = null; if (w.path) path = typeof w.path === "string" ? JSON.parse(w.path) : w.path; store.put({close: w.close, open: w.open, strike: w.strike, end: w.end, up: w.up, sigma: w.sigma ?? null, snap: w.snap ?? null, path, src: "worker"}); synced++; } catch(e) { skipped++; } }
+      await new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onerror = () => reject(tx.error || new Error("History sync failed")); tx.onabort = () => reject(tx.error || new Error("History sync aborted")); });
       if (rows.length) localStorage.setItem("btc15_rec_since", String(rows[rows.length - 1].close));
-      toast("Synced " + rows.length + " windows"); loadHist(); refresh();
+      toast("Synced " + synced + " windows" + (skipped ? " · skipped " + skipped : "")); loadHist(); refresh();
     } catch (e) { toast(e.message); }
   };
   refresh();
@@ -3308,7 +3332,7 @@ function renderAI() {
   }
 }
 function maybeAutoAskAI(now) {
-  if (!PROF.aiOn || AI.busy) return;
+  if (!PROF.aiOn || !PROF.aiAutoPoll || AI.busy) return;
   if (AI.autoWindow === S.close) return;
   if (AI.lastAutoAt && now - AI.lastAutoAt < 15) return;
   AI.autoWindow = S.close;
@@ -3320,7 +3344,7 @@ function maybeAutoAskAI(now) {
 // so it keeps working even when the page is backgrounded/closed (Worker cron), then
 // falls back to calling the endpoint directly from the client.
 async function runAutoAI(now) {
-  if (!PROF.aiOn || !PROF.aiEndpoint) return null;
+  if (!PROF.aiOn || !PROF.aiAutoPoll || !PROF.aiEndpoint) return null;
   if (AI.busy) return null;
   if (AI.autoWindow === S.close) return null;               // one call per 15-minute window
   if (AI.lastAutoAt && now - AI.lastAutoAt < 30) return null; // hard floor between calls
@@ -3514,7 +3538,7 @@ setInterval(() => { const now = nowS(); const candleAge = now - lastCandleFetch;
   const cb = $("#s_kdemo"), st = $("#s_kstat"), kb = $("#s_kkill"); if (!cb) return;
   const tk = () => localStorage.getItem("btc15_rec_token") || "", api = (p, o = {}) => fetch("/api/kdemo/" + p, Object.assign({headers: {Authorization: "Bearer " + tk(), "Content-Type": "application/json"}}, o)).then((r) => r.json().then((j) => { if (!r.ok) throw new Error(j.error || "Error " + r.status); return j; }));
   let killed = false;
-  cb.checked = !!ST.kDemo; cb.onchange = () => { ST.kDemo = cb.checked; saveST(); };
+  cb.checked = !!ST.kDemo; cb.onchange = () => { if (cb.checked && !confirm("Mirror paper bets to Kalshi DEMO only? This uses demo money, never real money. Worker caps and kill switch still apply.")) { cb.checked = false; return; } ST.kDemo = cb.checked; saveST(); toast(ST.kDemo ? "Kalshi DEMO mirror on" : "Kalshi DEMO mirror off"); };
   async function check() { try { const x = await api("status"); killed = x.killed; st.textContent = "DEMO · " + (x.keyConfigured ? "key found" : "no key set on the worker") + " · " + (x.killed ? "KILL SWITCH ON" : "orders allowed") + (x.balance != null ? " · balance $" + (x.balance / 100).toFixed(2) : "") + " · today " + x.ordersToday + " orders, $" + x.spentToday.toFixed(2); kb.textContent = x.killed ? "Turn kill switch off" : "Kill switch: stop all orders"; } catch (e) { st.textContent = e.message; } }
   $("#s_kcheck").onclick = check;
   kb.onclick = async () => { try { await api("kill", {method: "POST", body: JSON.stringify({on: !killed})}); check(); } catch (e) { st.textContent = e.message; } };
