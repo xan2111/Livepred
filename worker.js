@@ -22,6 +22,7 @@ async function init(db) {
     db.prepare("CREATE TABLE IF NOT EXISTS ticks (t INTEGER PRIMARY KEY, p REAL)"),
     db.prepare("CREATE TABLE IF NOT EXISTS windows (close INTEGER PRIMARY KEY, open INTEGER, strike REAL, end REAL, up INTEGER, path TEXT)"),
     db.prepare("CREATE TABLE IF NOT EXISTS ai_calls (close INTEGER PRIMARY KEY, at INTEGER, call TEXT, confidence INTEGER, reason TEXT, err TEXT)"),
+    db.prepare("CREATE TABLE IF NOT EXISTS bg_trades (id TEXT PRIMARY KEY, t INTEGER, close INTEGER, ticker TEXT, side TEXT, n INTEGER, price INTEGER, cost REAL, fee REAL, status TEXT, pnl REAL, reason TEXT)"),
   ]);
   try { await db.prepare("ALTER TABLE windows ADD COLUMN path TEXT").run(); } catch (e) {}
   try { await db.prepare("ALTER TABLE ai_calls ADD COLUMN path TEXT").run(); } catch (e) {}
@@ -31,9 +32,9 @@ async function init(db) {
 }
 const isOn = async (db) => (await db.prepare("SELECT v FROM meta WHERE k='rec'").first("v")) === "1";
 
-async function record(env) {
+async function record(env, force) {
   const db = env.DB; await init(db);
-  if (!(await isOn(db))) return;
+  if (!force && !(await isOn(db))) return;
   const r = await fetch("https://api.exchange.coinbase.com/products/BTC-USD/ticker", {headers: {"User-Agent": "btc15-recorder"}});
   if (!r.ok) return;
   const p = parseFloat((await r.json()).price);
@@ -248,8 +249,110 @@ async function kroute(req, env, u, db, j) {
   return err("Not found", 404);
 }
 
+
+// ---------- Background paper trader (runs on cron while app is closed) ----------
+const BG_DEFAULTS = {enabled:false, mode:"signal", stake:10, stakePct:0, minEdge:4, minPw:55, maxPerWindow:3, maxOpen:3,
+  tradeCooldownOn:true, cooldownSec:45, activeTradeLimitOn:true, minLeft:90, dailyLossOn:true, dailyLossLimit:40,
+  lossStreakN:2, lossStreakMin:15, startBalance:1000, freeSide:"lean"};
+async function bgConfig(db) {
+  try { return Object.assign({}, BG_DEFAULTS, JSON.parse((await aiGet(db,"bg_config")) || "{}")); }
+  catch(e) { return Object.assign({}, BG_DEFAULTS); }
+}
+async function bgState(db, cfg) {
+  try { const st = JSON.parse((await aiGet(db,"bg_state")) || "null"); if (st && Number.isFinite(st.balance)) return st; } catch(e) {}
+  return {balance: cfg.startBalance || 1000, lastEntry:0, cooldownUntil:0, lossStreak:0, lastWhy:"not started", lastRun:0};
+}
+const bgSaveState = (db, st) => aiSet(db, "bg_state", JSON.stringify(st));
+const bgFee = (n,c) => { const p=c/100; return Math.ceil(0.07*n*p*(1-p)*100-1e-9)/100; };
+async function bgMarket() {
+  try {
+    const r = await fetch("https://external-api.kalshi.com/trade-api/v2/markets?series_ticker=KXBTC15M&status=open&limit=10", {headers:{"Accept":"application/json","User-Agent":"livepred-bg"}});
+    if (!r.ok) return null;
+    const d = await r.json(), now = Date.now()/1000;
+    const ms = (d.markets||[]).map(m=>({ticker:m.ticker,open:Date.parse(m.open_time)/1000,close:Date.parse(m.close_time)/1000,
+      strike:parseFloat(m.floor_strike), ya:Math.round(parseFloat(m.yes_ask_dollars)*100), na:Math.round(parseFloat(m.no_ask_dollars)*100)}))
+      .filter(m=>m.close>now && m.strike>0).sort((a,b)=>a.close-b.close);
+    return ms[0] || null;
+  } catch(e) { return null; }
+}
+async function bgSettle(db, st, cfg) {
+  const now = Math.floor(Date.now()/1000);
+  const open = (await db.prepare("SELECT * FROM bg_trades WHERE status='open' AND close<=?").bind(now).all()).results || [];
+  for (const q of open) {
+    const w = await db.prepare("SELECT strike,end FROM windows WHERE close=?").bind(q.close).first();
+    if (!w || !(w.end>0) || !(w.strike>0)) continue;
+    const win = (w.end >= w.strike) === (q.side === "UP");
+    const pnl = (win ? q.n : 0) - q.cost - q.fee;
+    st.balance += (win ? q.n : 0);
+    st.lossStreak = pnl < 0 ? (st.lossStreak||0)+1 : 0;
+    if (cfg.tradeCooldownOn !== false && cfg.lossStreakN > 0 && st.lossStreak >= cfg.lossStreakN) {
+      st.cooldownUntil = now + Math.max(1,cfg.lossStreakMin||15)*60; st.lossStreak = 0;
+    }
+    await db.prepare("UPDATE bg_trades SET status=?,pnl=? WHERE id=?").bind(win?"won":"lost",pnl,q.id).run();
+  }
+}
+async function bgLoop(env) {
+  const db = env.DB; await init(db);
+  const cfg = await bgConfig(db);
+  if (!cfg.enabled) return;
+  await record(env, true);
+  const st = await bgState(db, cfg), now = Math.floor(Date.now()/1000);
+  st.lastRun = now;
+  await bgSettle(db, st, cfg);
+  const done = async (why) => { st.lastWhy = why; await bgSaveState(db, st); };
+  const tick = await db.prepare("SELECT t,p FROM ticks ORDER BY t DESC LIMIT 1").first();
+  if (!tick || now - tick.t > 150) return done("waiting for fresh BTC price");
+  const open = Math.floor(now/W)*W, close = open+W, left = close-now;
+  const winRow = await db.prepare("SELECT strike FROM windows WHERE close=?").bind(close).first();
+  const market = await bgMarket();
+  const strike = (market && Math.abs(market.close-close) < 120 && market.strike) || (winRow && winRow.strike) || tick.p;
+  if (left < Math.max(30, cfg.minLeft || 90)) return done("too close to window end");
+  if (cfg.tradeCooldownOn !== false && st.cooldownUntil && now < st.cooldownUntil) return done("loss-streak cooldown");
+  if (cfg.tradeCooldownOn !== false && now - (st.lastEntry||0) < Math.max(0,cfg.cooldownSec||0)) return done("trade cooldown");
+  const openRows = (await db.prepare("SELECT * FROM bg_trades WHERE status='open'").all()).results || [];
+  if (cfg.activeTradeLimitOn !== false && cfg.maxOpen > 0 && openRows.length >= cfg.maxOpen) return done("active trade limit reached");
+  const windowRows = openRows.filter(q=>q.close===close);
+  const allWindow = (await db.prepare("SELECT COUNT(*) n FROM bg_trades WHERE close=?").bind(close).first("n")) || 0;
+  if (allWindow >= Math.max(1,cfg.maxPerWindow||3)) return done("max bets this window reached");
+  if (cfg.dailyLossOn && cfg.dailyLossLimit > 0) {
+    const day = Math.floor(now/86400)*86400;
+    const pnl = await db.prepare("SELECT COALESCE(SUM(pnl),0) s FROM bg_trades WHERE t>=? AND pnl IS NOT NULL").bind(day).first("s");
+    if (pnl <= -Math.abs(cfg.dailyLossLimit)) return done("daily loss limit reached");
+  }
+  // Volatility from actual recorded windows, fallback calm default.
+  const hist = (await db.prepare("SELECT strike,end FROM windows WHERE end IS NOT NULL AND strike>0 ORDER BY close DESC LIMIT 100").all()).results || [];
+  let sigma = 0.0016;
+  if (hist.length >= 8) sigma = clamp(Math.sqrt(hist.reduce((a,w)=>a+Math.log(w.end/w.strike)**2,0)/hist.length), 0.0004, 0.01);
+  const pUp = clamp(phi(Math.log(tick.p/strike)/(sigma*Math.sqrt(Math.max(left,1)/W))), 0.01, 0.99);
+  const free = cfg.mode === "free";
+  const side = free ? (cfg.freeSide==="random" ? (Math.random()<0.5?"UP":"DOWN") : (pUp>=0.5?"UP":"DOWN")) : (pUp>=0.5?"UP":"DOWN");
+  const pw = side==="UP" ? pUp : 1-pUp;
+  let ask = market && Math.abs(market.close-close)<120 ? (side==="UP"?market.ya:market.na) : null;
+  if (!(ask>=1 && ask<=99)) ask = clamp(Math.round(pw*100)+1,1,99);
+  const edge = pw*100 - ask;
+  if (!free && edge < (cfg.minEdge||4)) return done("best edge "+edge.toFixed(1)+"c under "+(cfg.minEdge||4)+"c minimum");
+  if (!free && pw*100 < (cfg.minPw||0)) return done("win chance under minimum");
+  const stake = cfg.stakePct>0 ? Math.max(1, st.balance*cfg.stakePct/100) : Math.max(1,cfg.stake||10);
+  const n = Math.floor(stake/(ask/100)+1e-9), cost = n*ask/100, fee = bgFee(n,ask);
+  if (n<1 || cost+fee>st.balance) return done("not enough background paper balance");
+  const exposure = windowRows.reduce((a,q)=>a+q.cost+q.fee,0);
+  if (exposure+cost+fee > Math.max(0, st.balance*0.08) && !free) return done("per-window exposure cap");
+  const id = "bg-"+close+"-"+now+"-"+Math.random().toString(36).slice(2,8);
+  st.balance -= cost+fee; st.lastEntry = now;
+  await db.prepare("INSERT INTO bg_trades (id,t,close,ticker,side,n,price,cost,fee,status,pnl,reason) VALUES (?,?,?,?,?,?,?,?,?,'open',NULL,?)")
+    .bind(id,now,close,market?market.ticker:null,side,n,ask,cost,fee,(free?"free-fire":"signal")+" edge "+edge.toFixed(1)+"c pw "+Math.round(pw*100)+"%").run();
+  return done("entered "+side+" "+n+" @ "+ask+"c");
+}
+async function bgStatus(db) {
+  const cfg = await bgConfig(db), st = await bgState(db,cfg);
+  const open = (await db.prepare("SELECT * FROM bg_trades WHERE status='open' ORDER BY t DESC LIMIT 20").all()).results || [];
+  const recent = (await db.prepare("SELECT * FROM bg_trades ORDER BY t DESC LIMIT 20").all()).results || [];
+  const agg = await db.prepare("SELECT COUNT(*) n, COALESCE(SUM(pnl),0) pnl, SUM(CASE WHEN pnl>0 THEN 1 ELSE 0 END) w, SUM(CASE WHEN pnl<0 THEN 1 ELSE 0 END) l FROM bg_trades WHERE pnl IS NOT NULL").first();
+  return {config:cfg,state:st,open,recent,record:agg};
+}
+
 export default {
-  scheduled(event, env, ctx) { ctx.waitUntil((async () => { await record(env); await aiLoop(env); })()); },
+  scheduled(event, env, ctx) { ctx.waitUntil((async () => { await record(env); await aiLoop(env); await bgLoop(env); })()); },
   async fetch(req, env) {
     const u = new URL(req.url);
     if (!u.pathname.startsWith("/api/")) return new Response("Not found", {status: 404});
@@ -267,6 +370,23 @@ export default {
       const b = await req.json().catch(() => ({}));
       await db.prepare("INSERT OR REPLACE INTO meta (k,v) VALUES ('rec',?)").bind(b.on ? "1" : "0").run();
       return j({on: !!b.on});
+    }
+    if (u.pathname === "/api/bg/status" && req.method === "GET") return j(await bgStatus(db));
+    if (u.pathname === "/api/bg/config" && req.method === "POST") {
+      const b = await req.json().catch(() => ({}));
+      const cfg = Object.assign({}, await bgConfig(db), b.config || {});
+      cfg.enabled = !!cfg.enabled; cfg.mode = cfg.mode === "free" ? "free" : "signal";
+      cfg.stake = clamp(+cfg.stake || 10, 1, 1000); cfg.maxPerWindow = clamp(Math.round(+cfg.maxPerWindow||3),1,12);
+      cfg.maxOpen = clamp(Math.round(+cfg.maxOpen||3),0,20); cfg.cooldownSec = clamp(Math.round(+cfg.cooldownSec||0),0,3600);
+      await aiSet(db, "bg_config", JSON.stringify(cfg));
+      if (cfg.enabled) await record(env, true);
+      return j(await bgStatus(db));
+    }
+    if (u.pathname === "/api/bg/reset" && req.method === "POST") {
+      const cfg = await bgConfig(db);
+      await db.prepare("DELETE FROM bg_trades").run();
+      await bgSaveState(db, {balance:cfg.startBalance||1000,lastEntry:0,cooldownUntil:0,lossStreak:0,lastWhy:"reset",lastRun:0});
+      return j(await bgStatus(db));
     }
     if (u.pathname === "/api/ai-config" && req.method === "POST") {
       const b = await req.json().catch(() => ({}));

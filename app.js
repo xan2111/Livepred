@@ -259,13 +259,25 @@ async function loadCandles() {
   if (DBG.candleBusy) return;
   DBG.candleBusy = true; DBG.candleTry = nowS(); lastCandleFetch = DBG.candleTry;
   try {
-    const r = await fetch("https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=60");
-    if (!r.ok) throw new Error("Coinbase candles HTTP " + r.status);
-    const d = await r.json();
+    // Coinbase returns max 300 one-minute candles (~5h) per call. Fetch 24h in chunks:
+    // recent chunk every time, older chunks only when coverage is short / stale.
+    const nowSec = Math.floor(nowS());
+    const oldest = S.candles.length ? S.candles[0][0] : 0;
+    const needHistory = !oldest || oldest > nowSec - 47*3600 || nowSec - (window.__candleHistAt || 0) > 900;
+    const chunks = needHistory ? [0,1,2,3,4,5,6,7,8,9] : [0];
+    let d = [];
+    for (const i of chunks) {
+      const end = new Date((nowSec - i*300*60) * 1000).toISOString();
+      const start = new Date((nowSec - (i+1)*300*60) * 1000).toISOString();
+      const r = await fetch("https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=60&start=" + encodeURIComponent(start) + "&end=" + encodeURIComponent(end));
+      if (!r.ok) { if (i === 0) throw new Error("Coinbase candles HTTP " + r.status); break; }
+      const rows = await r.json(); if (Array.isArray(rows)) d = d.concat(rows);
+    }
+    if (needHistory) window.__candleHistAt = nowSec;
     if (!Array.isArray(d) || !d.length) throw new Error("Coinbase candles returned no rows");
     const map = new Map(S.candles.map((c) => [c[0], c]));
     for (const c of d) if (Array.isArray(c) && c.length >= 5) map.set(+c[0], [+c[0], +c[3], +c[4], +c[2], +c[1]]);
-    S.candles = [...map.values()].filter((c) => c.every(Number.isFinite)).sort((a, b) => a[0] - b[0]).slice(-600);
+    S.candles = [...map.values()].filter((c) => c.every(Number.isFinite)).sort((a, b) => a[0] - b[0]).slice(-3000);
     DBG.candleErr = ""; DBG.candleAt = nowS();
     const cl = S.candles.slice(-120).map((c) => c[2]);
     if (cl.length > 15) {
@@ -348,12 +360,54 @@ const PH_KEY = "btc15_forecast_hist_v1"; let PRED_HIST = [];
 try { PRED_HIST = JSON.parse(localStorage.getItem(PH_KEY) || "[]"); if (!Array.isArray(PRED_HIST)) PRED_HIST = []; PRED_HIST = PRED_HIST.filter(f => f && Number.isFinite(+f.for) && Array.isArray(f.candles) && f.candles.length >= 1 && f.candles.length <= 15 && f.candles.every(c => c && [c.t,c.o,c.c,c.h,c.l].every(Number.isFinite))); } catch (e) { PRED_HIST = []; }
 function dedupeForecasts(list) {
   const by = new Map();
-  for (const f of list || []) if (f && Number.isFinite(+f.for)) by.set(f.for, f);
+  for (const f of list || []) if (f && Number.isFinite(+f.for)) {
+    const prev = by.get(f.for);
+    // Never let a refreshed ungraded duplicate erase a graded result / wrong candles.
+    if (prev && prev.res && !f.res) f.res = prev.res;
+    by.set(f.for, f);
+  }
   return [...by.values()].sort((a, b) => a.for - b.for);
 }
 PRED_HIST = dedupeForecasts(PRED_HIST);
 if (PRED && !PRED_HIST.some((f) => f.for === PRED.for)) PRED_HIST = dedupeForecasts(PRED_HIST.concat([PRED]));
-const savePH = () => { PRED_HIST = dedupeForecasts(PRED_HIST).slice(-128); try { localStorage.setItem(PH_KEY, JSON.stringify(PRED_HIST)); } catch (e) {} };
+const WC_KEY = "btc15_wrong_candles_v1";
+function saveWrongCandleLedger() {
+  try {
+    const rows = PRED_HIST.filter(f => f.res && Array.isArray(f.res.candleErrs))
+      .slice(-128).map(f => ({for:f.for, gradedAt:f.res.gradedAt||null, partial:!!f.partial,
+        errs:f.res.candleErrs.map(e => Number.isFinite(e) ? Math.round(e*10000)/10000 : null),
+        wrong:wrongCandleCount(f.res.candleErrs)}));
+    localStorage.setItem(WC_KEY, JSON.stringify(rows));
+  } catch(e) {}
+}
+function restoreWrongCandles() {
+  try {
+    const rows = JSON.parse(localStorage.getItem(WC_KEY) || "[]");
+    if (!Array.isArray(rows)) return;
+    for (const r of rows) {
+      const f = PRED_HIST.find(x => x.for === r.for);
+      if (f && Array.isArray(r.errs)) {
+        f.res = f.res || {gradedAt:r.gradedAt, partial:!!r.partial};
+        if (!Array.isArray(f.res.candleErrs) || !f.res.candleErrs.some(Number.isFinite)) f.res.candleErrs = r.errs;
+      }
+    }
+  } catch(e) {}
+}
+const savePH = () => {
+  PRED_HIST = dedupeForecasts(PRED_HIST).slice(-128);
+  saveWrongCandleLedger();
+  const compact = PRED_HIST.map(f => Object.assign({}, f, {
+    anchor: Math.round(f.anchor*100)/100,
+    candles: f.candles.map(c => ({t:c.t,o:Math.round(c.o*100)/100,c:Math.round(c.c*100)/100,h:Math.round(c.h*100)/100,l:Math.round(c.l*100)/100}))
+  }));
+  try { localStorage.setItem(PH_KEY, JSON.stringify(compact)); }
+  catch(e) {
+    // Quota: keep newest 64 instead of silently leaving stale storage behind.
+    try { PRED_HIST = PRED_HIST.slice(-64); localStorage.setItem(PH_KEY, JSON.stringify(compact.slice(-64))); saveWrongCandleLedger(); }
+    catch(e2) { try { logErr("savePH quota", e2); } catch(_) {} }
+  }
+};
+restoreWrongCandles();
 function forecastCalibration() {
   const graded = PRED_HIST.filter((f) => f.res && !f.partial && Number.isFinite(f.res.end)).slice(-30);
   const n = graded.length;
@@ -582,7 +636,14 @@ function scoreWindowPrediction(actualStart) {
 }
 function scorePastForecasts() {
   const now = nowS(); let changed = false;
-  for (const f of PRED_HIST.slice()) if (!f.res && f.for + 900 <= now) changed = scoreWindowPrediction(f.for) || changed;
+  for (const f of PRED_HIST.slice()) {
+    if (f.for + 900 > now) continue;
+    if (!f.res) changed = scoreWindowPrediction(f.for) || changed;
+    else if (!Array.isArray(f.res.candleErrs) || !f.res.candleErrs.some(Number.isFinite)) {
+      const keep = f.res; f.res = null;
+      if (scoreWindowPrediction(f.for)) changed = true; else f.res = keep;
+    }
+  }
   return changed;
 }
 function ensureCurrentForecast() {
@@ -615,6 +676,41 @@ function backfillWindowPaths() {
   }
   return filled;
 }
+
+let oldBackfillBusy = false, lastOldBackfill = 0;
+async function backfillOldWindowPaths() {
+  // Pathless windows older than the candle cache: fetch that window's Coinbase
+  // minute candles directly. Small batches, throttled, actual data only.
+  const now = nowS();
+  if (oldBackfillBusy || now - lastOldBackfill < 120) return 0;
+  const missing = (WH2.rows || []).filter(w => {
+    let path = w.path;
+    if (typeof path === "string") { try { path = JSON.parse(path); } catch(e) { path = null; } }
+    return !(Array.isArray(path) && path.filter(v => v != null).length >= 12) && w.close < now - 120;
+  }).slice(-10);
+  if (!missing.length) return 0;
+  oldBackfillBusy = true; lastOldBackfill = now;
+  let filled = 0;
+  try {
+    for (const w of missing) {
+      const open = w.open || (w.close - 900);
+      const start = new Date(open * 1000).toISOString(), end = new Date(w.close * 1000).toISOString();
+      const r = await fetch("https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=60&start=" + encodeURIComponent(start) + "&end=" + encodeURIComponent(end));
+      if (!r.ok) break;
+      const rows = await r.json();
+      if (!Array.isArray(rows) || !rows.length) continue;
+      const byT = new Map(rows.map(c => [+c[0], c]));
+      const path = [];
+      for (let i = 0; i < 16; i++) { const c = byT.get(open + i * 60); path.push(c ? +(i === 0 ? c[3] : c[4]) : null); }
+      if (path.filter(v => v != null && isFinite(v) && v > 0).length >= 12) {
+        w.path = path; w.pathSrc = "coinbase-candles-backfill"; histSave(w); filled++;
+      }
+    }
+  } catch(e) { try { logErr("backfillOldWindowPaths", e); } catch(_) {} }
+  oldBackfillBusy = false;
+  if (filled) dirty = true;
+  return filled;
+}
 let LIVE_REMAINDER = null, lastRemainderAt = 0;
 function liveRemainderForecast() {
   const now = nowS();
@@ -633,7 +729,7 @@ function liveRemainderForecast() {
 function refreshWindowPrediction() {
   if (S.close == null || S.price == null) return;
   scorePastForecasts();
-  backfillWindowPaths();
+  backfillWindowPaths(); backfillOldWindowPaths();
   if (WH2.rows.length < 8) return;
   ensureCurrentForecast();
   liveRemainderForecast();
@@ -725,17 +821,30 @@ function ghostStat() {
 }
 function CC(k, d) { return ST.cc && ST[k] != null && ST[k] !== "" ? ST[k] : d; }
 function pathOf(open) {
-  const out = []; let ok = 0;
-  for (let i = 0; i <= 15; i++) { const t = open + i * 60; let best = null, bd = 46; for (let j = S.ticks.length - 1; j >= 0; j--) { const d = Math.abs(S.ticks[j][0] - t); if (d < bd) { bd = d; best = S.ticks[j][1]; } else if (S.ticks[j][0] < t - 46) break; } out.push(best == null ? null : Math.round(best * 100) / 100); if (best != null) ok++; }
-  if (ok >= 12) return out;
-  // If the app was closed, reconstruct the minute path from Coinbase candles so preserved forecasts can still be graded.
-  const candlePath = [];
+  const out = new Array(16).fill(null);
+  // 1) Recorded/saved window path — the authoritative minute path if present.
+  const saved = (WH2.rows || []).find(w => (w.open || (w.close - 900)) === open);
+  if (saved) {
+    let path = saved.path;
+    if (typeof path === "string") { try { path = JSON.parse(path); } catch(e) { path = null; } }
+    if (Array.isArray(path)) for (let i = 0; i < Math.min(16, path.length); i++)
+      if (path[i] != null && isFinite(+path[i]) && +path[i] > 0) out[i] = Math.round(+path[i] * 100) / 100;
+  }
+  // 2) Fill gaps from live ticks.
   for (let i = 0; i <= 15; i++) {
+    if (out[i] != null) continue;
+    const t = open + i * 60; let best = null, bd = 46;
+    for (let j = S.ticks.length - 1; j >= 0; j--) { const d = Math.abs(S.ticks[j][0] - t); if (d < bd) { bd = d; best = S.ticks[j][1]; } else if (S.ticks[j][0] < t - 46) break; }
+    if (best != null) out[i] = Math.round(best * 100) / 100;
+  }
+  // 3) Fill remaining gaps from Coinbase candles.
+  for (let i = 0; i <= 15; i++) {
+    if (out[i] != null) continue;
     const t = open + i * 60;
     const c = i === 0 ? S.candles.find((x) => x[0] === t) : S.candles.find((x) => x[0] === t - 60);
-    candlePath.push(c ? (i === 0 ? c[1] : c[2]) : null);
+    if (c) out[i] = i === 0 ? c[1] : c[2];
   }
-  return candlePath.filter((v) => v != null).length >= 12 ? candlePath : null;
+  return out.filter((v) => v != null).length >= 12 ? out : null;
 }
 function momentum() {
   const look = 180, now = nowS(), old = S.ticks.find(([t]) => t >= now - look - 5);
@@ -998,7 +1107,22 @@ const CHART = [
 ];
 PATS.push(...CHART);
 function runPatterns(now) {
-  const cs = S.candles.filter((c) => c[0] + 60 <= now).slice(-300).map((c) => ({t: c[0], o: c[1], c: c[2], h: c[3] != null && isFinite(c[3]) ? c[3] : Math.max(c[1], c[2]), l: c[4] != null && isFinite(c[4]) ? c[4] : Math.min(c[1], c[2])}));
+  // Pattern backtest series: saved-window minute paths stitched with live candles
+  // (candles win on overlap), so patterns learn from recorded history too.
+  const byT = new Map();
+  for (const w of (WH2.rows || [])) {
+    let path = w.path;
+    if (typeof path === "string") { try { path = JSON.parse(path); } catch(e) { path = null; } }
+    if (!Array.isArray(path)) continue;
+    for (let i = 1; i < path.length; i++) {
+      const t = w.close - 900 + (i - 1) * 60, o = +path[i - 1], c = +path[i];
+      if (path[i] != null && path[i - 1] != null && isFinite(o) && isFinite(c) && o > 0 && c > 0 && t + 60 <= now)
+        byT.set(t, {t, o, c, h: Math.max(o, c), l: Math.min(o, c)});
+    }
+  }
+  for (const c of S.candles) if (c[0] + 60 <= now)
+    byT.set(c[0], {t: c[0], o: c[1], c: c[2], h: c[3] != null && isFinite(c[3]) ? c[3] : Math.max(c[1], c[2]), l: c[4] != null && isFinite(c[4]) ? c[4] : Math.min(c[1], c[2])});
+  const cs = [...byT.values()].sort((a, b) => a.t - b.t).slice(-1200);
   if (cs.length < 60) return null;
   const m = model(now), H = ST.look === "auto" ? clamp(Math.ceil((m ? m.left : 900) / 60), 1, 15) : +ST.look, sig = PATS.map((p) => ST.pats[p.id] !== false ? 1 : 0).join(""), key = cs[cs.length - 1].t + "|" + H + "|" + cs.length + "|" + sig + "|" + ST.minN;
   if (PS.key === key) return PS.res;
@@ -1029,7 +1153,7 @@ function renderPatterns(now) {
   const {H, n, rows, pUp} = R, m = model(now), dev = Math.abs(pUp - 0.5);
   const str = dev < 0.03 ? "No clear lean" : dev < 0.07 ? "Slight lean" : dev < 0.12 ? "Moderate lean" : "Strong lean";
   const dirT = dev < 0.03 ? "Neutral" : pUp > 0.5 ? "Leans UP" : "Leans DOWN", col = dev < 0.03 ? "var(--mut)" : pUp > 0.5 ? "var(--up)" : "var(--dn)";
-  $("#patSub").textContent = "Next " + H + " min · tested on the last " + n + " candles";
+  $("#patSub").textContent = "Next " + H + " min · tested on " + n + " minutes (candles + saved windows)";
   const pc2 = $("#patChip"); pc2.textContent = R.active + " active"; pc2.className = "chip " + (R.active ? (dev < 0.03 ? "a" : pUp > 0.5 ? "g" : "r") : "");
   const fillW = Math.abs(pUp - 0.5) * 200, fillL = pUp >= 0.5 ? 50 : 50 - fillW;
   let agree = "";
@@ -1793,8 +1917,8 @@ function ui(now) {
   try {
     refreshWindowPrediction();
     const pe = $("#predictionStatus"); if (pe) pe.textContent = predictionStatusText();
-    const cur = PRED_HIST.find((f) => f.for === S.open);
-    const curErrs = cur && cur.res && cur.res.candleErrs ? cur.res.candleErrs : null;
+    const latestGraded = [...PRED_HIST].reverse().find((f) => f.res && f.res.candleErrs && f.res.candleErrs.some(Number.isFinite));
+    const curErrs = latestGraded ? latestGraded.res.candleErrs : null;
     const wrong = wrongCandleCount(curErrs);
     const we = $("#wrongCandles");
     if (we) {
@@ -1802,7 +1926,7 @@ function ui(now) {
       else {
         we.style.display = "";
         we.textContent = !curErrs ? "wrong candles: awaiting a graded forecast" :
-          (wrong ? wrong + " wrong candle" + (wrong === 1 ? "" : "s") + " · " + (wrong > 0 ? "forecast drifted" : "within tolerance") : "0 wrong candles · all inside tolerance");
+          (wrong ? wrong + " wrong candle" + (wrong === 1 ? "" : "s") + " · last graded " + fmtT(latestGraded.for) : "0 wrong candles · last graded " + fmtT(latestGraded.for) + " · all inside tolerance");
       }
     }
     const wcEl = $("#s_wcReadout");
@@ -2575,7 +2699,48 @@ function drawSawBadge(g, AR, L, T, PW, compact, forecastsVisible) {
 }
 var lastDrawAt = 0;
 function draw() {
-  requestAnimationFrame(draw);
+  
+// ---- Background paper trader UI (Worker cron + D1; paper only) ----
+(function backgroundTraderUI() {
+  const cb = $("#s_bgOn"), st = $("#s_bgStat"); if (!cb || !st) return;
+  const tk = () => localStorage.getItem("btc15_rec_token") || "";
+  const api = (path, o = {}) => fetch("/api/bg/" + path, Object.assign({headers:{Authorization:"Bearer "+tk(),"Content-Type":"application/json"}},o))
+    .then(r => r.json().then(j => { if (!r.ok) throw new Error(j.error || "Error " + r.status); return j; }));
+  const cfg = () => ({
+    enabled: cb.checked, mode: ST.autoMode === "free" ? "free" : "signal",
+    stake: parseFloat(($("#stake")||{}).value) || 10, stakePct: +ST.autoStakePct || 0,
+    minEdge: +ST.minEdge || 4, minPw: +ST.autoMinPw || 55, maxPerWindow: +ST.autoMax || 3,
+    maxOpen: +ST.maxOpenPos || 3, tradeCooldownOn: ST.tradeCooldownOn !== false,
+    cooldownSec: +ST.autoCooldown || 45, activeTradeLimitOn: ST.activeTradeLimitOn !== false,
+    minLeft: +ST.autoMinLeft || 90, dailyLossOn: !!ST.dailyLossOn, dailyLossLimit: +ST.dailyLossLimit || 40,
+    lossStreakN: +ST.lossStreakN || 0, lossStreakMin: +ST.lossStreakMin || 15,
+    startBalance: +ST.startBal || 1000, freeSide: ST.freeSide || "lean"
+  });
+  function show(x) {
+    cb.checked = !!(x.config && x.config.enabled);
+    const rec = x.record || {}, open = (x.open || []).length;
+    st.textContent = (cb.checked ? "ON · checks every minute on Worker cron" : "Off") +
+      " · balance $" + Number(x.state.balance || 0).toFixed(2) +
+      " · open " + open + " · record " + (rec.w || 0) + "W-" + (rec.l || 0) + "L" +
+      " · P&L $" + Number(rec.pnl || 0).toFixed(2) +
+      (x.state.lastWhy ? " · last: " + x.state.lastWhy : "") +
+      (x.state.lastRun ? " · ran " + new Date(x.state.lastRun * 1000).toLocaleTimeString() : "");
+  }
+  async function check() { if (!tk()) { st.textContent = "Set access token above first."; return; } try { show(await api("status")); } catch(e) { st.textContent = e.message; } }
+  async function sync() {
+    if (!tk()) return toast("Set access token first");
+    if (cb.checked && ST.auto) toast("Background on — turn browser Auto Trader off to avoid double trading");
+    try { show(await api("config", {method:"POST", body: JSON.stringify({config: cfg()})})); toast(cb.checked ? "Background trader on" : "Background trader off"); }
+    catch(e) { st.textContent = e.message; }
+  }
+  cb.onchange = sync;
+  if ($("#s_bgSync")) $("#s_bgSync").onclick = sync;
+  if ($("#s_bgCheck")) $("#s_bgCheck").onclick = check;
+  if ($("#s_bgReset")) $("#s_bgReset").onclick = async () => { if (!confirm("Reset background paper wallet and delete background trades?")) return; try { show(await api("reset", {method:"POST", body:"{}"})); } catch(e) { st.textContent = e.message; } };
+  check();
+})();
+
+requestAnimationFrame(draw);
   const pn = performance.now(); if (pn - lastDrawAt < 1000 / (+ST.fps || 30) - 3) return; lastDrawAt = pn;
   const cv = $("#chart"), w = cv.clientWidth, h = cv.clientHeight;
   if (!w || !h) return;
@@ -2588,14 +2753,32 @@ function draw() {
   let t0, t1;
   if (S.range === 5) { t0 = now - 300; t1 = now + 25; }
   else if (S.range === 15) { t0 = S.open - 60; t1 = S.close + Math.max(25, ghostSec()); }
+  else if (S.range >= 180) { t0 = now - S.range * 60; t1 = now + 120; }
   else { t0 = now - 3600; t1 = S.close + Math.max(90, ghostSec() + 30); }
   V.s0 = t1 - t0; V.b1 = t1; { const sp = V.s0 / V.zoom; t1 -= V.pan; t0 = t1 - sp; V.t0 = t0; V.t1 = t1; }
 
   const firstTick = S.ticks.length ? S.ticks[0][0] : Infinity;
   const pts = [];
+  // Recorded/saved windows: stitch their minute paths into the chart so history
+  // goes back as far as saved windows do, not just the candle fetch.
+  const firstCandle = S.candles.length ? S.candles[0][0] : Infinity;
+  for (const w of (WH2.rows || [])) {
+    if (!w || !(w.close > t0 - 900) || w.close - 900 > Math.min(firstCandle, firstTick)) continue;
+    let path = w.path;
+    if (typeof path === "string") { try { path = JSON.parse(path); } catch(e) { path = null; } }
+    if (Array.isArray(path)) {
+      for (let i = 0; i < path.length; i++) {
+        const t = w.close - 900 + i * 60, v = +path[i];
+        if (path[i] != null && isFinite(v) && v > 0 && t >= t0 - 120 && t < Math.min(firstCandle, firstTick)) pts.push([t, v]);
+      }
+    } else if (w.end > 0 && w.close >= t0 - 120 && w.close < Math.min(firstCandle, firstTick)) {
+      pts.push([w.close, +w.end]);
+    }
+  }
   for (const c of S.candles) { const te = c[0] + 60; if (te <= now && te < firstTick && te >= t0 - 120) pts.push([te, c[2]]); }
   for (const p of S.ticks) if (p[0] >= t0 - 120) pts.push(p);
   pts.push([now, S.disp]);
+  pts.sort((a, b) => a[0] - b[0]);
 
   let lo = S.strike, hi = S.strike;
   for (const [t, p] of pts) if (t >= t0 && t <= t1) { if (p < lo) lo = p; if (p > hi) hi = p; }
@@ -2839,7 +3022,26 @@ let deferred = null;
 window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); deferred = e; $("#install").hidden = false; });
 $("#install").onclick = async () => { if (!deferred) return; deferred.prompt(); await deferred.userChoice; deferred = null; $("#install").hidden = true; };
 window.addEventListener("appinstalled", () => { $("#install").hidden = true; });
-document.addEventListener("visibilitychange", () => { if (!document.hidden) { if (!ws || ws.readyState > 1) { clearTimeout(wsTimer); wsTimer = null; connect(); } loadCandles().then(backfill); dirty = true; } });
+let lastResumeSync = 0;
+function resumeSync(reason) {
+  const now = Date.now();
+  if (now - lastResumeSync < 5000) return;
+  lastResumeSync = now;
+  try {
+    if (!ws || ws.readyState > 1) { clearTimeout(wsTimer); wsTimer = null; connect(); }
+    poll();
+    if (typeof kalshiOff !== "function" || !kalshiOff()) loadKalshi();
+    loadCandles().then(() => { backfill(); backfillWindowPaths(); settleAll(nowS()); dirty = true; });
+    // Pull windows the cloud recorder saved while this tab was away, if a token is set.
+    const syncBtn = $("#s_rsync");
+    if (syncBtn && localStorage.getItem("btc15_rec_token")) setTimeout(() => syncBtn.click(), 600);
+    dirty = true;
+  } catch (e) { try { logErr("resumeSync", e); } catch (_) {} }
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) resumeSync("visible"); });
+window.addEventListener("pageshow", () => resumeSync("pageshow"));
+window.addEventListener("online", () => resumeSync("online"));
+window.addEventListener("focus", () => resumeSync("focus"));
 let wl = null; const wake = async () => { try { if (ST.wake && navigator.wakeLock) wl = await navigator.wakeLock.request("screen"); } catch (e) {} }; wake(); document.addEventListener("visibilitychange", () => { if (!document.hidden) wake(); });
 
 // Independent collapse/expand state for analysis modules.
@@ -3282,6 +3484,22 @@ function buildAiPrompt(m, now) {
     activePatterns: activePats,
     whaleDir: WL.dir || "none",
     historicalSampleSize: WH2.n,
+    savedWindowStats: (() => { try {
+      const fc = forecastCalibration(), sc = snapCalibration();
+      return {
+        usableWindows: WH2.n,
+        upRate: WH2.n ? +WH2.pUp.toFixed(3) : null,
+        upAfterUp: WH2.pAfterUp != null ? +WH2.pAfterUp.toFixed(3) : null,
+        upAfterDown: WH2.pAfterDn != null ? +WH2.pAfterDn.toFixed(3) : null,
+        histPriorProbUp: histP() != null ? +histP().toFixed(3) : null,
+        windowVolatilityPct: WH2.sig ? +(WH2.sig * Math.sqrt(900) * 100).toFixed(3) : null,
+        forecastGraded: fc.n || 0,
+        forecastDirectionHit: fc.hit != null ? +fc.hit.toFixed(3) : null,
+        forecastPathErrorPct: fc.mae != null ? +(fc.mae * 100).toFixed(3) : null,
+        modelSnapshotN: sc.n || 0,
+        modelSnapshotHit: sc.hit != null ? +sc.hit.toFixed(3) : null
+      };
+    } catch(e) { return null; } })(),
     recentBootstrapForecast: PRED ? {
       direction: PRED.candles[14].c >= PRED.anchor ? "UP" : "DOWN",
       confidence: +PRED.confidence.toFixed(2),

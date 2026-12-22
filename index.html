@@ -9,7 +9,7 @@
 <link rel="icon" href="icon-192.png" type="image/png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="styles.css?v=20261222c">
 </head>
 <body>
 <div id="shell">
@@ -129,6 +129,11 @@
             <button data-r="5">5 min</button>
             <button data-r="15" class="on">Window</button>
             <button data-r="60">1 hour</button>
+            <button data-r="180">3 hours</button>
+            <button data-r="360">6 hours</button>
+            <button data-r="720">12 hours</button>
+            <button data-r="1440">24 hours</button>
+            <button data-r="2880">48 hours</button>
           </div>
         </div>
 
@@ -405,6 +410,10 @@
             <div style="display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 10px"><button class="btn2" id="s_mtrain" type="button">Train now</button><button class="btn2" id="s_mrw" type="button">Reset windows</button><button class="btn2" id="s_mrc" type="button">Reset calibration</button><button class="btn2" id="s_mrp" type="button">Reset patterns</button><button class="btn2" id="s_mra" type="button">Reset all memory</button></div>
             <label class="srow"><span>Access token<small>The TOKEN secret you set in Cloudflare</small></span><input type="password" id="s_rtok" class="field" autocomplete="off"></label>
             <div class="tiny" id="s_rstat">&mdash;</div>
+            <div class="set-g">Background trader (runs while app is closed)</div>
+            <label class="srow"><span>Background paper trader<small>Cloudflare Worker cron checks every minute and paper-trades in D1. Turn browser Auto Trader off to avoid double trading.</small></span><input type="checkbox" class="sw" id="s_bgOn"></label>
+            <div class="tiny" id="s_bgStat" style="margin:0 2px 8px">Not checked yet. Needs access token above.</div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 10px"><button class="btn2" id="s_bgSync" type="button">Sync settings to background</button><button class="btn2" id="s_bgCheck" type="button">Check background</button><button class="btn2" id="s_bgReset" type="button">Reset background wallet</button></div>
             <div class="set-g">Kalshi DEMO (demo money only)</div>
             <label class="srow"><span>Mirror paper bets to Kalshi DEMO<small>Off by default. Demo money only, worker caps apply, kill switch starts ON until you turn it off. Never real money.</small></span><input type="checkbox" class="sw" id="s_kdemo"></label>
             <div class="tiny" id="s_kstat" style="margin:0 2px 8px">Not checked yet</div>
@@ -680,7 +689,7 @@
 
 <div id="toast"></div>
 
-<script src="app.js"></script>
+<script src="app.js?v=20261222c"></script>
 <script>
 /* Modules panel show/hide (tablet and up) */
 (function () {
