@@ -578,13 +578,24 @@ input.sw:checked::after { transform: translateX(18px); }
 
 .cz {
   position: absolute;
-  right: 20px;
-  bottom: 86px;
+  right: 12px;
+  bottom: 12px;
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  flex-direction: row;
+  gap: 6px;
   z-index: 5;
 }
+.cz button {
+  width: 34px; height: 34px;
+  border-radius: 6px;
+  background: rgba(21, 29, 39, .85);
+  border: 1px solid var(--line2);
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--txt);
+  backdrop-filter: blur(6px);
+}
+.cz button:hover { background: var(--card2); }
 .cz button {
   width: 32px; height: 32px;
   border-radius: 8px;
@@ -1511,7 +1522,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
   .chart-legend { gap: 4px 9px; font-size: 10px; }
   .chart-sub { font-size: 11px; }
   .prediction-status { padding: 7px 4px 2px; font-size: 11px; }
-  .cz { right: 15px; bottom: 92px; }
+  .cz { right: 12px; bottom: 12px; flex-direction: row; gap: 6px; }
   .cz button { width: 34px; height: 34px; }
   .bet { min-height: 100px; padding: 10px 5px; }
   .bet .bs { font-size: 13px; }

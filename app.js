@@ -68,7 +68,7 @@ let PROF = loadProfile();
 const saveProf = () => { try { localStorage.setItem(PKEY, JSON.stringify(PROF)); } catch (e) { warnStorage(e); } };
 
 const SKEY = "btc15_settings_v1";
-const ST = Object.assign({kalshiMode: "optional", showCalls: true, showPat: true, look: "auto", minN: 8, confirmSell: true, vibrate: true, wake: true, startBal: 1000, pats: {}, showBoard: true, showTell: true, minEdge: 3, auto: false, autoMax: 6, autoDip: 0, autoCooldown: 12, autoMinLeft: 45, autoMode: "signal", autoSL: 0, autoTrail: 0, autoTrailSteps: 0, autoRev: 0, autoTP: 0, autoTrendMin: 3, autoLateSec: 150, autoLateProb: 80, autoGuard: true, autoGuardZ: 0.5, autoStopWait: true, useHist: true, autoMinPw: 0, autoStakePct: 0, useCalib: true, memFrom: 0, fps: 30, bgUrl: "", bgDim: 45, bgBlur: 0, bgFit: "cover", cardAlpha: 100, cc: false, arrowUp: "#2ee59d", arrowDn: "#ff5a5f", arrowFontColor: "#ffffff", lineColor: "#ffffff", strikeColor: "#f7931a", gridColor: "#1c2733", axisColor: "#8593a3", tagText: "#081018", arrowSize: 100, arrowFont: 11, fillAlpha: 24, axisSize: 11, strikeWidth: 1.5, strikeStyle: "dash", arrowLabel: false, showMom: true, momZ: 1.5, autoMomBlock: false, ghost: true, ghostMin: 15, ghostColor: "#b388ff", ghostFit: false, showWrongCandles: true, showForecaster: true, wcThreshold: 0.05, learnCandles: true, learnHalf: 8,
+const ST = Object.assign({kalshiMode: "optional", showCalls: true, showPat: true, look: "auto", minN: 8, confirmSell: true, vibrate: true, wake: true, startBal: 1000, pats: {}, showBoard: true, showTell: true, minEdge: 3, auto: false, autoMax: 6, autoDip: 0, autoCooldown: 12, autoMinLeft: 45, autoMode: "signal", autoSL: 0, autoTrail: 0, autoTrailSteps: 0, autoRev: 0, autoTP: 0, autoTrendMin: 3, autoLateSec: 150, autoLateProb: 80, autoGuard: true, autoGuardZ: 0.5, autoStopWait: true, useHist: true, autoMinPw: 0, autoStakePct: 0, useCalib: true, memFrom: 0, fps: 30, bgUrl: "", bgDim: 45, bgBlur: 0, bgFit: "cover", cardAlpha: 100, cc: false, arrowUp: "#2ee59d", arrowDn: "#ff5a5f", arrowFontColor: "#ffffff", lineColor: "#ffffff", strikeColor: "#f7931a", gridColor: "#1c2733", axisColor: "#8593a3", tagText: "#081018", arrowSize: 100, arrowFont: 11, fillAlpha: 24, axisSize: 11, strikeWidth: 1.5, strikeStyle: "dash", arrowLabel: false, showMom: true, momZ: 1.5, autoMomBlock: false, ghost: true, ghostMin: 15, ghostColor: "#b388ff", ghostFit: false, showWrongCandles: true, showForecaster: true, wcThreshold: 0.05, learnCandles: true, learnHalf: 8, chartLabels: "full",
   showWhale: true, whale: 500000, collapsed: {},
   theme: "midnight", upColor: "#2ee59d", dnColor: "#ff5a5f", accentColor: "#f7931a",
   chartType: "area", chartStrike: true, chartGrid: true, chartMarkers: true, chartWidth: 2, chartHeight: 300,
@@ -604,8 +604,12 @@ function renderMom() {
   const mo = ST.showMom === false ? null : momentum();
   if (!mo) { e.textContent = ""; return; }
   const hs = mo.tag !== "CALM" ? momHist(mo.tag) : null;
+  const contPct = hs ? Math.round(hs.cont * 100) : null;
+  const contTxt = hs ? " · kept going " + contPct + "% (" + hs.n + " cases)" : "";
+  if (mo.tag === "PUMP") e.textContent = "Pumps like this faded " + (hs ? Math.round((1 - hs.cont) * 100) : 0) + "% of the time" + contTxt;
+  else if (mo.tag === "DUMP") e.textContent = "Dumps like this bounced " + (hs ? Math.round((1 - hs.cont) * 100) : 0) + "% of the time" + contTxt;
+  else e.textContent = "Price is calm — no clear directional bias" + contTxt;
   e.style.color = mo.tag === "PUMP" ? "var(--up)" : mo.tag === "DUMP" ? "var(--dn)" : "var(--mut)";
-  e.textContent = mo.tag + " " + (mo.z >= 0 ? "+" : "") + mo.z.toFixed(1) + "σ" + (hs ? " · kept going " + Math.round(hs.cont * 100) + "% (" + hs.n + ")" : "");
 }
 function histP() {
   if (ST.useHist === false || WH2.n < 40) return null;
@@ -704,13 +708,18 @@ function renderCalls(m, now, tp) {
   $("#cmSub").textContent = "Live odds · " + left + " left · $" + stake + " stake";
   const chip = $("#cmChip"); chip.textContent = topEv > 0 ? "edge found" : "no edge"; chip.className = "chip " + (topEv > 0 ? "g" : "");
   const kdiff = m.pk == null ? "" : " Model " + (m.pm * 100).toFixed(0) + "% vs Kalshi " + (m.pk * 100).toFixed(0) + "% for UP.";
-  let html = '<div class="best"><span class="chip ' + (topEv > 0 ? "g" : "a") + '">' + (topEv > 0 ? top.pl : "SKIP") + '</span><span>' +
-    (topEv > 0 ? "<b>" + top.side + "</b> looks best: " + (top.pl === "SCALP" ? "grab a quick +" + tp + "¢" : "hold to the close") + ", about " + sg$(topEv) + " per contract after fees." : "<b>No edge right now.</b> Both sides are priced at or above their win chance.") + kdiff + "</span></div>";
+  const bb = bestBet(m);
+  const leanSide = m.p >= 0.5 ? "UP" : "DOWN", leanPct = Math.round(Math.max(m.p, 1 - m.p) * 100);
+  const leanLab = '<span class="chip ' + (m.p >= 0.5 ? "g" : "r") + '">Model lean ' + leanSide + ' ' + leanPct + '%</span>';
+  const betLab = bb ? '<span class="chip ' + (bb.verdict === "GO" ? "g" : "a") + '">Best bet ' + bb.side + ' ' + (bb.edgeAfterFees >= 0 ? "+" : "") + bb.edgeAfterFees.toFixed(1) + '¢ edge · ' + bb.verdict + '</span>' : '<span class="chip a">Best bet —</span>';
+  let html = '<div class="best"><div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:6px">' + leanLab + betLab + '</div>' +
+    '<span class="chip ' + (topEv > 0 ? "g" : "a") + '">' + (topEv > 0 ? top.pl : "SKIP") + '</span><span>' +
+    (topEv > 0 ? "<b>" + top.side + "</b> has the best fee-adjusted edge: " + (top.pl === "SCALP" ? "grab a quick +" + tp + "¢" : "hold to the close") + ", about " + sg$(topEv) + " per contract." : "<b>No edge right now.</b> Both sides are priced at or above their win chance.") + kdiff + "</span></div>";
   const upPct = Math.round(m.p * 100), downPct = 100 - upPct;
   const predictedSide = m.p >= 0.5 ? "UP" : "DOWN";
   const predictedPct = Math.max(upPct, downPct);
   const projected = S.strike * Math.exp(probit(clamp(m.p, 0.01, 0.99)) * SIG() * Math.sqrt(Math.max(m.left - 30, 2)));
-  html += '<div class="predline"><div><b>Projected close: ' + predictedSide + '</b><small>' +
+  html += '<div class="predline"><div><b>Model lean: ' + predictedSide + '</b><small>' +
     predictedPct + '% model probability · estimated BTC close ' + fmt$(projected) + ' · target ' + fmt$(S.strike) +
     '</small></div><div class="pred-pct">' + predictedPct + '%</div></div>';
   html += '<div class="cgrid">';
@@ -1047,6 +1056,34 @@ function sideGuard(side, m) {
   const z = Math.log(S.price / S.strike) / (SIG() * Math.sqrt(Math.max(m.left, 2))), t = Math.max(0, +ST.autoGuardZ || 0);
   return side === "UP" ? z <= -t : z >= t;
 }
+// ---------- single source of truth for the best bet ----------
+// Returns { side, ask, calibratedWinProb, feeCents, edgeAfterFees, breakEvenPct, verdict,
+//           leanDir, modelLean, plan, topEv }. Called by Teller, Coach, Call Maker headline,
+//           Auto Trader and AI Advisor so they can never disagree about what to do.
+function bestBet(m) {
+  if (!m || !CALLS || CALLS.close !== S.close || !CALLS.rs) return null;
+  const stake = parseFloat($("#stake").value) || 10;
+  const feeOn = $("#fee").checked;
+  const fee = (c) => feeOn ? feeCents(c) : 0;
+  const cal = calib();
+  const cands = CALLS.rs.map((r) => {
+    const side = r.side, up = side === "UP";
+    const pw = r.a.pw;                    // model win prob (fraction) for this side
+    const leanDir = m.p >= 0.5 ? "UP" : "DOWN";
+    const modelLean = up ? m.p : (1 - m.p);
+    const calWin = ST.useCalib !== false ? pw * cal.k : pw;   // calibrated win prob
+    const be = r.od.be;                   // break-even percent of cost
+    const edgeCents = calWin * 100 - r.c - fee(r.c);   // cents per contract after fees
+    return {side, c: r.c, pw, calWin, edge: edgeCents / 100, breakEvenPct: be, leanDir, modelLean, plan: r.pl, r};
+  });
+  cands.sort((x, y) => y.edge - x.edge || y.topEv - x.topEv);
+  const b = cands[0];
+  const minEdge = +ST.minEdge || 3;
+  const verdict = b.edge >= minEdge ? "GO" : "WAIT";
+  return {side: b.side, ask: b.c, calibratedWinProb: b.calWin, feeCents: fee(b.c),
+          edgeAfterFees: b.edge / 100, breakEvenPct: b.breakEvenPct, verdict,
+          leanDir: b.leanDir, modelLean: b.modelLean, plan: b.plan, topEv: Math.max(b.r.a.evH, b.r.a.evS)};
+}
 function autoTrade(m, now) {
   // Fail closed: stale/offline quotes must never trigger simulated entries.
   if (!ST.auto || !TELL || TELL.close !== S.close || now - S.lastTickAt > 8) return;
@@ -1074,8 +1111,11 @@ function autoTrade(m, now) {
   if (autoStopWindow === S.close) return;
   const b = TELL.b, late = mode === "late";
   if (!b || TELL.closing || m.left < Math.max(10, +ST.autoMinLeft || 45)) return;
+  // Read the shared best-bet helper so auto entries match the Teller/Coach/Call Maker exactly.
+  const BBT = bestBet(m);
+  if (!BBT || BBT.verdict !== "GO") return;
   if (late && m.left > Math.max(30, +ST.autoLateSec || 150)) return;
-  const side = b.r.side, ask = askC(side, m), tape = AUTO_TAPE[side];
+  const side = BBT.side, ask = askC(side, m), tape = AUTO_TAPE[side];
   tape.push({t: now, c: ask});
   while (tape.length && now - tape[0].t > 90) tape.shift();
   const recentHigh = tape.length ? Math.max(...tape.map(x => x.c)) : ask;
@@ -1089,8 +1129,8 @@ function autoTrade(m, now) {
   if (sideGuard(side, m)) return;
   if (ST.autoMomBlock) { const mo = momentum(); if (mo && ((side === "DOWN" && mo.tag === "PUMP") || (side === "UP" && mo.tag === "DUMP"))) return; }
   if (mode === "trend" && autoTrend(side) !== true) return;
-  if (late && b.r.a.pw * 100 < (+ST.autoLateProb || 80)) return;
-  if ((+ST.autoMinPw || 0) > 0 && b.r.a.pw * 100 < ST.autoMinPw) return;
+  if (late && BBT.calibratedWinProb * 100 < (+ST.autoLateProb || 80)) return;
+  if ((+ST.autoMinPw || 0) > 0 && BBT.calibratedWinProb * 100 < ST.autoMinPw) return;
   const count = A.pos.filter(q => q.auto && q.close === S.close).length;
   if (count >= clamp(parseInt(ST.autoMax, 10) || 4, 1, 12)) return;
   if (now - autoLastEntry < Math.max(0, +ST.autoCooldown || 0)) return;
@@ -1565,25 +1605,28 @@ function ui(now) {
   try {
     const coach = $("#tradeCoachText");
     if (coach) {
-      const side = m.p >= 0.5 ? "UP" : "DOWN", prob = Math.round(Math.max(m.p,1-m.p)*100), ask = askC(side,m), edge = Math.round((Math.max(m.p,1-m.p)*100-ask)*10)/10;
+      const bb = bestBet(m);
+      const side = m.p >= 0.5 ? "UP" : "DOWN", prob = Math.round(Math.max(m.p,1-m.p)*100), ask = askC(side,m);
       const stale = now-S.lastTickAt>8;
-      const dist = S.price - S.strike, distTxt = fmt$(Math.abs(dist), 0) + (dist >= 0 ? " above" : " below") + " strike";
+      const dist = S.price - S.strike;
       let patTxt = "";
       try {
         const pr = PS.res && PS.res.rows ? PS.res.rows.filter(r => r.dir && r.n >= ST.minN) : [];
         if (pr.length) {
           const top = pr.slice().sort((a,b) => (b.hit || 0) - (a.hit || 0))[0];
-          patTxt = " Top pattern: " + top.name + " " + (top.dir > 0 ? "UP" : "DOWN") + (top.hit != null ? " (" + Math.round(top.hit*100) + "% hit)" : "") + ".";
+          patTxt = top.name + " " + (top.dir > 0 ? "UP" : "DOWN") + (top.hit != null ? " (" + Math.round(top.hit*100) + "% hit)" : "");
         }
       } catch (e) {}
+      const leanLab = '<span class="chip ' + (side === "UP" ? "g" : "r") + '">Model lean ' + side + ' ' + prob + '%</span>';
+      const betLab = bb ? '<span class="chip ' + (bb.verdict === "GO" ? "g" : "a") + '">Best bet ' + bb.side + ' · ' + (bb.edgeAfterFees >= 0 ? "+" : "") + bb.edgeAfterFees.toFixed(1) + '¢ · ' + bb.verdict + '</span>' : '<span class="chip a">Best bet —</span>';
       coach.innerHTML = stale ? '<div class="tiny">Live BTC feed is stale. Auto entries are paused until fresh prices return.</div>' :
-        '<div class="tiles"><div class="tile"><span>Lean</span><b style="color:' + (side === "UP" ? "var(--up)" : "var(--dn)") + '">' + side + " " + prob + '%</b></div>' +
+        '<div class="tiles"><div class="tile"><span>Model lean</span><b style="color:' + (side === "UP" ? "var(--up)" : "var(--dn)") + '">' + side + ' ' + prob + '%</b></div>' +
+        '<div class="tile"><span>Best bet</span><b>' + (bb ? bb.side + ' @ ' + bb.ask + '¢' : '—') + '</b></div>' +
         '<div class="tile"><span>Vs strike</span><b>' + (dist >= 0 ? "+" : "-") + fmt$(Math.abs(dist), 0) + '</b></div>' +
-        '<div class="tile"><span>Time left</span><b>' + fmtLeft(m.left) + '</b></div>' +
-        '<div class="tile"><span>Edge / min</span><b style="color:' + (edge >= ST.minEdge ? "var(--up)" : "var(--dn)") + '">' + edge + "¢ / " + ST.minEdge + '¢</b></div></div>' +
-        (patTxt ? '<div style="margin-top:6px"><span class="chip a">' + patTxt.replace(" Top pattern: ", "").replace(/\.$/, "") + '</span></div>' : "") +
-        '<div class="tiny" style="margin-top:6px">Ask ' + ask + '¢ · ' + (edge < ST.minEdge ? "edge is below your minimum, so waiting is safer." : "clears the edge filter; check the Teller before entering.") + '</div>';
-        "Model leans " + side + " (" + prob + "%). Price is " + distTxt + ", " + fmtLeft(m.left) + " left." + patTxt + " Current paper ask: " + ask + "¢; edge before fees: " + edge + "¢. " + (edge < ST.minEdge ? "Edge is below your " + ST.minEdge + "¢ minimum, so waiting is safer." : "Signal clears the basic edge filter; check the opposing signals and risk limits before acting.");
+        '<div class="tile"><span>Time left</span><b>' + fmtLeft(m.left) + '</b></div></div>' +
+        '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">' + leanLab + betLab + '</div>' +
+        (patTxt ? '<div style="margin-top:6px"><span class="chip a">' + patTxt + '</span></div>' : "") +
+        '<div class="tiny" style="margin-top:6px">Break-even ' + (bb ? bb.breakEvenPct.toFixed(0) + '% · ' : '') + (bb ? (bb.verdict === "GO" ? "edge clears your " + ST.minEdge + "¢ minimum." : "edge is under your " + ST.minEdge + "¢ minimum — wait.") : "waiting for live odds.") + '</div>';
     }
   } catch(e) {}
 
@@ -2280,8 +2323,9 @@ function drawArrow(g, AR, X, Y, now, L, T, PW, PH, upCol, dnCol) {
   if (ST.arrowLabel) { g.globalAlpha = 1; g.fillStyle = CC("arrowFontColor", c); g.font = "bold " + CC("arrowFont", 11) + "px system-ui"; g.textAlign = "right"; g.textBaseline = "bottom"; g.fillText((upD ? "UP" : "DOWN") + " · conf " + Math.round(conf * 100) + "%", xEnd - 2, y1 - hs * 1.6 - 2); }
   g.restore();
 }
+const chartLabelMode = () => ST.chartLabels === "off" ? "off" : ST.chartLabels === "minimal" ? "minimal" : "full";
 function drawChartLabel(g, text, x, y, color, L, PW) {
-  g.save();
+  if (chartLabelMode() === "off") return;
   g.font = "bold 10px system-ui";
   g.textAlign = "left";
   g.textBaseline = "top";
@@ -2294,6 +2338,7 @@ function drawChartLabel(g, text, x, y, color, L, PW) {
   g.restore();
 }
 function drawSawBadge(g, AR, L, T, PW, compact, forecastsVisible) {
+  if (chartLabelMode() === "off") return;
   const sw = AR.saw, bt = AR.bt, lines = [];
   if (sw) {
     const long = sw.detected ? "Sawtooth · " + sw.b + " of " + sw.n + " sharp moves snapped back this hour" : "No sawtooth · " + (sw.er >= 0.25 ? "trending" : "mixed");
@@ -2306,7 +2351,7 @@ function drawSawBadge(g, AR, L, T, PW, compact, forecastsVisible) {
   g.save(); g.font = "11px system-ui"; g.textAlign = "right"; g.textBaseline = "middle";
   let y = T + (compact && forecastsVisible ? 48 : 12);
   for (const ln of lines) {
-    let txt = compact ? ln.s : ln.t;
+    let txt = (compact || chartLabelMode() === "minimal") ? ln.s : ln.t;
     const maxWidth = Math.max(70, PW - 24);
     while (txt.length > 8 && g.measureText(txt).width > maxWidth - 14) txt = txt.slice(0, -2).trimEnd() + "…";
     const w = Math.min(g.measureText(txt).width + 14, maxWidth), x = L + PW - 6;
@@ -2774,11 +2819,12 @@ function applySettings() {
   bind("#s_aguard", "autoGuard", (e) => e.checked); bind("#s_astopw", "autoStopWait", (e) => e.checked); bind("#s_uhist", "useHist", (e) => e.checked);
   [["#s_amode", "autoMode"], ["#s_asl", "autoSL"], ["#s_atrail", "autoTrail"], ["#s_atrailSteps", "autoTrailSteps"], ["#s_arev", "autoRev"], ["#s_atp", "autoTP"], ["#s_atrend", "autoTrendMin"], ["#s_alate", "autoLateSec"], ["#s_alprob", "autoLateProb"], ["#s_aguardz", "autoGuardZ"]].forEach(([i, k]) => { $(i).value = ST[k]; });
   [["#s_aguard", "autoGuard"], ["#s_astopw", "autoStopWait"], ["#s_uhist", "useHist"]].forEach(([i, k]) => { $(i).checked = ST[k] !== false; });
-  bind("#s_aminpw", "autoMinPw", (e) => clamp(parseFloat(e.value) || 0, 0, 95)); bind("#s_astake", "autoStakePct", (e) => clamp(parseFloat(e.value) || 0, 0, 50)); bind("#s_spcts", "stakePcts", (e) => e.value.replace(/[^0-9.,]/g, "")); bind("#s_sdyn", "stakeDyn", (e) => e.checked); $("#s_spcts").value = ST.stakePcts || "1,2,5,10"; $("#s_sdyn").checked = ST.stakeDyn !== false; bind("#s_ucal", "useCalib", (e) => e.checked); bind("#s_wrongCandles", "showWrongCandles", (e) => e.checked); bind("#s_showForecaster", "showForecaster", (e) => e.checked);
-  $("#s_aminpw").value = ST.autoMinPw; $("#s_astake").value = ST.autoStakePct; $("#s_ucal").checked = ST.useCalib !== false; $("#s_wrongCandles").checked = ST.showWrongCandles !== false;
+  bind("#s_aminpw", "autoMinPw", (e) => clamp(parseFloat(e.value) || 0, 0, 95)); bind("#s_astake", "autoStakePct", (e) => clamp(parseFloat(e.value) || 0, 0, 50)); bind("#s_spcts", "stakePcts", (e) => e.value.replace(/[^0-9.,]/g, "")); bind("#s_sdyn", "stakeDyn", (e) => e.checked); $("#s_spcts").value = ST.stakePcts || "1,2,5,10"; $("#s_sdyn").checked = ST.stakeDyn !== false; bind("#s_ucal", "useCalib", (e) => e.checked); bind("#s_wrongCandles", "showWrongCandles", (e) => e.checked); bind("#s_showForecaster", "showForecaster", (e) => e.checked); bind("#s_chartLabels", "chartLabels", (e) => e.value);
+  $("#s_aminpw").value = ST.autoMinPw; $("#s_astake").value = ST.autoStakePct; $("#s_ucal").checked = ST.useCalib !== false; $("#s_wrongCandles").checked = ST.showWrongCandles !== false; $("#s_chartLabels").value = ST.chartLabels || "full";
   bind("#s_wcThreshold", "wcThreshold", (e) => clamp(parseFloat(e.value) || 0.05, 0.01, 0.5));
   bind("#s_learnCandles", "learnCandles", (e) => e.checked);
   bind("#s_learnHalf", "learnHalf", (e) => clamp(parseInt(e.value, 10) || 8, 1, 50));
+  bind("#s_chartLabels", "chartLabels", (e) => e.value);
   $("#s_wcThreshold").value = ST.wcThreshold != null ? ST.wcThreshold : 0.05;
   $("#s_learnCandles").checked = ST.learnCandles !== false;
   $("#s_learnHalf").value = ST.learnHalf != null ? ST.learnHalf : 8;
