@@ -2877,7 +2877,10 @@ requestAnimationFrame(draw);
       pts.push([w.close, +w.end]);
     }
   }
-  for (const c of S.candles) { const te = c[0] + 60; if (te <= now && te < firstTick && te >= t0 - 120) pts.push([te, c[2]]); }
+  for (const c of S.candles) { const te = c[0] + 60; if (te > now || te < t0 - 120) continue;
+    // Fill gaps (app closed/backgrounded) with real candle closes instead of a straight line.
+    let nearTick = false; for (const p of S.ticks) { if (Math.abs(p[0] - te) < 90) { nearTick = true; break; } if (p[0] > te + 90) break; }
+    if (!nearTick) pts.push([te, c[2]]); }
   for (const p of S.ticks) if (p[0] >= t0 - 120) pts.push(p);
   pts.push([now, S.disp]);
   pts.sort((a, b) => a[0] - b[0]);
@@ -2940,12 +2943,12 @@ requestAnimationFrame(draw);
     }
   } else {
     g.beginPath();
-    pts.forEach(([t, p], i) => { const x = X(t), y = Y(p); i ? g.lineTo(x, y) : g.moveTo(x, y); });
+    pts.forEach(([t, p], i) => { const x = X(t), y = Y(p); (i && t - pts[i-1][0] <= 180) ? g.lineTo(x, y) : g.moveTo(x, y); });
     if (chartMode === "area") {
       const grad = g.createLinearGradient(0, T, 0, T + PH);
       grad.addColorStop(0, col); grad.addColorStop(1, "rgba(0,0,0,0)");
       const path = new Path2D();
-      pts.forEach(([t, p], i) => { const x = X(t), y = Y(p); i ? path.lineTo(x, y) : path.moveTo(x, y); });
+      pts.forEach(([t, p], i) => { const x = X(t), y = Y(p); (i && t - pts[i-1][0] <= 180) ? path.lineTo(x, y) : path.moveTo(x, y); });
       path.lineTo(X(now), T + PH); path.lineTo(X(pts[0][0]), T + PH); path.closePath();
       g.fillStyle = grad; g.globalAlpha = CC("fillAlpha", 24) / 100; g.fill(path); g.globalAlpha = 1;
     }
