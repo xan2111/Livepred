@@ -9,8 +9,8 @@
 <link rel="icon" href="icon-192.png" type="image/png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="styles.css?v=20261223a">
-<link rel="stylesheet" href="qol.css?v=20261223a">
+<link rel="stylesheet" href="styles.css?v=20261223q">
+<link rel="stylesheet" href="qol.css?v=20261223q">
 </head>
 <body>
 <div id="shell">
@@ -122,7 +122,7 @@
         <div class="card chartcard">
           <div class="chart-head">
             <div><div class="sec-t" id="chartNow">LIVE</div><div class="chart-sub" id="chartMove">&nbsp;</div></div>
-            <div class="chart-legend"><span><i class="legend-live"></i>Price</span><span><i class="legend-strike"></i>Strike</span><span id="legendPred"><i class="legend-pred"></i>Predicted candles</span></div>
+            <div class="chart-legend"><span><i class="legend-live"></i>Price</span><span><i class="legend-strike"></i>Strike</span><span id="legendPred"><i class="legend-pred"></i>Predicted candles</span><span id="legendGrades"><span class="lg-ok">✓</span> candle right · <span class="lg-bad">✗</span> candle wrong (outside tolerance) · ○ actual</span></div>
           </div>
           <canvas id="chart" role="img" aria-label="BTC price chart with strike and forecast"></canvas>
           <div class="tiny prediction-status" id="predictionStatus">Waiting for saved BTC windows…</div>
@@ -200,12 +200,30 @@
 
         <div class="card" id="autoCard">
           <div class="sec-h"><div><div class="sec-t">Auto Trader</div><div class="sec-s" id="autoSub">Off</div></div><input type="checkbox" class="sw" id="autoOn" aria-label="Auto trader on or off"></div>
+          <div id="autoQuick" class="module-keep" aria-label="Auto Trader settings"></div>
           <div id="auto"></div>
         </div>
 
         <div class="card" id="forecasterCard">
           <div class="sec-h"><div><div class="sec-t">Forecaster</div><div class="sec-s" id="fcSub">Waiting for forecast data&hellip;</div></div><div style="display:flex;align-items:center;gap:6px"><button id="fcCompareBtn" class="chip" type="button" data-fc-compare aria-pressed="false" title="Compare latest graded forecast with the actual path">Compare</button><span class="chip" id="fcChip">&mdash;</span></div></div>
           <div id="forecaster"><div class="empty">No forecast available yet</div></div>
+          <div class="tiny" id="localModelTile" style="margin-top:8px;line-height:1.5">Local model data missing · shadow</div>
+        </div>
+
+        <div class="card" id="localCard">
+          <div class="sec-h"><div><div class="sec-t">Local Model</div><div class="sec-s" id="lmSub">On-device trained model · shadow</div></div><div style="display:flex;align-items:center;gap:6px"><span class="chip a" id="lmBadge">shadow · gate 0/100</span><input type="checkbox" class="sw" id="lm_on" aria-label="Local model on or off"></div></div>
+          <div id="lmGui"><div class="empty">Waiting for live price/strike&hellip;</div></div>
+          <details id="localModelCustomize" style="margin-top:8px">
+            <summary class="tiny" style="cursor:pointer">Customize local model</summary>
+            <div class="tiny" style="line-height:1.6;margin-top:4px">
+              <label class="srow"><span>Show end band on chart</span><input type="checkbox" class="sw" id="lm_band"></label>
+              <label style="display:block">Sensitivity <span id="lm_sensVal"></span> (conservative &harr; aggressive, display only) <input type="range" id="lm_sens" min="0.7" max="1.4" step="0.05" style="width:130px;vertical-align:middle"></label>
+              <label style="display:block">Blend cap after gate unlocks <span id="lm_capVal"></span> (locked at 0 until gate passes) <input type="range" id="lm_cap" min="0" max="50" step="5" style="width:130px;vertical-align:middle"></label>
+              <label style="display:block">Min confidence to highlight edge <span id="lm_confVal"></span> <input type="range" id="lm_conf" min="50" max="95" step="5" style="width:130px;vertical-align:middle"></label>
+              <div id="lm_info"></div>
+              <button type="button" class="btn-sec" id="lm_reset" style="padding:4px 9px;font-size:12px;margin-top:4px">Reset grading history</button>
+            </div>
+          </details>
         </div>
 
         <div class="card" id="patCard">
@@ -235,6 +253,46 @@
             <div class="set-g">Data feeds</div>
             <label class="srow"><span>Kalshi support feed<small>Optional = use Kalshi when reachable, otherwise Coinbase/model keeps the app running. Required = wait for fresh Kalshi quotes before buying. Off = Coinbase/model only.</small></span>
               <select id="s_kalshiMode"><option value="optional">Optional support (default)</option><option value="required">Required for buys</option><option value="off">Off</option></select></label>
+            <div class="qp-box" id="qpBox">
+              <div class="qp-head"><span>Quote proxy<small>Move public Kalshi quotes off Cloudflare — saves ~5.7k Worker invocations/day. Real-money/live routes never use this.</small></span></div>
+              <div class="qp-seg" role="radiogroup" aria-label="Quote proxy choice">
+                <button type="button" role="radio" data-qpmode="off">Off<small>Cloudflare</small></button>
+                <button type="button" role="radio" data-qpmode="supabase">Supabase<small>Free cloud</small></button>
+                <button type="button" role="radio" data-qpmode="home">Home WiFi<small>Tablet / PC</small></button>
+              </div>
+              <div class="qp-panel" data-qppanel="off">
+                <p class="qp-note">Quotes go through your Cloudflare Worker, as before (~7.3k invocations/day with the app open). Pick Supabase or Home WiFi to cut that to ~1.7k/day.</p>
+              </div>
+              <div class="qp-panel" data-qppanel="supabase" hidden>
+                <details class="qp-steps"><summary>Setup steps (free, ~5 min)</summary>
+                  <ol>
+                    <li>Create a free project at <b>supabase.com</b> (no card).</li>
+                    <li>Open <b>Edge Functions → New function</b>, name it <code>kalshi-quote-proxy</code>.</li>
+                    <li>Paste in the whole <code>kalshi-quote-proxy-supabase.ts</code> file you received, then <b>Deploy</b>.</li>
+                    <li>In the function settings, turn <b>OFF</b> “Verify JWT”.</li>
+                    <li>Copy the function URL, paste it below, then tap <b>Test</b>.</li>
+                  </ol>
+                  <p class="qp-note">Free plan = 500k invocations/month; quotes use ~170k/month per device. Full guide: <code>QUOTE-PROXY-SETUP.md</code>.</p>
+                </details>
+              </div>
+              <div class="qp-panel" data-qppanel="home" hidden>
+                <details class="qp-steps"><summary>Setup steps (your tablet/PC, screen can stay off)</summary>
+                  <ol>
+                    <li>Tablet: install <b>Termux from F-Droid</b> (not Play Store), run <code>pkg install python</code>, copy over <code>kalshi-quote-proxy-home.py</code>.</li>
+                    <li>Keep the tablet <b>plugged in</b>. Battery → <b>Unrestricted</b> for Termux + Tailscale; WiFi sleep policy → <b>Always</b>.</li>
+                    <li>In Termux run <code>termux-wake-lock</code>, then <code>python3 ~/kalshi-quote-proxy-home.py</code>. Screen off/locked is fine.</li>
+                    <li>Install <b>Tailscale</b> (free), enable MagicDNS + HTTPS + Funnel, run <code>tailscale funnel --bg 8787</code>.</li>
+                    <li>Paste the <code>https://…ts.net</code> URL below, then tap <b>Test</b>. PC/Pi: same two commands, no wake-lock needed.</li>
+                  </ol>
+                  <p class="qp-note">No invocation limit — it's your WiFi. If the tablet sleeps, quotes fall back to Cloudflare automatically. Full guide: <code>HOME-PROXY-SETUP.md</code>.</p>
+                </details>
+              </div>
+              <div class="qp-urlrow" id="qpUrlRow">
+                <input type="url" id="s_quoteProxyUrl" placeholder="https://your-project.supabase.co/functions/v1/kalshi-quote-proxy" autocomplete="off" spellcheck="false" aria-label="Quote proxy URL">
+                <button type="button" class="btn2" id="s_qpTest">Test</button>
+              </div>
+              <div class="qp-result tiny" id="s_qpResult" aria-live="polite"></div>
+            </div>
             <div class="set-g">Modules</div>
             <label class="srow"><span>Call Maker<small>Win odds and hold vs scalp EV</small></span><input type="checkbox" class="sw" id="s_calls"></label>
             <label class="srow"><span>Entry &amp; Exit Teller<small>GO / WAIT / STAY OUT verdicts</small></span><input type="checkbox" class="sw" id="s_tell"></label>
@@ -245,6 +303,12 @@
             <label class="srow"><span>Trade Coach<small>Plain-English window explanation</small></span><input type="checkbox" class="sw" id="s_showCoach"></label>
             <label class="srow"><span>AI Prediction Advisor<small>Optional external model card</small></span><input type="checkbox" class="sw" id="s_showAI"></label>
             <label class="srow"><span>Forecaster<small>Live forecast, candle accuracy and learned corrections</small></span><input type="checkbox" class="sw" id="s_showForecaster"></label>
+            <label class="srow"><span>Local model (shadow)<small>On-device trained model tile + grading. Shadow only: never affects trades</small></span><input type="checkbox" class="sw" id="s_localModel"></label>
+            <label class="srow"><span>Local model sensitivity <b id="s_localModelSensVal"></b><small>Conservative ↔ aggressive. Displayed probability only — grading/gate use raw</small></span><input type="range" id="s_localModelSens" min="0.7" max="1.4" step="0.05"></label>
+            <label class="srow"><span>Local model blend cap <b id="s_localModelCapVal"></b><small>Applies only after shadow gate unlocks (beats model + quote over 100). Locked at 0 until then</small></span><input type="range" id="s_localModelCap" min="0" max="50" step="5"></label>
+            <label class="srow"><span>Local model min confidence <b id="s_localModelConfVal"></b><small>Highlight edge vs quote only at/above this confidence</small></span><input type="range" id="s_localModelConf" min="50" max="95" step="5"></label>
+            <div class="tiny" id="s_localModelInfo" style="margin:4px 0"></div>
+            <button class="btn2" id="s_localModelReset" type="button">Reset local model grading history</button>
             <label class="srow"><span>Compact module cards<small>Tighter padding in the side panel</small></span><input type="checkbox" class="sw" id="s_compactMod"></label>
             <label class="srow"><span>Start modules collapsed<small>New sessions open modules folded</small></span><input type="checkbox" class="sw" id="s_startCollapsed"></label>
             <div style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 10px">
@@ -253,6 +317,10 @@
               <button class="btn2" id="s_modExpandAll" type="button">Expand all</button>
               <button class="btn2" id="s_modCollapseAll" type="button">Collapse all</button>
             </div>
+
+            <div class="set-g">Paper fills</div>
+            <label class="srow"><span>Realistic fills<small>Buy ask + slippage, sell bid − slippage, fees both sides, integer contracts, spread/depth caps, stale quotes blocked (auto) or simulated (manual). Off = legacy optimistic fills</small></span><input type="checkbox" class="sw" id="s_realisticFills"></label>
+            <label class="srow"><span>Slippage (¢)<small>Added to buys, subtracted from sells. +1¢ extra in last 2 minutes</small></span><input type="number" id="s_slipC" min="0" max="5" step="1"></label>
 
             <div class="set-g">Signals</div>
             <label class="srow"><span>Minimum edge<small>Cents per contract needed for GO</small></span><input type="number" id="s_edge" min="0.5" max="15" step="0.5"></label>
@@ -270,6 +338,8 @@
             <label class="srow"><span>Trade cooldown<small>Master toggle for auto-entry cooldown and loss-streak cooldown</small></span><input type="checkbox" class="sw" id="s_tradeCooldownOn"></label>
             <label class="srow"><span>Auto cooldown (sec)<small>Minimum seconds between auto entries</small></span><input type="number" id="s_acool" min="0" max="300" step="1"></label>
             <label class="srow"><span>Auto minimum time left (sec)<small>Do not open auto bets below this many seconds</small></span><input type="number" id="s_amin" min="10" max="300" step="5"></label>
+            <label class="srow"><span>Entry timing<small>Early probes 40% stake in the first 6m only on bigger edge and adds if it persists; Balanced waits out noisy first 3m unless edge is large; Late enters in last 6m. Backtest: earlier alone was not more profitable — edge vs quote pays. Caps/min edge unchanged.</small></span><select id="s_autoTiming"><option value="early">Early (probe + add)</option><option value="balanced">Balanced (default)</option><option value="late">Late (last 6m)</option></select></label>
+            <label class="srow"><span>Min-time guard (sec)<small>No new auto entries inside this many seconds of close</small></span><input id="s_autoMinLeftGuard" type="number" min="10" max="300" step="5"></label>
             <label class="srow"><span>Auto mode<small>How auto bets are placed and closed</small></span><select id="s_amode"><option value="signal">Signal picks (scalp or hold)</option><option value="scalp">Scalp only</option><option value="hold">Hold to the close</option><option value="trend">Trend follow (hold)</option><option value="late">Late entry (hold)</option><option value="free">Paper free-fire (no entry conditions)</option></select></label>
             <label class="srow"><span>Free-fire side<small>Paper free-fire mode only</small></span><select id="s_freeside"><option value="lean">Model lean</option><option value="best">Best price</option><option value="random">Random</option></select></label>
             <label class="srow"><span>Free-fire start (sec into window)<small>0 = bet right away</small></span><input type="number" id="s_freedelay" min="0" max="800" step="10"></label>
@@ -287,6 +357,11 @@
             <label class="srow"><span>After a stop-out, wait for next window<small>Stops auto re-entering the same window</small></span><input type="checkbox" class="sw" id="s_astopw"></label>
             <label class="srow"><span>Preset<small>Loads a bundle of auto trader settings</small></span><select id="s_apreset"><option value="">Choose…</option><option value="conservative">Conservative</option><option value="balanced">Balanced (defaults)</option><option value="aggressive">Aggressive</option><option value="ultra-conservative">Ultra-conservative</option><option value="quick-scalp">Quick scalp</option></select></label>
             <label class="srow"><span>Min win chance (%)<small>Skip entries below this model probability. 0 = off</small></span><input type="number" id="s_aminpw" min="0" max="95" step="1"></label>
+            <label class="srow"><span>AI gate for auto trader<small>Confirm/required wait for a fresh agreeing AI call; veto only blocks strong disagreement. AI never overrides edge, caps, or kill switch</small></span><select id="s_autoAiMode"><option value="off">Off</option><option value="confirm">AI confirm</option><option value="veto">AI veto only</option><option value="required">AI required</option></select></label>
+            <label class="srow"><span>AI veto confidence (%)<small>Veto mode blocks only at or above this AI confidence</small></span><input type="number" id="s_autoAiConf" min="0" max="100" step="5"></label>
+            <label class="srow"><span>Pause AI gate if AI accuracy is poor<small>Uses graded AI memory; auto trader falls back to model-only</small></span><input type="checkbox" class="sw" id="s_autoAiAccGate"></label>
+            <label class="srow"><span>AI accuracy floor (%)</span><input type="number" id="s_autoAiAccMin" min="0" max="100" step="5"></label>
+            <label class="srow"><span>AI accuracy sample<small>Graded calls needed before the floor applies</small></span><input type="number" id="s_autoAiAccN" min="1" max="50" step="1"></label>
             <label class="srow"><span>Stake as % of balance<small>Auto bets only. 0 = use the Stake box</small></span><input type="number" id="s_astake" min="0" max="50" step="0.5"></label>
             <label class="srow"><span>Wallet-based stake buttons<small>Button amounts follow your balance</small></span><input type="checkbox" class="sw" id="s_sdyn"></label>
             <label class="srow"><span>Stake button percentages<small>Percent of balance, comma separated</small></span><input type="text" id="s_spcts" placeholder="1,2,5,10"></label>
@@ -317,6 +392,7 @@
             <label class="srow"><span>Show PUMP / DUMP / CALM badge</span><input type="checkbox" class="sw" id="s_showMom"></label>
             <label class="srow"><span>Auto skips against pump/dump</span><input type="checkbox" class="sw" id="s_autoMomBlock"></label>
             <label class="srow"><span>Ghost forecast line<small>Dotted path + bands into next window</small></span><input type="checkbox" class="sw" id="s_ghost"></label>
+            <label class="srow"><span>Local model end dot + band<small>Shadow model q10–q90 band and end dot at window close</small></span><input type="checkbox" class="sw" id="s_localModelOverlay"></label>
             <label class="srow"><span>Zoom to fit forecast bands</span><input type="checkbox" class="sw" id="s_ghostFit"></label>
             <details class="set-cat">
               <summary>Forecast settings</summary>
@@ -332,6 +408,7 @@
             </details>
             <label class="srow"><span>Chart labels<small>Control overlay text density</small></span><select id="s_chartLabels"><option value="full">Full</option><option value="minimal">Minimal</option><option value="off">Off</option></select></label>
             <label class="srow"><span>Show wrong candles<small>Toggle to display per-minute wrong count</small></span><input type="checkbox" class="sw" id="s_wrongCandles"></label>
+            <label class="srow"><span>Show forecast grades<small>✓/✗ markers + actual dot on each graded forecast candle (Window view)</small></span><input type="checkbox" class="sw" id="s_forecastGrades"></label>
             <label class="srow"><span>Minutes of next window to show<small>1 to 15</small></span><input type="number" id="s_ghostMin" min="1" max="15" step="1"></label>
             <label class="srow"><span>Show crosshair on hover</span><input type="checkbox" class="sw" id="s_crosshair"></label>
             <label class="srow"><span>Show window shading<small>Tint between open and close</small></span><input type="checkbox" class="sw" id="s_winShade"></label>
@@ -411,6 +488,7 @@
             <label class="srow"><span>Reduce motion<small>Less animation on chips and toasts</small></span><input type="checkbox" class="sw" id="s_reduceMotion"></label>
 
             <div class="set-g">Recorder</div>
+            <label class="srow"><span>Cloud recorder sync (Worker)<small>Pull windows/ticks from the Cloudflare recorder. Off by default in the app — local recording + sync covers it, no rate-limit popups.</small></span><input type="checkbox" class="sw" id="s_cloudRec"></label>
             <label class="srow"><span>Recording<small>Cloud recorder logs prices and windows while the app is closed</small></span><input type="checkbox" class="sw" id="s_rec"></label>
             <label class="srow"><span>Use saved windows in predictions<small>Blends past window results into volatility and the starting odds</small></span><input type="checkbox" class="sw" id="s_uhist"></label>
             <div class="tiny" id="s_hstat" style="margin:0 2px 8px"></div>
@@ -419,6 +497,7 @@
             <div style="display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 10px"><button class="btn2" id="s_mtrain" type="button">Train now</button><button class="btn2" id="s_mrw" type="button">Reset windows</button><button class="btn2" id="s_mrc" type="button">Reset calibration</button><button class="btn2" id="s_mrp" type="button">Reset patterns</button><button class="btn2" id="s_mra" type="button">Reset all memory</button></div>
             <label class="srow"><span>Access token<small>The TOKEN secret you set in Cloudflare</small></span><input type="password" id="s_rtok" class="field" autocomplete="off"></label>
             <div class="tiny" id="s_rstat">&mdash;</div>
+            <div style="margin:4px 0 10px"><button class="btn2" id="s_rsync" type="button">Sync cloud recorder windows</button></div>
             <div class="set-g">Background trader (runs while app is closed)</div>
             <label class="srow"><span>Background paper trader<small>Cloudflare Worker cron checks every minute and paper-trades in D1. Turn browser Auto Trader off to avoid double trading.</small></span><input type="checkbox" class="sw" id="s_bgOn"></label>
             <div class="tiny" id="s_bgStat" style="margin:0 2px 8px">Not checked yet. Needs access token above.</div>
@@ -428,7 +507,6 @@
             <label class="srow"><span>Link paper balance to Kalshi balance<small>On Check connection, paper cash is set to your real Kalshi cash (only when no paper positions are open). Paper P&amp;L history is kept.</small></span><input type="checkbox" class="sw" id="s_klink"></label>
             <div class="tiny" id="s_kstat" style="margin:0 2px 8px">Not checked yet</div>
             <div style="display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 10px"><button class="btn2" data-modal="modalKalshi" type="button">Configure Kalshi API</button><button class="btn2" id="s_kcheck" type="button">Check connection</button><button class="btn2" id="s_kkill" type="button">Kill switch: stop all orders</button></div>
-            <div><button class="btn2" id="s_rsync" type="button">Sync recorded windows</button></div>
 
             <div class="set-g">Data</div>
             <div>
@@ -510,7 +588,7 @@
     <div class="card"><div class="sec-h"><div><div class="sec-t">Saved Windows Export</div><div class="sec-s">Download every recorded 15-minute window (strike, end, outcome, minute path) for analysis or backup. No keys included.</div></div></div>
     <div class="qol-bar"><button type="button" onclick="window.__lpExportWindows&&window.__lpExportWindows('json')">Export saved windows (JSON)</button><button type="button" onclick="window.__lpExportWindows&&window.__lpExportWindows('csv')">Export saved windows (CSV)</button>
     <label class="btn-sec" style="cursor:pointer">Import saved windows<input type="file" accept=".json,.csv,application/json,text/csv" hidden onchange="window.__lpImportWindows&&window.__lpImportWindows(this.files[0]);this.value=''"></label>
-    <button type="button" onclick="var b=document.querySelector('#s_rsync');if(b)b.click();else alert('Set recorder access token in Settings first')">Sync recorded windows now</button></div>
+    <button type="button" onclick="var b=document.querySelector('#s_rsync');if(b)b.click();else alert('Set recorder access token in Settings first')">Sync cloud recorder windows now</button></div>
     <div class="tiny">Import merges by window close time — duplicates are skipped, better paths win. Sync pulls windows your Cloudflare recorder saved while the app was closed (needs access token).</div></div>
     <div class="card">
       <div class="sec-h">
@@ -595,6 +673,7 @@
 
   <!-- ==================== VIEW 5: ACCOUNT & SOLO WORKSPACE ==================== -->
   <section id="view-account" class="view">
+    <div class="card" id="perfSummary" style="margin-bottom:12px"></div>
     <div class="acc-grid">
       <div class="card" style="display:flex;flex-direction:column;gap:14px">
         <div style="display:flex;gap:12px;align-items:center">
@@ -707,7 +786,8 @@
 <div class="modal-bg" id="modalKalshi">
   <div class="modal">
     <div class="m-head"><h3>Kalshi Live API</h3><button class="m-close" data-close="modalKalshi">&times;</button></div>
-    <div class="tiny"><b>Real money.</b> Production endpoint <code>https://external-api.kalshi.com/trade-api/v2</code>. Safest: set <code>KALSHI_KEY_ID</code> and <code>KALSHI_PRIVATE_KEY</code> as Cloudflare Worker secrets and leave key fields blank. If you paste keys here, they are sent to your own Worker and stored in D1 (protected by your access token) so the Worker can sign orders. Never send keys to Muse or include them in backups.</div>
+    <div class="tiny"><b>Real money.</b> Production endpoint <code>https://external-api.kalshi.com/trade-api/v2</code>. In the Android app, Save stores the key in secure device storage (Android Keystore-wrapped; never returned to the page, never exported) and orders sign directly on-device. On web, keys go to your own Worker/D1 or Worker secrets. Never send keys to Muse or include them in backups.</div>
+    <div class="tiny" id="kRouteStat" style="margin:4px 0">Kalshi API route: checking…</div>
     <label class="tiny" for="kKeyId">API Key ID</label>
     <input id="kKeyId" class="field" type="text" autocomplete="off" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" style="max-width:none">
     <label class="tiny" for="kPriv">Private key (PEM)</label>
@@ -718,6 +798,7 @@
     <label class="srow" style="border-top:0;padding:4px 0"><span>Enable live mirror<small>Still blocked while kill switch is on</small></span><input type="checkbox" class="sw" id="kMirror"></label>
     <div class="tiny" id="kCfgStat" style="margin-top:6px">Not saved yet. Access token in Settings is required.</div>
     <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px;flex-wrap:wrap">
+      <button class="btn-sec" id="kMoveBtn" type="button">Move key to secure device storage</button>
       <button class="btn-sec" id="kClearBtn" type="button">Clear saved key</button>
       <button class="btn-sec" data-close="modalKalshi" type="button">Cancel</button>
       <button class="btn-pri" id="kSaveBtn" type="button">Save</button>
@@ -727,8 +808,11 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=20261223a"></script>
-<script src="qol.js?v=20261223a"></script>
+<script src="native-bridge.js?v=20261223q"></script>
+<script src="local-model-data.js?v=20261223q"></script>
+<script src="app.js?v=20261223q"></script>
+<script src="qol.js?v=20261223q"></script>
+<script src="local-model.js?v=20261223q"></script>
 <script>
 /* Modules panel show/hide (tablet and up) */
 (function () {

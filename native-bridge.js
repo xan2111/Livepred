@@ -1,0 +1,1659 @@
+/* Livepred native bridge, v2.4.
+   Loaded BEFORE app.js (script tag in BOTH web + Android index.html; the
+   web copy no-ops/hides on known web hosts so tree syncs cannot drop it).
+   v1.5 bug (root cause): index.html had NO native-bridge.js script tag at
+   all -- a web->Android tree sync overwrote it, so this file shipped in
+   the APK but never ran: no toggle, no direct quotes, no windows file.
+   v1.6: the diagnostic box renders in any plausible app context even if
+   detection fails, init steps are isolated, and the APK build asserts
+   the script tag exists before app.js.
+   v1.1 bug: native detection ran exactly once at script load. If Capacitor's
+   injected JS had not landed yet (or isNativePlatform() was not ready), the
+   bridge silently returned forever: no screen-off toggle, no direct quotes.
+   v1.2: a pass-through fetch wrapper is installed immediately (so app.js
+   captures it and late detection still routes correctly), detection retries
+   for ~10s accepting several signals, the toggle re-inserts itself if the
+   settings DOM is re-rendered, diagnostics are shown instead of silence, and
+   saved windows are persisted to an app-private file on the device (atomic
+   write + backup in the native plugin), restored/merged on start and
+   autosaved on change — not only in WebView IndexedDB.
+   On the real web this stays a no-op: the wrapper passes every call through
+   untouched and no UI is added.
+   In the Capacitor app:
+   - Public Kalshi quote GETs (/api/kalshi/*, allowlisted paths only) go
+     DIRECT to Kalshi via CapacitorHttp (no CORS), falling back to the
+     Cloudflare Worker route on failure. Signed/live routes never direct.
+   - Other /api/* calls (sync, AI fallback, signed live orders) are
+     rewritten to the deployed Worker origin, since relative /api does
+     not exist inside the app.
+   - AI Ask tries the configured provider directly first (app.js hook),
+     then the Worker proxy.
+   - Recorder foreground-service toggle + tick merge on resume. */
+(function () {
+  "use strict";
+  var VERSION = "2.4";
+  var BOOT_AT = Date.now();
+  var WORKER_BASE = "https://livepred.gokublueslayerio.workers.dev";
+  var KALSHI_BASE = "https://external-api.kalshi.com/trade-api/v2";
+  var state = {
+    native: false, route: "web", lastErr: "", recorder: null, lastMerge: null,
+    version: VERSION, detectedVia: "", pluginReady: false, recorderOn: null,
+    windowsSaved: null, windowsSavedAt: null, windowsRestored: null,
+    recorderResponds: false, initErrors: [], detectionExpired: false
+  };
+  window.__lpNative = state;
+
+  function later(fn, ms) {
+    var t = setTimeout(fn, ms);
+    if (t && typeof t.unref === "function") t.unref();
+    return t;
+  }
+  function every(fn, ms) {
+    var t = setInterval(fn, ms);
+    if (t && typeof t.unref === "function") t.unref();
+    return t;
+  }
+
+  // ---- Native detection (multiple signals, retried) ----
+  function detect() {
+    var cap = null;
+    try { cap = window.Capacitor || null; } catch (e) {}
+    if (cap) {
+      try {
+        if (typeof cap.isNativePlatform === "function" && cap.isNativePlatform()) return "isNativePlatform";
+      } catch (e) {}
+      try {
+        var p = typeof cap.getPlatform === "function" ? cap.getPlatform() : "";
+        if (p === "android" || p === "ios") return "getPlatform:" + p;
+      } catch (e) {}
+      try {
+        if (cap.Plugins && cap.Plugins.LivepredRecorder) return "recorder-plugin";
+      } catch (e) {}
+    }
+    try {
+      var loc = window.location || {};
+      if (loc.protocol === "capacitor:") return "capacitor-origin";
+      // Capacitor Android serves the app from https://localhost (androidScheme
+      // https, default hostname localhost). This fires even if Capacitor's JS
+      // injection failed entirely, so the toggle + diagnostics still appear.
+      if (loc.protocol === "https:" && loc.hostname === "localhost") return "localhost-origin";
+    } catch (e) {}
+    try {
+      if (cap && cap.Plugins && (cap.Plugins.App || cap.Plugins.SplashScreen || cap.Plugins.CapacitorHttp)) {
+        return "capacitor-plugins";
+      }
+    } catch (e) {}
+    return "";
+  }
+  state.detect = detect;
+
+  function originHost() {
+    try { return (window.location && window.location.hostname) || ""; } catch (e) { return ""; }
+  }
+  function originText() {
+    try {
+      var l = window.location || {};
+      return (l.protocol || "?") + "//" + (l.hostname || "?") + (l.port ? ":" + l.port : "");
+    } catch (e) { return "unknown"; }
+  }
+  // Hosts that are definitely the plain web build: never show the native
+  // box there (unless Capacitor signals prove it is really the app).
+  function knownWebHost() {
+    var h = originHost();
+    if (/\.workers\.dev$/i.test(h) || /\.github\.io$/i.test(h)) return true;
+    // localhost WITH a dev port (vite/python http.server) is web dev;
+    // bare https://localhost (no port) is Capacitor Android.
+    try {
+      var l = window.location || {};
+      if ((h === "localhost" || h === "127.0.0.1") && l.port) return true;
+    } catch (e) {}
+    return false;
+  }
+  // Contexts where this might be the Android app: render the diagnostic
+  // box even if every Capacitor signal fails, so failure is visible in a
+  // screenshot instead of silently absent (the v1.1-v1.5 bug).
+  function plausibleAppContext() {
+    try { if (window.Capacitor) return true; } catch (e) {}
+    try {
+      var l = window.location || {};
+      if (l.protocol === "capacitor:" || l.protocol === "file:") return true;
+      if (l.hostname === "localhost" && !l.port) return true;
+    } catch (e) {}
+    try {
+      var ua = (window.navigator && window.navigator.userAgent) || "";
+      if (/;\s*wv\)/i.test(ua)) return true; // Android WebView marker
+      if (/Android/i.test(ua) && /Version\//i.test(ua)) return true;
+    } catch (e) {}
+    return false;
+  }
+  function shouldShowBox() {
+    if (state.native) return true;
+    if (knownWebHost()) return false;
+    // Plausible app context, or an unknown host we cannot prove is web:
+    // show diagnostics. Known web hosts above are the only silent case.
+    return true;
+  }
+  state.knownWebHost = knownWebHost;
+  state.plausibleAppContext = plausibleAppContext;
+  state.shouldShowBox = shouldShowBox;
+  state.originText = originText;
+
+  function plugin(name) {
+    try {
+      var cap = window.Capacitor;
+      return (cap && cap.Plugins && cap.Plugins[name]) || null;
+    } catch (e) { return null; }
+  }
+  state.plugin = plugin;
+
+  // v1.3 bug: Capacitor's own bridge JS (assets/native-bridge.js in the APK,
+  // which defines Capacitor.nativePromise) was missing from the manual build,
+  // so every plugin proxy threw "w.Capacitor.nativePromise is not a function"
+  // SYNCHRONOUSLY — and the sync throw killed the Worker fallback too.
+  // v1.4 ships that asset (build script asserts it) AND every plugin call
+  // here is wrapped so a sync throw becomes a rejection callers can catch.
+  function bridgeOk() {
+    try {
+      var cap = window.Capacitor;
+      return !!(cap && typeof cap.nativePromise === "function");
+    } catch (e) { return false; }
+  }
+  state.bridgeOk = bridgeOk;
+  function callPlugin(obj, method, args) {
+    try {
+      if (!obj || typeof obj[method] !== "function") {
+        return Promise.reject(new Error("plugin method unavailable: " + method));
+      }
+      return Promise.resolve(obj[method](args));
+    } catch (e) {
+      return Promise.reject(e);
+    }
+  }
+  state.callPlugin = callPlugin;
+  function plainErr(e) {
+    var m = (e && e.message) || String(e || "");
+    if (/nativePromise|Capacitor|is not a function/i.test(m)) return "app connection hiccup — update the app if it persists";
+    return m || "unknown error";
+  }
+  state.plainErr = plainErr;
+  // v1.9: pending = ticks AFTER merged-through only. Native count can lie
+  // if an older build never persisted mergedThrough (Capacitor getLong
+  // dropped JS numbers); JS knows what it merged, so reconcile here.
+  function pendingTicksOf(rec) {
+    if (!rec) return 0;
+    var through = Math.max(+rec.mergedThrough || 0,
+      (state.lastMerge && +state.lastMerge.through) || 0);
+    try { through = Math.max(through, +localStorage.getItem("lp_merged_through") || 0); } catch (e) {}
+    var lastAt = +rec.lastAt || 0;
+    if (through > 0 && lastAt > 0 && through >= lastAt) return 0;
+    var native = rec.pendingTicks != null ? +rec.pendingTicks : null;
+    if (through > 0 && lastAt > through) {
+      var est = Math.ceil((lastAt - through) / 20) + 1;
+      return native != null ? Math.min(native, est) : est;
+    }
+    return native != null ? native : 0;
+  }
+  state.pendingTicksOf = pendingTicksOf;
+
+  // Same allowlist as the Worker/proxy: only public KXBTC15M market reads.
+  function kalshiDirectUrl(apiUrl) {
+    var rest = String(apiUrl).slice("/api/kalshi".length); // "/markets?..." or "/markets/<ticker>"
+    var q = rest.indexOf("?");
+    var path = q >= 0 ? rest.slice(0, q) : rest;
+    var params = new URLSearchParams(q >= 0 ? rest.slice(q + 1) : "");
+    if (path === "/markets") {
+      var series = params.get("series_ticker") || "KXBTC15M";
+      var status = params.get("status") || "open";
+      if (series !== "KXBTC15M" || ["open", "closed", "settled"].indexOf(status) < 0) return null;
+      var limit = Math.max(1, Math.min(10, parseInt(params.get("limit") || "2", 10) || 2));
+      return KALSHI_BASE + "/markets?series_ticker=KXBTC15M&status=" + status + "&limit=" + limit;
+    }
+    var m = path.match(/^\/markets\/(KXBTC15M-[A-Za-z0-9-]+)$/);
+    if (m) return KALSHI_BASE + "/markets/" + encodeURIComponent(m[1]);
+    return null;
+  }
+  state.kalshiDirectUrl = kalshiDirectUrl; // exposed for tests
+  state.workerBase = WORKER_BASE;
+
+  // ---- Transport ----
+  var realFetch = window.fetch.bind(window);
+
+  function headersToObject(h) {
+    var out = {};
+    if (!h) return out;
+    try {
+      if (typeof h.forEach === "function") { h.forEach(function (v, k) { out[k] = v; }); return out; }
+    } catch (e) {}
+    if (Array.isArray(h)) { h.forEach(function (pair) { if (pair && pair[0]) out[pair[0]] = pair[1]; }); return out; }
+    Object.keys(h).forEach(function (k) { out[k] = h[k]; });
+    return out;
+  }
+
+  // Native HTTP via CapacitorHttp plugin (bypasses WebView CORS even when the
+  // fetch patch was captured before Capacitor injected its own). Returns a
+  // fetch Response, or null when the plugin is unavailable.
+  function nativeHttp(url, opts) {
+    var http = plugin("CapacitorHttp");
+    if (!http || typeof http.request !== "function" || !bridgeOk()) return Promise.resolve(null);
+    opts = opts || {};
+    var data = opts.body;
+    if (typeof data === "string" && data) {
+      try { data = JSON.parse(data); } catch (e) { /* keep raw string */ }
+    }
+    return callPlugin(http, "request", {
+      url: url,
+      method: (opts.method || "GET").toUpperCase(),
+      headers: headersToObject(opts.headers),
+      data: data == null ? undefined : data,
+      connectTimeout: 15000,
+      readTimeout: 20000
+    }).then(function (res) {
+      var body = res && res.data != null ? res.data : "";
+      if (typeof body !== "string") body = JSON.stringify(body);
+      var status = (res && res.status) || 200;
+      var init = { status: status, headers: (res && res.headers) || {} };
+      if (status === 204 || status === 304) return new Response(null, init);
+      return new Response(body, init);
+    });
+  }
+
+  function transport(url, opts, plainFallback) {
+    // Native HTTP first when available; plain fetch as fallback. A sync
+    // throw from either layer must still reach the fallback (v1.3 bug).
+    var first;
+    try { first = nativeHttp(url, opts); }
+    catch (e) { first = Promise.resolve(null); }
+    return Promise.resolve(first).then(function (r) {
+      if (r) return r;
+      if (plainFallback === false) throw new Error("native HTTP unavailable");
+      return realFetch(url, opts);
+    }, function (e) {
+      if (plainFallback === false) throw e;
+      return realFetch(url, opts);
+    });
+  }
+  state.transport = transport;
+
+  // Installed immediately, before app.js captures fetch. Until native is
+  // detected this is a pure pass-through, so web behavior is unchanged; once
+  // detected (even seconds later) subsequent polls route direct.
+  window.fetch = async function (input, opts) {
+    if (!state.native) return realFetch(input, opts);
+    var url = String((input && input.url) || input);
+    var method = ((opts && opts.method) || (input && input.method) || "GET").toUpperCase();
+    if (url.indexOf("/api/kalshi/") === 0 && method === "GET") {
+      var direct = bridgeOk() ? kalshiDirectUrl(url) : null; // no native HTTP -> Worker, plain fetch would CORS-fail
+      if (direct) {
+        try {
+          var r = await transport(direct, { method: "GET", headers: { "Accept": "application/json" } }, false);
+          if (r.status === 404 || r.status === 429 || r.status >= 500) throw new Error("Kalshi direct HTTP " + r.status);
+          if (state.route !== "direct") { state.route = "direct"; updateStatusLine(); }
+          state.lastErr = "";
+          return r;
+        } catch (e) {
+          state.route = "fallback"; state.lastErr = (e && e.message) || "direct unreachable";
+          updateStatusLine();
+          // fall through to the Worker route for this same request
+        }
+      }
+    }
+    if (url.indexOf("/api/") === 0) {
+      if (url.indexOf("/api/klive/kill") !== 0 && window.__lpQuotaUntil &&
+          Date.now() < window.__lpQuotaUntil) {
+        return new Response(JSON.stringify({error: "Cloudflare limit — running local-only, retrying later"}),
+          {status: 429, headers: {"Content-Type": "application/json"}});
+      }
+      // No relative /api inside the app: send to the deployed Worker.
+      // Signed/live routes only ever take this path, never direct, and are
+      // never auto-retried (a retry could double-place an order).
+      try {
+        return await transport(WORKER_BASE + url, opts);
+      } catch (e) {
+        if (method === "GET") return realFetch(WORKER_BASE + url, opts);
+        throw e;
+      }
+    }
+    if (/^https:\/\//i.test(url) && method !== "GET" &&
+        url.indexOf(WORKER_BASE) !== 0 && url.indexOf("api.exchange.coinbase.com") < 0) {
+      // AI provider / webhook POSTs: native HTTP avoids WebView CORS.
+      return transport(url, opts);
+    }
+    return realFetch(input, opts);
+  };
+
+  // ---- Saved windows: durable on-device file (native plugin storage) ----
+  var windowsSaveTimer = null, windowsSaving = false, windowsDirty = false;
+  var windowsRestored = false, windowsRestoreTries = 0;
+
+  function windowsStatusText() {
+    var sync = state.windowsSync;
+    if (sync && sync.at) {
+      var t = new Date(sync.at);
+      var hhmm = ("0" + t.getHours()).slice(-2) + ":" + ("0" + t.getMinutes()).slice(-2);
+      return "Windows sync: " + sync.total + " windows · last synced " + hhmm +
+        " · device file " + sync.device + " · app " + sync.app +
+        (sync.pendingTicks ? " · pending merge " + sync.pendingTicks + " ticks" : " · all merged") +
+        (sync.error ? " · error: " + sync.error : "");
+    }
+    if (state.windowsSaved == null) return "Windows sync: checking…";
+    return "Windows sync: " + state.windowsSaved + " windows on device file";
+  }
+  state.windowsStatusText = windowsStatusText;
+
+  function updateWindowsLine() {
+    try {
+      var el = document.querySelector("#lpNativeWindowsStatus");
+      if (el) el.textContent = windowsStatusText();
+    } catch (e) {}
+    updateStatusLine();
+  }
+
+  function saveWindowsNow() {
+    var rec = plugin("LivepredRecorder");
+    if (!state.native || !rec || typeof rec.saveWindows !== "function" ||
+        typeof window.__lpWindowsSnapshot !== "function") return Promise.resolve(null);
+    if (windowsSaving) { windowsDirty = true; return Promise.resolve(null); }
+    var snap;
+    try { snap = window.__lpWindowsSnapshot(); } catch (e) { return Promise.resolve(null); }
+    if (!snap || !Array.isArray(snap.windows)) return Promise.resolve(null);
+    windowsSaving = true;
+    return callPlugin(rec, "saveWindows", { json: JSON.stringify(snap) }).then(function (res) {
+      state.windowsSaved = res && res.count != null ? res.count : snap.windows.length;
+      state.windowsSavedAt = res && res.savedAt ? res.savedAt : Date.now();
+      updateWindowsLine();
+      return res;
+    }).catch(function () { return null; }).then(function (res) {
+      windowsSaving = false;
+      if (windowsDirty) { windowsDirty = false; scheduleWindowsSave(500); }
+      return res;
+    });
+  }
+  state.saveWindowsNow = saveWindowsNow;
+
+  function scheduleWindowsSave(delayMs) {
+    if (!state.native) return;
+    if (windowsSaveTimer) clearTimeout(windowsSaveTimer);
+    windowsSaveTimer = later(function () {
+      windowsSaveTimer = null;
+      saveWindowsNow();
+    }, delayMs == null ? 3000 : delayMs);
+  }
+  state.scheduleWindowsSave = scheduleWindowsSave;
+
+  // app.js hooks: histSave() notifies on every saved-window change
+  // (window close, merge, grading, backfill, import); memReset notifies clear.
+  window.__lpNativeWindowsChanged = function () { scheduleWindowsSave(3000); };
+  window.__lpNativeWindowsCleared = function () {
+    var rec = plugin("LivepredRecorder");
+    state.windowsSaved = 0; state.windowsSavedAt = Date.now();
+    updateWindowsLine();
+    if (rec && typeof rec.clearWindows === "function") {
+      callPlugin(rec, "clearWindows").catch(function () {});
+    }
+  };
+
+  function restoreWindows() {
+    if (windowsRestored) return Promise.resolve(null);
+    var rec = plugin("LivepredRecorder");
+    if (!rec || typeof rec.loadWindows !== "function" ||
+        typeof window.__lpWindowsRestore !== "function") {
+      // Plugin or app.js hook not ready yet: retry for ~30s.
+      if (++windowsRestoreTries <= 15) later(restoreWindows, 2000);
+      return Promise.resolve(null);
+    }
+    return callPlugin(rec, "loadWindows").then(function (res) {
+      var rows = [];
+      try {
+        var parsed = res && res.json ? JSON.parse(res.json) : null;
+        rows = Array.isArray(parsed) ? parsed : ((parsed && parsed.windows) || []);
+        if (parsed && Array.isArray(parsed.aiMemory) && typeof window.__lpAiMemoryImport === "function") {
+          window.__lpAiMemoryImport(parsed.aiMemory);
+        }
+      } catch (e) { rows = []; }
+      if (res && res.count != null) {
+        state.windowsSaved = res.count;
+        state.windowsSavedAt = res.savedAt || state.windowsSavedAt;
+      }
+      if (!rows.length) {
+        windowsRestored = true;
+        updateWindowsLine();
+        scheduleWindowsSave(1000); // seed the device file from local windows
+        return null;
+      }
+      var out = window.__lpWindowsRestore(rows);
+      if (!out) { // IndexedDB not ready yet in app.js: retry, lose nothing
+        if (++windowsRestoreTries <= 15) later(restoreWindows, 2000);
+        return null;
+      }
+      windowsRestored = true;
+      state.windowsRestored = out;
+      updateWindowsLine();
+      scheduleWindowsSave(1000); // persist the merged union back to device
+      return out;
+    }).catch(function () {
+      if (++windowsRestoreTries <= 15) later(restoreWindows, 2000);
+      return null;
+    });
+  }
+  state.restoreWindows = restoreWindows;
+
+  // Local window sync (on-device, no cloud): two-way merge between app
+  // storage and the native device file. Merge by close, most-complete
+  // wins (app.js rule), never deletes. Runs on launch/resume/5min/manual.
+  var syncing = false;
+  function syncWindowsNow(manual) {
+    var rec = plugin("LivepredRecorder");
+    if (!state.native || !rec || syncing ||
+        typeof window.__lpWindowsSnapshot !== "function" ||
+        typeof window.__lpWindowsRestore !== "function") return Promise.resolve(null);
+    syncing = true;
+    var deviceCount = null, mergeOut = null;
+    return callPlugin(rec, "loadWindows").then(function (res) {
+      deviceCount = res && res.count != null ? res.count : 0;
+      var rows = [];
+      try {
+        var parsed = res && res.json ? JSON.parse(res.json) : null;
+        rows = Array.isArray(parsed) ? parsed : ((parsed && parsed.windows) || []);
+        if (parsed && Array.isArray(parsed.aiMemory) &&
+            typeof window.__lpAiMemoryImport === "function")
+          window.__lpAiMemoryImport(parsed.aiMemory);
+        if (parsed && Array.isArray(parsed.watchdog) && parsed.watchdog.length) {
+          var seenWd = {};
+          wdLog.forEach(function (x) { seenWd[x.id + "|" + x.at] = 1; });
+          parsed.watchdog.forEach(function (x) {
+            if (x && x.id && !seenWd[x.id + "|" + x.at]) wdLog.push(x);
+          });
+          wdLog.sort(function (a, b) { return a.at - b.at; });
+          wdLog = wdLog.slice(-200);
+          try { localStorage.setItem(WD_KEY, JSON.stringify(wdLog)); } catch (e) {}
+        }
+      } catch (e) { rows = []; }
+      if (rows.length) mergeOut = window.__lpWindowsRestore(rows);
+      return saveWindowsNow();
+    }).then(function () {
+      var snap = window.__lpWindowsSnapshot();
+      var pending = pendingTicksOf(state.recorder);
+      state.windowsSync = {at: Date.now(), total: snap.windows.length,
+        app: snap.windows.length, device: state.windowsSaved != null ? state.windowsSaved : deviceCount,
+        added: mergeOut ? mergeOut.added : 0, updated: mergeOut ? mergeOut.updated : 0,
+        pendingTicks: pending, error: ""};
+      windowsRestored = true;
+      updateWindowsLine();
+      if (manual) {
+        var msg = "Windows synced: +" + state.windowsSync.added + " added, " +
+          state.windowsSync.updated + " updated, " + state.windowsSync.total + " total";
+        try { if (typeof toast === "function") toast(msg); } catch (e) {}
+        var el = document.querySelector("#lpNativeWindowsStatus");
+        if (el) el.textContent = msg + " · " + windowsStatusText();
+      }
+      maybeAutoBackup();
+      return state.windowsSync;
+    }).catch(function (e) {
+      state.windowsSync = {at: Date.now(), total: 0, app: 0,
+        device: deviceCount || 0, added: 0, updated: 0, pendingTicks: 0,
+        error: plainErr(e)};
+      updateWindowsLine();
+      return null;
+    }).then(function (r) { syncing = false; return r; });
+  }
+  state.syncWindowsNow = syncWindowsNow;
+  window.__lpSyncWindowsNow = function () { return syncWindowsNow(true); };
+
+  // Optional auto-backup to Downloads (windows only), at most daily.
+  // Each backup is a new timestamped file; prune old ones manually.
+  function maybeAutoBackup() {
+    try {
+      if (localStorage.getItem("lp_windows_autobackup") !== "1") return;
+      var last = +localStorage.getItem("lp_windows_autobackup_at") || 0;
+      if (Date.now() - last < 24 * 3600 * 1000) return;
+      localStorage.setItem("lp_windows_autobackup_at", String(Date.now()));
+      exportWindowsToDownloads(null);
+    } catch (e) {}
+  }
+
+  function exportWindowsToDownloads(btn) {
+    var rec = plugin("LivepredRecorder");
+    if (!rec || typeof rec.exportWindowsToDownloads !== "function" ||
+        typeof window.__lpWindowsSnapshot !== "function") return;
+    var snap = window.__lpWindowsSnapshot();
+    var d = new Date();
+    var stamp = d.getFullYear() + ("0" + (d.getMonth() + 1)).slice(-2) + ("0" + d.getDate()).slice(-2) +
+      "-" + ("0" + d.getHours()).slice(-2) + ("0" + d.getMinutes()).slice(-2);
+    if (btn) btn.disabled = true;
+    callPlugin(rec, "exportWindowsToDownloads", {
+      json: JSON.stringify(snap, null, 2),
+      filename: "livepred-saved-windows-" + stamp + ".json"
+    }).then(function (res) {
+      var el = document.querySelector("#lpNativeWindowsStatus");
+      if (el) el.textContent = "Exported " + (res && res.count != null ? res.count : snap.windows.length) +
+        " windows to Downloads" + (res && res.filename ? " (" + res.filename + ")" : "");
+    }).catch(function (e) {
+      var el = document.querySelector("#lpNativeWindowsStatus");
+      if (el) el.textContent = "Export failed: " + plainErr(e);
+    }).then(function () { if (btn) btn.disabled = false; });
+  }
+
+  // ---- Recorder foreground service toggle (Settings -> Data feeds) ----
+  function recorderStatusText(st) {
+    if (!st) return "";
+    var bits = [];
+    bits.push(st.running ? "Recording on (screen off OK)" : "Recording off");
+    if (st.tickCount != null) bits.push(st.tickCount + " ticks saved");
+    if (st.lastPrice) bits.push("last $" + Math.round(st.lastPrice).toLocaleString());
+    if (st.lastAt) bits.push(Math.max(0, Math.round(Date.now() / 1000 - st.lastAt)) + "s ago");
+    if (state.lastMerge) bits.push("merged " + state.lastMerge.windows + " window(s), " + state.lastMerge.points + " points");
+    return bits.join(" · ");
+  }
+
+  function appStatusText() {
+    var quotes = !state.native ? "quotes via Worker (web route)"
+      : (state.route === "direct" && bridgeOk()) ? "quotes direct" : "quotes via Worker fallback";
+    var rec = state.recorderResponds
+      ? (state.recorderOn ? "recorder on" : "recorder off")
+      : "recorder not detected";
+    var bridge = bridgeOk() ? "bridge ok"
+      : (plugin("LivepredRecorder") || plugin("CapacitorHttp")) ? "bridge error"
+      : "bridge none";
+    var win = state.windowsSaved == null ? "windows saved unknown"
+      : "windows saved " + state.windowsSaved;
+    return "App v" + VERSION + " · detected: " + (state.detectedVia || "none") +
+      " · origin " + originText() + " · " + bridge + " · " + rec +
+      " · " + win + " · " + quotes +
+      (state.initErrors.length ? " · init errors: " + state.initErrors.join("; ") : "");
+  }
+  // The Quote proxy panel must not claim Cloudflare routing in the app
+  // when quotes actually go direct (or fall back) via the native bridge.
+  function updateQuoteProxyNote() {
+    try {
+      var note = document.querySelector('.qp-panel[data-qppanel="off"] .qp-note');
+      if (!note) return;
+      if (!note.dataset) note.dataset = {};
+      if (!note.dataset.lpOrig) note.dataset.lpOrig = note.textContent;
+      if (state.native && state.route === "direct") {
+        note.textContent = "In the app, public Kalshi quotes go DIRECT from this device — no Cloudflare, no proxy needed. Proxy settings below only matter on the web. Real-money/live routes always use the Worker.";
+      } else if (state.native) {
+        note.textContent = "In the app, quotes try DIRECT from this device first and fall back to your Cloudflare Worker if direct fails. Real-money/live routes always use the Worker.";
+      } else if (shouldShowBox()) {
+        note.textContent = "App connection not detected yet — quotes are using the Cloudflare Worker route. See the diagnostic line below and tap Retry.";
+      } else {
+        note.textContent = note.dataset.lpOrig;
+      }
+    } catch (e) {}
+  }
+  state.updateQuoteProxyNote = updateQuoteProxyNote;
+  state.appStatusText = appStatusText;
+
+  function updateStatusLine() {
+    try {
+      var el = document.querySelector("#lpNativeAppStatus");
+      if (el) el.textContent = appStatusText();
+    } catch (e) {}
+    updateQuoteProxyNote();
+  }
+
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+
+  var refreshTimer = null;
+  function refreshToggle() {
+    var toggle = document.querySelector("#lpNativeToggle");
+    var status = document.querySelector("#lpNativeStatus");
+    if (!toggle || !status) return;
+    var rec = plugin("LivepredRecorder");
+    state.pluginReady = !!rec && bridgeOk();
+    if (!rec || !bridgeOk()) state.recorderResponds = false;
+    if (rec && !bridgeOk()) {
+      status.textContent = "App bridge error — recording unavailable in this build; update the app. Quotes/AI fall back to Cloudflare.";
+      toggle.disabled = true;
+      updateStatusLine();
+      return;
+    }
+    if (!rec) {
+      // Visible diagnostic instead of a silently missing toggle.
+      status.textContent = "Recorder not detected — native plugin has not answered. Tap Retry; if this stays, screenshot the diagnostic line below.";
+      toggle.disabled = true;
+      updateStatusLine();
+      return;
+    }
+    callPlugin(rec, "getState").then(function (st) {
+      state.recorderResponds = true;
+      state.recorder = st;
+      state.recorderOn = !!(st && st.enabled);
+      if (st && st.windowsCount != null && state.windowsSaved == null) {
+        state.windowsSaved = st.windowsCount;
+        state.windowsSavedAt = st.windowsSavedAt || null;
+        updateWindowsLine();
+      }
+      toggle.disabled = false;
+      toggle.checked = !!st.enabled;
+      status.textContent = recorderStatusText(st);
+      updateStatusLine();
+    }).catch(function (e) {
+      state.recorderResponds = false;
+      toggle.disabled = true;
+      status.textContent = "Recorder plugin did not answer (" + plainErr(e) + "). Tap Retry.";
+      updateStatusLine();
+    });
+  }
+
+
+  // ---- App Watchdog + diagnostics cache (v2.1) ----
+  // Periodic self-checks; anomalies cached bounded/deduped, safe auto-
+  // recovery logged. NEVER arms mirror/kill/auto, never places orders.
+  /* lp-watchdog-pure:start */
+  function wdScrub(text) {
+    return String(text == null ? "" : text)
+      .replace(/-----BEGIN [^-]+-----[\s\S]*?-----END [^-]+-----/g, "[key redacted]")
+      .replace(/(api[_-]?key|access[_-]?key|private[_-]?key|secret|token|signature|authorization)\s*[:=]\s*\S+/gi, "$1=[redacted]")
+      .replace(/\b(sk|csk|gsk)-[A-Za-z0-9_-]{8,}\b/g, "[key redacted]")
+      .replace(/\b[A-Fa-f0-9]{32,}\b/g, "[redacted]");
+  }
+  function wdEvaluate(d) {
+    d = d || {};
+    var app = d.app || {}, rec = d.recorder || {}, nat = d.native || {};
+    var cb = app.coinbase || {}, ka = app.kalshi || {}, ai = app.ai || {};
+    var lm = app.localModel || {}, au = app.auto || {}, fc = app.forecast || {};
+    var ch = app.chart || {}, wk = app.worker || {}, kapi = app.kalshiApi || {};
+    var fl = app.fills || {};
+    var issues = [];
+    function add(id, sev, msg, recovery) { issues.push({id: id, sev: sev, msg: msg, recovery: recovery || null}); }
+    if (nat.isNative && !nat.bridgeOk) add("bridge", "critical", "Native bridge error — plugin calls cannot run");
+    if (rec.enabled && rec.responds && !rec.running)
+      add("recorder-dead", "critical", "Recorder enabled but not running", "ensureRecorder");
+    if (rec.running && rec.lastTickAgeS != null && rec.lastTickAgeS > 120)
+      add("recorder-stale", "critical", "Recorder ticks stale " + rec.lastTickAgeS + "s", "ensureRecorder");
+    if (rec.pendingTicks > 45)
+      add("unmerged", "warn", rec.pendingTicks + " recorder ticks unmerged", "merge");
+    if (d.syncMismatch)
+      add("sync-mismatch", "warn", "Windows sync mismatch: " + d.syncMismatch, "sync");
+    if (!cb.price || (cb.lastTickAgeS != null && cb.lastTickAgeS > 30))
+      add("coinbase-stale", cb.price ? "warn" : "critical",
+        "Coinbase feed " + (cb.price ? "stale " + cb.lastTickAgeS + "s" : "has no price"), "reconnect");
+    if (ka.mode !== "off" && ka.ageS != null && ka.ageS > 180)
+      add("kalshi-stale", "warn", "Kalshi quote stale " + ka.ageS + "s" + (ka.err ? " (" + ka.err + ")" : ""));
+    if (fc.stale) add("forecast-stale", "warn",
+      "Preserved forecast stale vs live price — remainder regenerated", "refreshForecast");
+    if (fc.remainderEnd && fc.price && Math.abs(fc.remainderEnd / fc.price - 1) > 0.0035)
+      add("remainder-drift", "warn", "Remainder end >0.35% from live price", "refreshForecast");
+    if (ch.range === 15 && ch.span > 1920)
+      add("chart-span", "warn", "Window chart span " + Math.round(ch.span / 60) + "m (max 32m)");
+    if (ch.range === 15 && ch.ySpanPct != null && ch.ySpanPct > 2)
+      add("chart-yscale", "warn", "Window y-axis span " + ch.ySpanPct + "% of price (old extremes?)");
+    if (ch.breaks > 6) add("chart-gaps", "info", ch.breaks + " chart segment breaks (gaps/jumps)");
+    if (ch.expectedSpan && ch.span && ch.span < ch.expectedSpan * 0.25)
+      add("chart-range-span", "warn", "Chart range " + ch.range + "m showing only " + Math.round(ch.span / 60) + "m span (zoomed in — tap Now to reset)");
+    if (ch.lastPtDevPct != null && ch.lastPtDevPct > 0.001)
+      add("chart-last-point", "warn", "Chart last point " + (ch.lastPtDevPct * 100).toFixed(2) + "% from live price (label detached)");
+    if (lm.enabled && lm.ready && !lm.hasPrediction && (d.appAgeS == null || d.appAgeS > 60))
+      add("local-model-idle", "warn", "Local model loaded but not predicting");
+    if (ai.configured && ai.err) add("ai-error", "warn", "AI last error: " + String(ai.err).slice(0, 90));
+    if (au.mirrorReal && !au.kill)
+      add("mirror-armed", "critical", "REAL MONEY mirror armed with kill switch off — not auto-changing, check manually");
+    if (app.autoIntent && app.autoIntent.on && !au.on)
+      add("auto-off", "warn", "Auto trader intent ON but currently off (not auto-arming)");
+    if (fl.simulatedRecent > 0)
+      add("fill-simulated", "warn", fl.simulatedRecent + " paper fill(s) on stale/model quotes in last hour (simulated, excluded from headline P&L)");
+    if (fl.wideSpreadRecent > 0)
+      add("fill-wide-spread", "warn", fl.wideSpreadRecent + " paper fill(s) through a too-wide spread in last hour");
+    if (fl.realistic === false && fl.legacyRecent > 0)
+      add("fill-legacy", "info", "Realistic fills OFF — paper P&L is optimistic (legacy fills)");
+    if (wk.quotaHold) add("worker-quota", "info", "Worker daily-limit hold (local routes cover quotes/recording)");
+    if (kapi.lastCheckAt && Date.now() - kapi.lastCheckAt > 86400000)
+      add("kalshi-check-stale", "info", "Kalshi API check stale >24h");
+    if (d.storagePct != null && d.storagePct > 90)
+      add("storage", "warn", "Storage " + Math.round(d.storagePct) + "% full — export a backup");
+    return issues;
+  }
+  // Dedupe/cooldown: same id within cooldown updates count, no new entry.
+  function wdLogAdd(log, issue, now, cooldownS) {
+    log = Array.isArray(log) ? log.slice() : [];
+    var cd = cooldownS || 900;
+    for (var i = log.length - 1; i >= 0; i--) {
+      if (log[i].id === issue.id && now - log[i].at < cd) {
+        log[i] = Object.assign({}, log[i], {count: (log[i].count || 1) + 1, lastAt: now,
+          msg: issue.msg, sev: issue.sev});
+        return {log: log, added: false};
+      }
+    }
+    log.push({id: issue.id, sev: issue.sev, msg: wdScrub(issue.msg), at: now, lastAt: now, count: 1});
+    if (log.length > 200) log = log.slice(-200);
+    return {log: log, added: true};
+  }
+  /* lp-watchdog-pure:end */
+  var WD_KEY = "lp_watchdog_log_v1";
+  var wdLog = [];
+  try { wdLog = JSON.parse(localStorage.getItem(WD_KEY) || "[]"); if (!Array.isArray(wdLog)) wdLog = []; } catch (e) { wdLog = []; }
+  var wdLastRun = 0, wdLastClose = null, wdRecovered = {};
+  function wdSave() {
+    wdLog = wdLog.slice(-200);
+    try { localStorage.setItem(WD_KEY, JSON.stringify(wdLog)); } catch (e) {}
+    try { if (window.__lpNativeWindowsChanged) window.__lpNativeWindowsChanged(); } catch (e) {}
+    renderWatchdog();
+  }
+  function wdStatus() {
+    var recent = wdLog.filter(function (x) { return Date.now() / 1000 - x.lastAt < 3600; });
+    var crit = recent.filter(function (x) { return x.sev === "critical"; }).length;
+    return {issues: recent.length, critical: crit,
+      lastAt: wdLog.length ? wdLog[wdLog.length - 1].lastAt : null, total: wdLog.length};
+  }
+  function wdRecover(issue) {
+    var now = Math.round(Date.now() / 1000);
+    if (!issue.recovery || (wdRecovered[issue.id] && now - wdRecovered[issue.id] < 600))
+      return Promise.resolve(null);
+    wdRecovered[issue.id] = now;
+    var act = null;
+    try {
+      if (issue.recovery === "merge") act = mergeTicks();
+      else if (issue.recovery === "sync") act = syncWindowsNow(false);
+      else if (issue.recovery === "ensureRecorder") { ensureRecorderRunning(); act = Promise.resolve(true); }
+      else if (issue.recovery === "refreshForecast")
+        act = Promise.resolve(typeof window.__lpRefreshForecast === "function" && window.__lpRefreshForecast());
+      else if (issue.recovery === "reconnect")
+        act = Promise.resolve(typeof window.__lpReconnectFeed === "function" && window.__lpReconnectFeed());
+    } catch (e) { act = Promise.reject(e); }
+    if (!act) return Promise.resolve(null);
+    return Promise.resolve(act).then(function () {
+      var r = wdLogAdd(wdLog, {id: issue.id + "-recovery", sev: "info",
+        msg: "Auto-recovery (" + issue.recovery + ") ran for: " + issue.msg}, now, 600);
+      wdLog = r.log; wdSave(); return true;
+    }).catch(function (e) {
+      var r = wdLogAdd(wdLog, {id: issue.id + "-recovery-failed", sev: "warn",
+        msg: "Auto-recovery (" + issue.recovery + ") failed: " + plainErr(e)}, now, 600);
+      wdLog = r.log; wdSave(); return false;
+    });
+  }
+  function runWatchdog(force) {
+    var now = Math.round(Date.now() / 1000);
+    if (!force && now - wdLastRun < 50) return Promise.resolve(wdStatus());
+    wdLastRun = now;
+    var app = {};
+    try { app = typeof window.__lpHealthData === "function" ? window.__lpHealthData() : {}; } catch (e) {}
+    var rec = state.recorder || {};
+    var syncMismatch = null;
+    try {
+      if (state.windowsSaved != null && app.windows && app.windows.count != null &&
+          Math.abs(state.windowsSaved - app.windows.count) > 0 && state.windowsSync && state.windowsSync.at &&
+          now - state.windowsSync.at / 1000 > 360)
+        syncMismatch = "device " + state.windowsSaved + " vs app " + app.windows.count;
+    } catch (e) {}
+    var issues = wdEvaluate({
+      app: app, appAgeS: (Date.now() - BOOT_AT) / 1000, syncMismatch: syncMismatch,
+      native: {isNative: state.native, bridgeOk: bridgeOk()},
+      recorder: {responds: state.recorderResponds, enabled: rec.enabled, running: rec.running,
+        lastTickAgeS: rec.lastAt ? Math.max(0, now - rec.lastAt) : null,
+        pendingTicks: pendingTicksOf(rec)}
+    });
+    var chain = Promise.resolve();
+    issues.forEach(function (issue) {
+      var r = wdLogAdd(wdLog, issue, now, 900);
+      wdLog = r.log;
+      if (r.added && issue.recovery)
+        chain = chain.then(function () { return wdRecover(issue); });
+    });
+    if (issues.length) wdSave(); else renderWatchdog();
+    return chain.then(function () { return wdStatus(); });
+  }
+  state.runWatchdog = runWatchdog;
+  state.watchdogStatus = wdStatus;
+  state.watchdogLog = function () { return wdLog.slice(); };
+  function renderWatchdog() {
+    try {
+      var sum = document.querySelector("#lpWatchdogSummary");
+      if (sum) {
+        var st = wdStatus();
+        sum.textContent = st.issues === 0
+          ? "Watchdog: OK" + (st.total ? " · " + st.total + " cached (none in last hour)" : " · no issues cached")
+          : "Watchdog: " + st.issues + " issue(s) in last hour" +
+            (st.critical ? " (" + st.critical + " critical)" : "") +
+            (st.lastAt ? " · last " + new Date(st.lastAt * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"}) : "");
+      }
+      var list = document.querySelector("#lpWatchdogList");
+      if (list && !list.hidden) {
+        list.innerHTML = "";
+        wdLog.slice(-20).reverse().forEach(function (x) {
+          var row = el("div", "tiny lp-health-row");
+          row.textContent = (x.sev === "critical" ? "❌" : x.sev === "warn" ? "⚠️" : "ℹ️") + " " +
+            new Date(x.at * 1000).toLocaleString() + " · " + x.msg +
+            (x.count > 1 ? " (×" + x.count + ")" : "");
+          list.appendChild(row);
+        });
+        if (!wdLog.length) list.appendChild(el("div", "tiny", "No issues cached."));
+      }
+    } catch (e) {}
+  }
+  function bugReportText() {
+    var lines = ["Livepred bug report — App v" + VERSION, new Date().toLocaleString(),
+      appStatusText(), "", healthReportText(), "", "Watchdog diagnostics (latest 50):"];
+    wdLog.slice(-50).forEach(function (x) {
+      lines.push("[" + x.sev.toUpperCase() + "] " + new Date(x.at * 1000).toISOString() +
+        " " + x.id + ": " + x.msg + (x.count > 1 ? " (x" + x.count + ")" : ""));
+    });
+    if (!wdLog.length) lines.push("(none)");
+    return wdScrub(lines.join("\n"));
+  }
+  state.bugReportText = bugReportText;
+
+
+  // ---- Overnight health check ----
+  // Pure mapping (synthetic-tested): assembled data -> checks + summary.
+  function diedText(rec) {
+    if (!rec || !rec.lastStopAt) return "";
+    var when = new Date(rec.lastStopAt * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"});
+    return " · recorder last stopped " + when + (rec.lastStopReason ? " (" + rec.lastStopReason + ")" : "");
+  }
+  function evaluateHealth(d) {
+    d = d || {};
+    var checks = [];
+    function add(id, label, status, detail, hint, blocker) {
+      checks.push({id: id, label: label, status: status, detail: detail || "",
+                   hint: hint || "", blocker: !!blocker && status !== "pass"});
+    }
+    var nat = d.native || {}, rec = d.recorder || {}, app = d.app || {};
+    var cb = app.coinbase || {}, ka = app.kalshi || {}, ai = app.ai || {};
+    var win = app.windows || {}, lm = app.localModel || {}, au = app.auto || {};
+    var fc = app.forecast || {}, wk = app.worker || {};
+
+    if (!nat.isNative) {
+      add("bridge", "Native bridge", "fail",
+        "not detected (origin " + (nat.origin || "?") + ")",
+        "Update/reinstall the app; screenshot the diagnostic line", true);
+    } else if (!nat.bridgeOk) {
+      add("bridge", "Native bridge", "fail", "bridge error",
+        "Update the app — plugin calls cannot run in this build", true);
+    } else if (!rec.responds) {
+      add("bridge", "Native bridge", "fail", "detected via " + (nat.detectedVia || "?") + ", recorder plugin not answering",
+        "Tap Retry app connection", true);
+    } else {
+      add("bridge", "Native bridge", "pass", "detected via " + (nat.detectedVia || "?") + ", plugin answering");
+    }
+
+    if (!rec.responds) {
+      add("recorder", "Screen-off recorder", "fail", "not detected",
+        "Turn on Background recording above", true);
+    } else if (!rec.enabled) {
+      add("recorder", "Screen-off recorder", "fail", "off",
+        "Turn on Background recording above before sleep", true);
+    } else if (!rec.running) {
+      // v1.7 lesson: "enabled" alone passed health while the service was
+      // dead. Enabled-but-not-running is a blocker, full stop.
+      add("recorder", "Screen-off recorder", "fail",
+        "enabled but NOT running" + diedText(rec),
+        "Toggle recording off/on; if it stays dead, screenshot this", true);
+    } else {
+      var age = rec.lastTickAgeS;
+      var stale = age != null && age > 120;
+      add("recorder", "Screen-off recorder", stale ? "fail" : "pass",
+        "running" + (rec.uptimeS ? " " + Math.round(rec.uptimeS / 60) + "m" : "") + " · " +
+        (rec.ticksStored != null ? rec.ticksStored : rec.tickCount != null ? rec.tickCount : "?") +
+        " ticks stored" + (age != null ? " · last tick " + age + "s ago" : "") +
+        (rec.pendingTicks ? " · " + rec.pendingTicks + " unmerged" : " · all merged"),
+        stale ? "Ticks stale >2m — recorder is stuck; toggle off/on" : "", stale);
+    }
+    if (rec.responds && rec.enabled) {
+      if (rec.persistenceOk === false || rec.watchdogArmed === false) {
+        add("recorder-guard", "Recorder persistence/watchdog", "fail",
+          "persistence " + (rec.persistenceOk ? "ok" : "UNAVAILABLE") +
+          " · watchdog " + (rec.watchdogArmed ? "armed" : "NOT armed"),
+          "Update the app; overnight recording is not protected", true);
+      } else if (rec.persistenceOk === true) {
+        add("recorder-guard", "Recorder persistence/watchdog", "pass",
+          "ticks durable on disk · watchdog armed" + diedText(rec));
+      }
+      if (state.lastMerge && state.lastMerge.recovered) {
+        add("recorder-recovery", "Recorder recovery", "pass",
+          "recovered " + state.lastMerge.recovered + " window(s) from recorder ticks");
+      }
+    }
+    if (rec.notificationPermission === "denied") {
+      add("notify", "Notification permission", "warn", "denied",
+        "Allow notifications for Livepred so the recording notice can show");
+    } else if (rec.notificationPermission) {
+      add("notify", "Notification permission", "pass", rec.notificationPermission);
+    }
+    if (rec.batteryExempt === false) {
+      add("battery-opt", "Battery optimization", "warn", "not exempt — Samsung may kill recording",
+        "Settings → Apps → Livepred → Battery → Unrestricted");
+    } else if (rec.batteryExempt === true) {
+      add("battery-opt", "Battery optimization", "pass", "unrestricted/exempt");
+    }
+    if (rec.charging === false) {
+      add("charging", "Charger", "fail",
+        "not plugged in" + (rec.batteryLevel >= 0 ? " · battery " + rec.batteryLevel + "%" : ""),
+        "Plug the tablet in for overnight recording", true);
+    } else if (rec.charging === true) {
+      add("charging", "Charger", "pass",
+        "plugged in" + (rec.batteryLevel >= 0 ? " · battery " + rec.batteryLevel + "%" : ""));
+    }
+
+    var warming = d.appAgeS != null && d.appAgeS < 30;
+    if (cb.wsOk && cb.lastTickAgeS != null && cb.lastTickAgeS <= 15) {
+      add("coinbase", "Coinbase live feed", "pass",
+        "WS live · last tick " + cb.lastTickAgeS + "s ago · " +
+        (cb.candles ? cb.candles + " candles" : "candles warming up"));
+    } else if (cb.price) {
+      add("coinbase", "Coinbase live feed", "warn",
+        "price present but WS " + (cb.wsOk ? "stale" : "down") +
+        (cb.lastTickAgeS != null ? " · last tick " + cb.lastTickAgeS + "s ago" : ""),
+        "Check WiFi; feed reconnects automatically");
+    } else if (warming) {
+      add("coinbase", "Coinbase live feed", "warn",
+        "warming up (" + Math.round(d.appAgeS) + "s since launch, no price yet)",
+        "Give it a few seconds, then Run checks again");
+    } else {
+      add("coinbase", "Coinbase live feed", "fail", "no live price",
+        "Check WiFi connection", true);
+    }
+
+    var route = nat.route === "direct" ? "direct from device"
+      : ka.mode === "off" ? "off (Coinbase/model only)" : "via Worker/proxy fallback";
+    if (ka.mode === "off") {
+      add("kalshi", "Kalshi quotes", "warn", "support feed off · strike " +
+        (ka.strike ? "$" + Math.round(ka.strike).toLocaleString() : "missing"),
+        "Optional — enable in Data feeds for real strikes/quotes");
+    } else if (ka.ok && ka.ageS != null && ka.ageS <= 60 && ka.strike) {
+      add("kalshi", "Kalshi quotes", "pass",
+        route + " · quote " + ka.ageS + "s old · strike $" + Math.round(ka.strike).toLocaleString());
+    } else {
+      var kerr = ka.err || "no fresh quote";
+      if (/429|rate limit/i.test(kerr) && nat.route === "direct")
+        kerr = "Kalshi rate limited (429) on the direct device route — not the Cloudflare limit; backing off";
+      add("kalshi", "Kalshi quotes", "warn",
+        route + " · " + kerr +
+        (ka.strike ? " · strike present" : " · strike missing"),
+        "App keeps running on Coinbase/model; quotes retry automatically");
+    }
+
+    var crec = app.cloudRec || {}, kapi = app.kalshiApi || {};
+    if (crec.on === false && nat.isNative) {
+      add("cloud-recorder", "Cloud recorder sync", "pass",
+        "off — local recording + windows sync active (no Worker polling)");
+    } else if (crec.on === true) {
+      add("cloud-recorder", "Cloud recorder sync", "warn",
+        "on — pulls cloud windows via Worker (can hit rate limits)",
+        "Turn off in Settings → Recorder if local recording covers you");
+    }
+    if (kapi.mirror) {
+      add("kalshi-api", "Kalshi Live API", "warn",
+        "route " + (kapi.route === "direct" ? "direct (device)" : "via Worker") +
+        " · mirror ON (REAL) · kill " + (kapi.kill ? "ON" : "off/unknown") +
+        (kapi.balance != null ? " · last balance $" + (kapi.balance / 100).toFixed(2) : " · no balance verified"),
+        "Tap Check connection in Settings → Kalshi Live API to verify");
+    } else {
+      var kstale = kapi.lastCheckAt && (Date.now() - kapi.lastCheckAt > 86400000);
+      add("kalshi-api", "Kalshi Live API", kstale ? "warn" : "pass",
+        "route " + (kapi.route === "direct" ? "direct (device)" : kapi.route === "worker" ? "via Worker" : "not configured") +
+        " · mirror OFF · kill " + (kapi.kill == null ? "unknown until checked" : kapi.kill ? "ON" : "off") +
+        " · balance link " + (kapi.link ? "on" : "off") +
+        (kapi.balance != null ? " · last balance $" + (kapi.balance / 100).toFixed(2) : " · no balance verified yet") +
+        (kapi.lastCheckAt ? " · checked " + new Date(kapi.lastCheckAt).toLocaleString() + (kstale ? " (stale >24h)" : "") : " · never checked") +
+        (kapi.quotaHold ? " · Worker quota-held (local/paper unaffected)" : "") +
+        " · Tap Check connection to verify keys — mirror stays OFF until balance shows");
+    }
+    if (wk.quotaHold && nat.isNative && rec.enabled && rec.running) {
+      add("worker", "Cloudflare Worker", "pass",
+        "daily limit hold — local route covers quotes/recording; Worker features paused (resets 7 PM EST)");
+    } else if (wk.quotaHold) {
+      add("worker", "Cloudflare Worker", "warn", "daily limit hold — running local-only",
+        "Resets 7 PM EST; direct quotes/recording unaffected");
+    } else if (d.workerReachable === true) {
+      add("worker", "Cloudflare Worker", "pass",
+        "reachable" + (wk.requestsToday != null ? " · ~" + wk.requestsToday + " requests today from this device" : ""));
+    } else if (d.workerReachable === false) {
+      add("worker", "Cloudflare Worker", "warn", "unreachable",
+        "Sync/AI-proxy/live routes paused; direct quotes still work");
+    } else {
+      add("worker", "Cloudflare Worker", "warn", "not tested");
+    }
+
+    if (!ai.configured) {
+      add("ai", "AI advisor", "warn", "not configured",
+        "Optional — set endpoint/model/key in Plugins → AI Prediction API");
+    } else if (ai.err) {
+      add("ai", "AI advisor", "warn", "configured (" + (ai.model || "?") + ") · last error: " + ai.err,
+        "Tap Test AI to retry (spends one AI call)");
+    } else if (ai.lastCall) {
+      add("ai", "AI advisor", "pass",
+        "configured (" + (ai.model || "?") + ") · last " + ai.lastCall + " " + (ai.lastConf || "?") + "%" +
+        (ai.lastAgeS != null ? " · " + Math.round(ai.lastAgeS / 60) + "m ago" : "") +
+        " · memory " + (ai.memory || 0) + " calls");
+    } else {
+      add("ai", "AI advisor", "warn",
+        "configured (" + (ai.model || "?") + ") but no call yet this session",
+        "Tap Test AI (spends one AI call) or wait for auto-poll");
+    }
+
+    if (d.windowsRoundTrip === true) {
+      add("windows", "Saved windows on device", "pass",
+        (win.count || 0) + " windows · device-file save/load verified" +
+        (d.windowsSyncText ? " · " + d.windowsSyncText : "") +
+        (d.storageText ? " · " + d.storageText : ""));
+    } else if (d.windowsRoundTrip === false) {
+      add("windows", "Saved windows on device", "fail",
+        (win.count || 0) + " windows in app, device-file round-trip failed",
+        "Export windows to Downloads as a backup", true);
+    } else {
+      add("windows", "Saved windows on device", "warn",
+        (win.count || 0) + " windows · device file not verified");
+    }
+
+    if (!lm.enabled) {
+      add("local-model", "Local model", "warn", "turned off in settings");
+    } else if (lm.ready && lm.hasPrediction) {
+      add("local-model", "Local model", "pass",
+        "loaded, predicting · graded " + (lm.graded || 0) + "/100 toward gate" +
+        (lm.gatePassed ? " · gate passed (still shadow)" : " · shadow"));
+    } else if (lm.ready && warming) {
+      add("local-model", "Local model", "warn",
+        "warming up (" + Math.round(d.appAgeS) + "s since launch, waiting for price/strike/candles)");
+    } else if (lm.ready) {
+      add("local-model", "Local model", "warn", "loaded but no prediction (stuck waiting for price/strike)",
+        "Check Coinbase/Kalshi feeds above; screenshot if it persists");
+    } else {
+      add("local-model", "Local model", "fail", "model data not loaded",
+        "Update the app; forecast/bootstrap still run");
+    }
+
+    var lossLeft = au.dailyLossOn && au.dailyLossLimit > 0
+      ? Math.max(0, au.dailyLossLimit + Math.min(0, au.todayPnl || 0)) : null;
+    if (au.mirrorReal) {
+      add("auto", "Auto trader / money mode", "fail",
+        "REAL MONEY mirror armed · auto " + (au.on ? au.mode : "off") +
+        " · AI gate " + au.aiGate + (au.kill ? " · kill switch ON" : " · kill switch off"),
+        "Do not leave real money unattended overnight — switch to PAPER", true);
+    } else {
+      add("auto", "Auto trader / money mode", "pass",
+        "PAPER · auto " + (au.on ? "on (" + au.mode + ")" : "off") +
+        " · AI gate " + au.aiGate +
+        (lossLeft != null ? " · daily loss room $" + lossLeft.toFixed(2) : " · daily loss limit off"));
+    }
+
+    if (fc.current && fc.next && fc.savedLine) {
+      add("forecast", "Forecast", "pass", "current + next preserved, saved line present");
+    } else if (fc.current || fc.next) {
+      add("forecast", "Forecast", "warn",
+        "preserved: " + (fc.current ? "current " : "") + (fc.next ? "next" : "") +
+        (fc.savedLine ? " · saved line present" : " · saved line missing"));
+    } else {
+      add("forecast", "Forecast", "warn", "no preserved forecast yet (builds at window open)");
+    }
+
+    var wd = d.watchdog || null;
+    if (wd) {
+      if (wd.critical > 0) add("watchdog", "Watchdog", "fail",
+        wd.issues + " issue(s) in last hour, " + wd.critical + " critical unresolved",
+        "Open Watchdog list below / Copy bug report", true);
+      else if (wd.issues > 0) add("watchdog", "Watchdog", "warn",
+        wd.issues + " issue(s) in last hour, none critical");
+      else add("watchdog", "Watchdog", "pass", "OK · " + (wd.total || 0) + " cached diagnostics");
+    }
+    var blockers = checks.filter(function (c) { return c.blocker; });
+    var warns = checks.filter(function (c) { return c.status === "warn"; });
+    var fails = checks.filter(function (c) { return c.status === "fail"; });
+    return {
+      checks: checks,
+      ready: blockers.length === 0,
+      blockers: blockers.map(function (c) { return c.label; }),
+      warnCount: warns.length, failCount: fails.length,
+      summary: "Ready for overnight: " + (blockers.length ? "NO" : "YES") +
+        " — " + warns.length + " warning" + (warns.length === 1 ? "" : "s") +
+        (blockers.length ? " · blockers: " + blockers.map(function (c) { return c.label; }).join(", ") : "")
+    };
+  }
+  state.evaluateHealth = evaluateHealth;
+
+  var lastHealth = null, healthRunning = false;
+  function renderHealth(result) {
+    lastHealth = result;
+    try {
+      var sum = document.querySelector("#lpHealthSummary");
+      if (sum) sum.textContent = result.summary;
+      var list = document.querySelector("#lpHealthList");
+      if (!list) return;
+      list.innerHTML = "";
+      result.checks.forEach(function (c) {
+        var row = el("div", "tiny lp-health-row");
+        var icon = c.status === "pass" ? "✅" : c.status === "warn" ? "⚠️" : "❌";
+        row.textContent = icon + " " + c.label + ": " + c.detail +
+          (c.hint ? " — " + c.hint : "");
+        list.appendChild(row);
+      });
+    } catch (e) {}
+  }
+  function healthReportText() {
+    if (!lastHealth) return "Livepred health check: not run yet";
+    var lines = ["Livepred overnight health check — App v" + VERSION,
+                 new Date().toLocaleString(), lastHealth.summary, ""];
+    lastHealth.checks.forEach(function (c) {
+      lines.push("[" + c.status.toUpperCase() + "] " + c.label + ": " + c.detail +
+        (c.hint ? " — " + c.hint : ""));
+    });
+    lines.push("", appStatusText());
+    return lines.join("\n");
+  }
+  state.healthReportText = healthReportText;
+
+  function runHealthChecks() {
+    if (healthRunning) return Promise.resolve(lastHealth);
+    healthRunning = true;
+    var sum = null;
+    try { sum = document.querySelector("#lpHealthSummary"); } catch (e) {}
+    if (sum) sum.textContent = "Running checks…";
+    var rec = plugin("LivepredRecorder");
+    var recState = null, roundTrip = null, workerOk = null, storageText = "";
+    var p0 = mergeTicks().catch(function () { return null; }); // merge backlog BEFORE judging
+    var p1 = p0.then(function () { return (rec && bridgeOk())
+      ? callPlugin(rec, "getState").then(function (st) {
+          recState = st; state.recorderResponds = true; state.recorder = st;
+          state.recorderOn = !!(st && st.enabled);
+        }).catch(function () { state.recorderResponds = false; })
+      : Promise.resolve(); });
+    var p2 = p1.then(function () {
+      // Non-destructive device-file round-trip: save current snapshot, load
+      // it back, compare counts. Never clears or replaces user data.
+      if (!state.native || !rec || typeof rec.loadWindows !== "function") return null;
+      return saveWindowsNow().then(function () {
+        return callPlugin(rec, "loadWindows");
+      }).then(function (res) {
+        var snapCount = null;
+        try {
+          var snap = typeof window.__lpWindowsSnapshot === "function"
+            ? window.__lpWindowsSnapshot() : null;
+          snapCount = snap && snap.windows ? snap.windows.length : null;
+        } catch (e) {}
+        roundTrip = !!(res && res.count != null &&
+          (snapCount == null || res.count >= Math.min(snapCount, res.count)) &&
+          res.count > 0 || (snapCount === 0 && res && res.count === 0));
+        if (res && res.count != null) {
+          state.windowsSaved = res.count;
+          state.windowsSavedAt = res.savedAt || state.windowsSavedAt;
+          updateWindowsLine();
+        }
+      }).catch(function () { roundTrip = false; });
+    });
+    var p3 = (function () {
+      // Worker reachability without spending quota on auth: 401/200 both
+      // prove reachable; 429 = quota; network error = unreachable.
+      if (window.__lpQuotaUntil && Date.now() < window.__lpQuotaUntil) {
+        workerOk = true; return Promise.resolve(); // quota-held: don't spend a request proving it
+      }
+      try {
+        return realFetch(WORKER_BASE + "/api/status", {method: "GET"})
+          .then(function (r) { workerOk = r.status !== 429; if (r.status === 429) workerOk = true; })
+          .catch(function () { workerOk = false; });
+      } catch (e) { workerOk = false; return Promise.resolve(); }
+    })();
+    var p4 = (function () {
+      try {
+        if (navigator.storage && navigator.storage.estimate) {
+          return navigator.storage.estimate().then(function (est) {
+            if (est && est.usage != null) {
+              storageText = "storage ~" + Math.round(est.usage / 1048576) + " MB used";
+            }
+          }).catch(function () {});
+        }
+      } catch (e) {}
+      return Promise.resolve();
+    })();
+    return Promise.all([p2, p3, p4]).then(function () {
+      var app = {};
+      try {
+        app = typeof window.__lpHealthData === "function" ? window.__lpHealthData() : {};
+      } catch (e) { app = {}; }
+      var nowS = Math.round(Date.now() / 1000);
+      var result = evaluateHealth({
+        native: {isNative: state.native, bridgeOk: bridgeOk(),
+                 detectedVia: state.detectedVia, origin: originText(), route: state.route},
+        recorder: {
+          responds: state.recorderResponds,
+          enabled: recState ? !!recState.enabled : null,
+          running: recState ? !!recState.running : null,
+          tickCount: recState ? recState.tickCount : null,
+          lastTickAgeS: recState && recState.lastAt ? Math.max(0, nowS - recState.lastAt) : null,
+          notificationPermission: recState ? recState.notificationPermission : null,
+          batteryExempt: recState ? recState.batteryExempt : null,
+          charging: recState ? recState.charging : null,
+          batteryLevel: recState ? recState.batteryLevel : null,
+          ticksStored: recState ? recState.ticksStored : null,
+          pendingTicks: pendingTicksOf(recState),
+          persistenceOk: recState ? recState.persistenceOk : null,
+          watchdogArmed: recState ? recState.watchdogArmed : null,
+          uptimeS: recState ? recState.uptimeS : null,
+          lastStopAt: recState ? recState.lastStopAt : null,
+          lastStopReason: recState ? recState.lastStopReason : null
+        },
+        app: app, appAgeS: (Date.now() - BOOT_AT) / 1000, workerReachable: workerOk,
+        windowsRoundTrip: roundTrip, storageText: storageText,
+        windowsSyncText: windowsStatusText(), watchdog: wdStatus()
+      });
+      renderHealth(result);
+      refreshToggle();
+      return result;
+    }).catch(function (e) {
+      var result = {checks: [], ready: false, blockers: ["health check"],
+        warnCount: 0, failCount: 1,
+        summary: "Ready for overnight: NO — health check failed: " + plainErr(e)};
+      renderHealth(result);
+      return result;
+    }).then(function (r) { healthRunning = false; return r; });
+  }
+  state.runHealthChecks = runHealthChecks;
+
+  var ensuring = false;
+  function ensureToggle() {
+    if (!shouldShowBox() || ensuring) return;
+    if (document.querySelector("#lpNativeBox")) return;
+    var box = document.querySelector("#qpBox");
+    if (!box || !box.parentNode) return; // observer/interval will retry
+    ensuring = true;
+    try {
+      var wrap = el("div", "qp-box");
+      wrap.id = "lpNativeBox";
+      var head = el("div", "qp-head");
+      var headSpan = el("span", null, "Keep running with screen off (app only)");
+      headSpan.appendChild(el("small", null,
+        "Records BTC + Kalshi quotes every ~20s in the background so saved windows and forecast grading keep filling while the screen is off. Shows a persistent notification. Signed live orders still go through Cloudflare."));
+      head.appendChild(headSpan);
+      wrap.appendChild(head);
+
+      var row = el("label", "srow");
+      var labelSpan = el("span", null, "Background recording");
+      var status = el("small", null, "Checking…");
+      status.id = "lpNativeStatus";
+      labelSpan.appendChild(status);
+      row.appendChild(labelSpan);
+      var toggle = el("input", "sw");
+      toggle.type = "checkbox";
+      toggle.id = "lpNativeToggle";
+      row.appendChild(toggle);
+      wrap.appendChild(row);
+
+      var winStatus = el("div", "tiny", windowsStatusText());
+      winStatus.id = "lpNativeWindowsStatus";
+      wrap.appendChild(winStatus);
+
+      var exportBtn = el("button", "btn-sec", "Export windows to Downloads");
+      exportBtn.type = "button";
+      exportBtn.id = "lpNativeExportWindows";
+      exportBtn.addEventListener("click", function () { exportWindowsToDownloads(exportBtn); });
+      wrap.appendChild(exportBtn);
+      var syncBtn = el("button", "btn-sec", "Sync windows now");
+      syncBtn.type = "button"; syncBtn.id = "lpNativeSyncWindows";
+      syncBtn.addEventListener("click", function () {
+        syncBtn.disabled = true;
+        mergeTicks().then(function () { return syncWindowsNow(true); })
+          .then(function () { syncBtn.disabled = false; refreshToggle(); });
+      });
+      wrap.appendChild(syncBtn);
+      var backupRow = el("label", "srow");
+      var backupSpan = el("span", null, "Auto-backup windows to Downloads (daily)");
+      backupSpan.appendChild(el("small", null,
+        "Windows only. New timestamped file each day — delete old copies manually."));
+      backupRow.appendChild(backupSpan);
+      var backupToggle = el("input", "sw");
+      backupToggle.type = "checkbox"; backupToggle.id = "lpWindowsAutoBackup";
+      try { backupToggle.checked = localStorage.getItem("lp_windows_autobackup") === "1"; } catch (e) {}
+      backupToggle.addEventListener("change", function () {
+        try { localStorage.setItem("lp_windows_autobackup", backupToggle.checked ? "1" : "0"); } catch (e) {}
+        if (backupToggle.checked) maybeAutoBackup();
+      });
+      backupRow.appendChild(backupToggle);
+      wrap.appendChild(backupRow);
+
+      var appStatus = el("div", "tiny");
+      appStatus.id = "lpNativeAppStatus";
+      appStatus.textContent = appStatusText();
+      wrap.appendChild(appStatus);
+
+      var retryBtn = el("button", "btn-sec", "Retry app connection");
+      retryBtn.type = "button";
+      retryBtn.id = "lpNativeRetry";
+      retryBtn.addEventListener("click", function () { retryDetection(); });
+      wrap.appendChild(retryBtn);
+
+      var healthHead = el("div", "qp-head");
+      var hhSpan = el("span", null, "Overnight health check");
+      hhSpan.appendChild(el("small", null,
+        "Checks bridge, recorder, feeds, AI, saved windows, local model and money mode before you sleep. Does not spend an AI call."));
+      healthHead.appendChild(hhSpan);
+      wrap.appendChild(healthHead);
+      var healthSummary = el("div", "tiny", "Not run yet — tap Run checks.");
+      healthSummary.id = "lpHealthSummary";
+      wrap.appendChild(healthSummary);
+      var healthList = el("div", null);
+      healthList.id = "lpHealthList";
+      wrap.appendChild(healthList);
+      var runBtn = el("button", "btn-sec", "Run checks");
+      runBtn.type = "button"; runBtn.id = "lpHealthRun";
+      runBtn.addEventListener("click", function () { runHealthChecks(); });
+      wrap.appendChild(runBtn);
+      var testAiBtn = el("button", "btn-sec", "Test AI (spends one call)");
+      testAiBtn.type = "button"; testAiBtn.id = "lpHealthTestAi";
+      testAiBtn.addEventListener("click", function () {
+        if (typeof window.__lpAskAI === "function") {
+          Promise.resolve(window.__lpAskAI()).then(function () { runHealthChecks(); })
+            .catch(function () { runHealthChecks(); });
+        }
+      });
+      wrap.appendChild(testAiBtn);
+      var copyBtn = el("button", "btn-sec", "Copy checks report");
+      copyBtn.type = "button"; copyBtn.id = "lpHealthCopy";
+      copyBtn.addEventListener("click", function () {
+        var text = healthReportText();
+        var done = function () { copyBtn.textContent = "Copied ✓"; };
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(done).catch(function () {});
+          } else {
+            var ta = document.createElement("textarea");
+            ta.value = text; document.body.appendChild(ta);
+            ta.select(); document.execCommand("copy"); ta.remove(); done();
+          }
+        } catch (e) {}
+      });
+      wrap.appendChild(copyBtn);
+      var wdHead = el("div", "qp-head");
+      var wdSpan = el("span", null, "App Watchdog");
+      wdSpan.appendChild(el("small", null,
+        "Self-checks every minute: feeds, recorder, sync, forecast/chart coherence, local model, AI, auto safety, quota, bridge. Issues are cached (no keys) with safe auto-recovery. Never arms real money."));
+      wdHead.appendChild(wdSpan);
+      wrap.appendChild(wdHead);
+      var wdSummary = el("div", "tiny", "Watchdog: not run yet");
+      wdSummary.id = "lpWatchdogSummary";
+      wrap.appendChild(wdSummary);
+      var wdList = el("div", null);
+      wdList.id = "lpWatchdogList"; wdList.hidden = true;
+      wrap.appendChild(wdList);
+      var wdToggle = el("button", "btn-sec", "Show issues");
+      wdToggle.type = "button"; wdToggle.id = "lpWatchdogToggle";
+      wdToggle.addEventListener("click", function () {
+        wdList.hidden = !wdList.hidden;
+        wdToggle.textContent = wdList.hidden ? "Show issues" : "Hide issues";
+        renderWatchdog();
+      });
+      wrap.appendChild(wdToggle);
+      var wdRun = el("button", "btn-sec", "Run watchdog now");
+      wdRun.type = "button"; wdRun.id = "lpWatchdogRun";
+      wdRun.addEventListener("click", function () { runWatchdog(true); });
+      wrap.appendChild(wdRun);
+      var wdClear = el("button", "btn-sec", "Clear log");
+      wdClear.type = "button"; wdClear.id = "lpWatchdogClear";
+      wdClear.addEventListener("click", function () { wdLog = []; wdSave(); });
+      wrap.appendChild(wdClear);
+      var bugBtn = el("button", "btn-sec", "Copy bug report");
+      bugBtn.type = "button"; bugBtn.id = "lpBugReportCopy";
+      bugBtn.addEventListener("click", function () {
+        var text = bugReportText();
+        var done = function () { bugBtn.textContent = "Copied ✓"; };
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText)
+            navigator.clipboard.writeText(text).then(done).catch(function () {});
+          else {
+            var ta = document.createElement("textarea");
+            ta.value = text; document.body.appendChild(ta);
+            ta.select(); document.execCommand("copy"); ta.remove(); done();
+          }
+        } catch (e) {}
+      });
+      wrap.appendChild(bugBtn);
+      renderWatchdog();
+      // Auto-run once shortly after the box first appears.
+      later(function () { if (!lastHealth) runHealthChecks(); }, 2500);
+
+      box.parentNode.insertBefore(wrap, box.nextSibling);
+
+      toggle.addEventListener("change", function () {
+        var rec = plugin("LivepredRecorder");
+        if (!rec) { refreshToggle(); return; }
+        toggle.disabled = true;
+        var p = callPlugin(rec, toggle.checked ? "start" : "stop");
+        Promise.resolve(p).then(function () { return mergeTicks(); }).catch(function (e) {
+          status.textContent = "Could not " + (toggle.checked ? "start" : "stop") + " recording: " + plainErr(e);
+        }).then(function () { toggle.disabled = false; refreshToggle(); });
+      });
+      refreshToggle();
+      if (!refreshTimer) {
+        refreshTimer = every(function () {
+          if (!document.hidden) { maybeInit(); ensureToggle(); refreshToggle(); }
+        }, 15000);
+      }
+    } finally {
+      ensuring = false;
+    }
+  }
+  state.ensureToggle = ensureToggle;
+
+  // ---- Native direct Kalshi signing (v2.1, real money, fail-closed) ----
+  // Key material lives only in Android Keystore-wrapped storage; JS can
+  // import/delete/check/order but can never read the key back.
+  function kalshiPlugin() { return plugin("LivepredKalshi"); }
+  window.__lpKalshi = {
+    available: function () { return !!kalshiPlugin() && bridgeOk(); },
+    state: function () {
+      var k = kalshiPlugin();
+      if (!k) return Promise.resolve({configured: false, route: "worker", killed: true});
+      return callPlugin(k, "getState").then(function (st) {
+        state.kalshiNative = st; return st;
+      }).catch(function () { return {configured: false, route: "worker", killed: true}; });
+    },
+    importKey: function (keyId, pem, caps) {
+      var k = kalshiPlugin();
+      if (!k) return Promise.reject(new Error("Native Kalshi plugin unavailable — update the app"));
+      return callPlugin(k, "importKey", {keyId: keyId, pem: pem,
+        maxCount: caps && caps.maxCount, maxMarket: caps && caps.maxMarket,
+        maxDay: caps && caps.maxDay});
+    },
+    deleteKey: function () { return callPlugin(kalshiPlugin(), "deleteKey"); },
+    setKill: function (on) { return callPlugin(kalshiPlugin(), "setKill", {on: !!on}); },
+    status: function () { return callPlugin(kalshiPlugin(), "status"); },
+    order: function (o) { return callPlugin(kalshiPlugin(), "order", o); },
+    signedCall: function (method, path) {
+      return callPlugin(kalshiPlugin(), "signedCall", {method: method, path: path});
+    }
+  };
+  // Refresh cached native-kalshi state for health/route display.
+  later(function () { try { window.__lpKalshi.state(); } catch (e) {} }, 1500);
+
+  // ---- Merge native tick log into saved windows (app.js hook) ----
+  var merging = false, mergePromise = null;
+  function mergeTicks() {
+    var rec = plugin("LivepredRecorder");
+    if (!rec || typeof window.__lpNativeMerge !== "function") return Promise.resolve(null);
+    if (merging && mergePromise) return mergePromise; // callers await the same merge
+    merging = true;
+    var since = 0;
+    try { since = Math.max(0, (+localStorage.getItem("lp_merged_through") || 0) - 900); } catch (e) {}
+    mergePromise = callPlugin(rec, "getTicks", {since: since}).then(function (res) {
+      var ticks = (res && res.ticks) || [];
+      state.lastTickFetch = {returned: ticks.length, total: res && res.total,
+                             error: (res && res.error) || ""};
+      if (!ticks.length) return null;
+      var out = window.__lpNativeMerge(ticks);
+      var maxT = 0;
+      ticks.forEach(function (t) { if (+t.t > maxT) maxT = +t.t; });
+      out = out || {windows: 0, points: 0};
+      out.ticks = ticks.length; out.through = maxT;
+      // "Recovered" = windows created/filled from ticks older than 20 min
+      // (backlog), so first v1.8 launch reports the overnight rescue.
+      out.recovered = out.recoveredWindows || 0;
+      state.lastMerge = out;
+      try { localStorage.setItem("lp_merged_through", String(maxT)); } catch (e) {}
+      try { window.dispatchEvent(new CustomEvent("lp-native-merged", {detail: out})); } catch (e) {}
+      if (out.recovered > 0) {
+        var el = document.querySelector("#lpNativeStatus");
+        if (el) el.textContent = "Recovered " + out.recovered +
+          " window(s) from recorder ticks · " + el.textContent;
+      }
+      // Await markMerged so the getState refresh below (and health/sync
+      // counters) see post-merge pending, not the pre-merge backlog.
+      return callPlugin(rec, "markMerged", {through: maxT})
+        .catch(function () {}).then(function () { return out; });
+    }).catch(function (e) {
+      state.lastMergeError = plainErr(e); // never silent again
+      return null;
+    }).then(function (out) {
+      // Refresh native state so summary/health see post-merge pending count.
+      return callPlugin(rec, "getState").then(function (st) {
+        state.recorder = st; state.recorderOn = !!(st && st.enabled);
+        state.recorderResponds = true;
+      }).catch(function () {}).then(function () { return out; });
+    }).then(function (out) {
+      merging = false; mergePromise = null;
+      if (out && (out.windows > 0 || out.points > 0)) scheduleWindowsSave(250);
+      return out;
+    });
+    return mergePromise;
+  }
+  state.mergeTicks = mergeTicks;
+  function ensureRecorderRunning() {
+    var rec = plugin("LivepredRecorder");
+    if (rec && typeof rec.ensureRunning === "function" && bridgeOk())
+      callPlugin(rec, "ensureRunning").then(function (st) {
+        state.recorder = st; state.recorderOn = !!(st && st.enabled);
+        state.recorderResponds = true;
+      }).catch(function () {});
+  }
+  state.ensureRecorderRunning = ensureRecorderRunning;
+  // Away summary / health await this so they count merged windows.
+  window.__lpWaitNativeMerge = function (timeoutMs) {
+    if (!state.native) return Promise.resolve(null);
+    return Promise.race([
+      mergeTicks(),
+      new Promise(function (res) { setTimeout(function () { res(null); }, timeoutMs || 8000); })
+    ]);
+  };
+
+  function killServiceWorker() {
+    // A SW registered before late detection could serve stale www in-app.
+    try {
+      if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+        navigator.serviceWorker.getRegistrations().then(function (regs) {
+          regs.forEach(function (r) { r.unregister(); });
+        }).catch(function () {});
+      }
+      if (window.caches && caches.keys) {
+        caches.keys().then(function (keys) {
+          keys.forEach(function (k) { caches.delete(k); });
+        }).catch(function () {});
+      }
+    } catch (e) {}
+  }
+
+  var initialized = false;
+  function step(name, fn) {
+    try { fn(); } catch (e) {
+      state.initErrors.push(name + ": " + plainErr(e));
+      updateStatusLine();
+    }
+  }
+  function init(via) {
+    if (initialized) { ensureToggle(); refreshToggle(); return; }
+    initialized = true;
+    state.native = true;
+    state.route = "direct";
+    state.detectedVia = via;
+    step("service-worker", killServiceWorker);
+    step("toggle", ensureToggle);
+    step("windows-restore", function () { restoreWindows().then(function () { syncWindowsNow(false); }); });
+    step("merge", function () { ensureRecorderRunning(); mergeTicks(); });
+    step("app-plugin", function () {
+      var app = plugin("App");
+      if (app && app.addListener && bridgeOk()) {
+        app.addListener("resume", function () { ensureToggle(); ensureRecorderRunning(); refreshToggle(); mergeTicks().then(function () { syncWindowsNow(false); }); runWatchdog(true); });
+        app.addListener("pause", function () { syncWindowsNow(false); });
+        app.addListener("backButton", function () {
+          var openModal = document.querySelector(".modal-bg.open");
+          if (openModal) { openModal.classList.remove("open"); return; }
+          if (typeof window.__lpGoHome === "function" && window.__lpGoHome()) return;
+          if (app.exitApp) { try { app.exitApp(); } catch (e) {} }
+        });
+      }
+    });
+    step("splash", function () {
+      var splash = plugin("SplashScreen");
+      if (splash && splash.hide && bridgeOk()) {
+        later(function () { callPlugin(splash, "hide").catch(function () {}); }, 400);
+      }
+    });
+    updateStatusLine();
+  }
+  state.init = init;
+
+  function maybeInit() {
+    if (initialized) return true;
+    var v = "";
+    try { v = detect(); } catch (e) { state.initErrors.push("detect: " + plainErr(e)); }
+    if (v) { init(v); return true; }
+    return false;
+  }
+  function retryDetection() {
+    state.initErrors = [];
+    var ok = maybeInit();
+    ensureToggle();
+    refreshToggle();
+    if (ok || state.native) { restoreWindows(); mergeTicks(); }
+    updateStatusLine();
+    return ok;
+  }
+  state.retryDetection = retryDetection;
+
+  // Boot: render the diagnostic box in plausible app contexts immediately
+  // (even before/without detection), watch for settings re-renders, and
+  // keep detecting: fast for ~10s, then every 2s indefinitely in app-like
+  // contexts. Known web hosts: no box, wrapper stays pass-through.
+  step("boot-box", ensureToggle);
+  step("observer", function () {
+    if (typeof MutationObserver === "function" && document.body) {
+      var mo = new MutationObserver(function () { ensureToggle(); });
+      mo.observe(document.body, { childList: true, subtree: true });
+      state._observer = mo;
+    }
+  });
+  every(function () {
+    if (!initialized) maybeInit();
+    ensureToggle();
+    updateStatusLine();
+  }, 2000);
+  every(function () { if (state.native && !document.hidden) syncWindowsNow(false); }, 5 * 60 * 1000);
+  every(function () {
+    if (document.hidden) return;
+    var close = null;
+    try { var hd = window.__lpHealthData && window.__lpHealthData();
+      close = hd && hd.forecast ? hd.forecast.close : null; } catch (e) {}
+    var rollover = close != null && wdLastClose != null && close !== wdLastClose;
+    if (close != null) wdLastClose = close;
+    runWatchdog(rollover);
+  }, 60 * 1000);
+  later(function () { runWatchdog(true); }, 8000);
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden) {
+      if (state.native) scheduleWindowsSave(0);
+    } else {
+      maybeInit(); ensureToggle(); ensureRecorderRunning(); refreshToggle();
+      if (state.native) mergeTicks();
+    }
+  });
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", function () {
+      maybeInit(); ensureToggle(); refreshToggle();
+      if (state.native) restoreWindows();
+    });
+  }
+  if (!maybeInit()) {
+    var tries = 0;
+    var poll = every(function () {
+      tries++;
+      if (maybeInit()) { clearInterval(poll); return; }
+      if (tries >= 100) {
+        clearInterval(poll);
+        state.detectionExpired = true;
+        if (!state.native) state.route = "web";
+        ensureToggle(); // plausible app: box stays with diagnostics
+        updateStatusLine();
+      }
+    }, 100);
+  }
+})();

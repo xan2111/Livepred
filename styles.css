@@ -1783,3 +1783,53 @@ input.field,select,input[type="number"],input[type="text"],input[type="url"]{bor
 #up,#down{border-radius:18px!important;font-weight:800;letter-spacing:-.02em}
 .price,.big-price{font-variant-numeric:tabular-nums;letter-spacing:-.04em}
 @media (max-width:640px){.card,.module,.chartcard{border-radius:18px!important}}
+
+
+/* v49 Auto Trader on-module controls */
+.at-quick-lbl{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--mut);margin-top:8px}
+#autoQuick .at-seg{margin-top:6px}
+.at-seg{display:grid;grid-template-columns:1fr 1.4fr 1fr;gap:4px;margin:10px 0 8px;background:rgba(127,127,127,.12);border-radius:12px;padding:4px}
+.at-seg4{grid-template-columns:1fr 1fr 1fr 1.2fr;flex:1;margin:0}
+.at-seg-b{min-height:40px;border:0;border-radius:9px;background:transparent;color:var(--mut);font-weight:650;font-size:13px;cursor:pointer;padding:6px 4px}
+.at-seg-b.on{background:#0052ff;color:#fff;box-shadow:0 4px 14px rgba(0,82,255,.35)}
+.at-row{display:flex;align-items:center;gap:8px;margin:0 0 8px}
+.at-lbl{font-size:12px;color:var(--mut);font-weight:650;white-space:nowrap}
+.at-steps{display:grid;grid-template-columns:1fr 1fr;gap:6px 14px;margin:2px 0 8px}
+.at-step{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12px;color:var(--mut)}
+.at-step-c{display:flex;align-items:center;gap:2px}
+.at-step-c b{min-width:52px;text-align:center;color:var(--txt);font-size:13px}
+.at-step-c button{width:36px;height:36px;border-radius:9px;border:1px solid var(--border,rgba(127,127,127,.35));background:rgba(127,127,127,.1);color:var(--txt);font-size:17px;cursor:pointer}
+.at-presets{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0 0 8px}
+.at-chip{min-height:36px;padding:6px 12px;border-radius:999px;border:1px solid var(--border,rgba(127,127,127,.35));background:transparent;color:var(--txt);font-size:12px;font-weight:600;cursor:pointer}
+.at-status{font-size:12px;line-height:1.55;color:var(--mut);margin:0 0 10px}
+@media (max-width:480px){.at-steps{grid-template-columns:1fr 1fr;gap:6px 8px}.at-step-c b{min-width:44px}}
+
+/* Local Model GUI module (v60) */
+.lm-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin-bottom:6px}
+.lm-side{font-size:22px;font-weight:800;letter-spacing:-.02em}
+.lm-up-t{color:var(--up)} .lm-dn-t{color:var(--dn)}
+.lm-gauge{display:flex;height:14px;border-radius:999px;overflow:hidden;background:var(--line)}
+.lm-g-up{background:var(--up);min-width:0;transition:width .4s}
+.lm-g-dn{background:var(--dn);min-width:0;transition:width .4s}
+.lm-gauge-lab{display:flex;justify-content:space-between;font-size:11px;font-weight:700;color:var(--mut);margin-top:3px}
+.lm-sec{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--mut);margin:12px 0 5px}
+.lm-row{display:flex;align-items:center;gap:8px;margin:4px 0;font-size:12px}
+.lm-lab{flex:0 0 86px;color:var(--mut2)}
+.lm-track{flex:1;height:9px;border-radius:999px;background:var(--line);overflow:hidden;display:block}
+.lm-fill{display:block;height:100%;border-radius:999px;transition:width .4s}
+.lm-local{background:var(--accent)} .lm-quote{background:var(--info)} .lm-model{background:var(--mut)}
+.lm-val{flex:0 0 auto;font-weight:700;min-width:64px;text-align:right}
+.lm-note{font-weight:400;color:var(--mut);font-size:11px}
+.lm-band{position:relative;height:16px;border-radius:6px;background:var(--line);margin-top:2px}
+.lm-bandseg{position:absolute;top:3px;height:10px;border-radius:5px;background:color-mix(in srgb,var(--accent) 45%,transparent);border:1px solid var(--accent)}
+.lm-mark{position:absolute;top:0;width:2px;height:16px;margin-left:-1px}
+.lm-mark-end{background:var(--accent);width:7px;height:7px;border-radius:2px;top:4px;margin-left:-3px;transform:rotate(45deg)}
+.lm-mark-strike{background:var(--warn)}
+.lm-mark-live{background:var(--up);width:7px;height:7px;border-radius:50%;top:4px;margin-left:-3px}
+.lm-band-lab{display:flex;justify-content:space-between;gap:6px;font-size:11px;color:var(--mut);margin-top:3px;flex-wrap:wrap}
+.lm-edge-hot{font-size:12px;font-weight:700;color:var(--accent);margin-top:6px}
+.lm-gate{height:11px}
+.lm-gatefill{background:var(--accent)}
+#localCard .srow{padding:4px 0}
+@media (max-width:420px){.lm-lab{flex-basis:72px}.lm-val{min-width:54px}.lm-side{font-size:19px}}
+.lg-ok{color:var(--up);font-weight:800}.lg-bad{color:var(--dn);font-weight:800}

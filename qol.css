@@ -7,7 +7,7 @@ body.fit-mods #sidePanel>#modDock,body.fit-mods #sidePanel>#forecasterCard,body.
 body.fit-mods #sidePanel>.card{padding:9px 10px;margin:0;min-width:0;overflow:hidden}
 body.fit-mods #sidePanel .sec-t{font-size:13px}
 body.fit-mods #sidePanel .sec-s,body.fit-mods #sidePanel .tiny{font-size:11px;line-height:1.35}
-body.fit-mods #sidePanel .card.qol-collapsed>*:not(.sec-h){display:none!important}
+body.fit-mods #sidePanel .card.qol-collapsed>*:not(.sec-h):not(.module-keep){display:none!important}
 body.fit-mods #sidePanel .card .sec-h{cursor:pointer;margin-bottom:5px}
 body.fit-mods #sidePanel .card.qol-collapsed .sec-h{margin-bottom:0}
 body.fit-mods #sidePanel .card:not(.qol-collapsed){max-height:42dvh;overflow-y:auto;scrollbar-width:thin}
@@ -134,3 +134,118 @@ body.fit-mods #sidePanel img,body.fit-mods #sidePanel iframe,body.fit-mods #side
  body.fit-mods #sidePanel{grid-template-columns:1fr!important;padding:8px}
  #chart{height:clamp(260px,42dvh,420px)!important}
 }
+
+/* ===== v47 modern Settings + quote-proxy choice + zoom hardening =====
+   Settings only: grouped cards, sticky search, segmented proxy choice.
+   Chart rules at the end only re-assert touch/pointer behavior. */
+#view-settings{max-width:920px}
+#settingsCard{border-radius:20px;padding:16px}
+#settingsCard .sec-t{font-size:20px;font-weight:800;letter-spacing:-.02em}
+#settingsCard .sec-s{font-size:12.5px;color:var(--mut)}
+#view-settings #settingsCard .set{max-height:none;overflow:visible}
+#settingsCard .set{display:flex;flex-direction:column;gap:10px;margin-top:12px;min-width:0}
+#settingsCard .set>*{min-width:0;max-width:100%}
+#qolSettings{order:1}#lpSetOverhaul{order:2}#lpSystems{order:3}#qolPresets{order:4}
+#settingsCard .set>details.set-cat{order:5}
+#qolSettings,#lpSetOverhaul,#lpSystems,#qolPresets,#settingsCard details.set-cat{
+  background:var(--card2);border:1px solid var(--line);border-radius:18px;
+  padding:6px 14px 12px;margin:0;box-shadow:none}
+#qolPresets{padding:0;border:0;background:transparent}
+#qolPresets details.set-cat{padding:6px 14px 12px}
+#settingsCard .set-g{font-size:15px;font-weight:750;text-transform:none;letter-spacing:-.01em;
+  color:var(--txt);margin:10px 0 4px;padding:0;border:0}
+#settingsCard details.set-cat>summary{display:flex;align-items:center;gap:10px;min-height:56px;
+  padding:8px 2px;font-size:15px;font-weight:750;cursor:pointer;list-style:none;background:transparent;color:var(--txt)}
+#settingsCard details.set-cat>summary::-webkit-details-marker{display:none}
+#settingsCard details.set-cat>summary::before{content:none}
+#settingsCard .set-ico{display:grid;place-items:center;width:34px;height:34px;flex:0 0 34px;
+  border-radius:10px;background:var(--bg2);border:1px solid var(--line);font-size:16px}
+#settingsCard .set-name{flex:1;min-width:0}
+#settingsCard .set-chev{color:var(--mut);font-size:20px;line-height:1;transition:transform .18s}
+#settingsCard details.set-cat[open]>summary .set-chev{transform:rotate(90deg)}
+#settingsCard details.set-cat>*:not(summary){padding-left:2px;padding-right:2px}
+#settingsCard .srow{display:flex;align-items:center;justify-content:space-between;gap:14px;
+  min-height:52px;padding:9px 2px;border-top:0;border-bottom:1px solid var(--line);
+  font-size:14px;flex-wrap:wrap}
+#settingsCard .srow>span{min-width:min(220px,100%);flex:1}
+#settingsCard .srow small{font-size:12px;color:var(--mut);line-height:1.4;margin-top:2px}
+#settingsCard input[type="number"],#settingsCard input[type="text"],#settingsCard input[type="url"],
+#settingsCard input[type="password"],#settingsCard select{
+  min-height:44px;border-radius:12px;border:1px solid var(--line2);background:var(--bg2);
+  color:var(--txt);padding:8px 12px;font-size:14px;max-width:100%;box-sizing:border-box}
+#settingsCard input[type="number"]{width:104px;text-align:right}
+#settingsCard select{max-width:min(240px,58vw)}
+#settingsCard input[type="color"]{width:52px;height:44px;border-radius:12px;border:1px solid var(--line2);
+  background:var(--bg2);padding:4px;cursor:pointer}
+#settingsCard input.sw{width:46px;height:26px;border-radius:13px;flex:0 0 auto;cursor:pointer}
+#settingsCard input.sw::after{width:20px;height:20px;top:3px;left:3px}
+#settingsCard input.sw:checked::after{transform:translateX(20px)}
+#settingsCard .btn2,#settingsCard .qol-bar button,#settingsCard .qol-bar .btn-sec{
+  min-height:44px;border-radius:999px;padding:9px 16px;font-weight:650;max-width:100%;white-space:normal}
+#settingsCard .qol-bar{gap:8px;margin:10px 0 4px}
+#settingsCard .tiny{color:var(--mut);line-height:1.45}
+#settingsCard :focus-visible{outline:2px solid #0052ff;outline-offset:2px}
+/* sticky prominent search */
+#settingsCard .lp-searchbar{position:sticky;top:calc(var(--nav-h,56px) + 8px);z-index:20;
+  display:flex;align-items:center;gap:8px;margin:8px -4px 2px;padding:8px;
+  background:var(--card);border:1px solid var(--line2);border-radius:999px;
+  box-shadow:0 8px 24px rgba(0,0,0,.18)}
+#settingsCard .lp-search-ico{padding-left:8px;font-size:15px}
+#settingsCard .lp-searchbar input[type="search"]{flex:1;min-width:0;min-height:44px;border:0;
+  background:transparent;color:var(--txt);font-size:16px;outline:none;padding:6px 2px}
+#settingsCard .lp-searchbar button{min-height:40px}
+#lpSetSearchInfo{padding:2px 6px 0;min-height:0}
+#lpSetSearchInfo:empty{display:none}
+/* quote proxy choice */
+.qp-box{padding:10px 2px 12px;border-bottom:1px solid var(--line)}
+.qp-head span{display:flex;flex-direction:column;gap:2px;font-size:14px;font-weight:650}
+.qp-head small{font-size:12px;color:var(--mut);font-weight:400;line-height:1.4}
+.qp-seg{display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;margin:12px 0 4px;
+  background:var(--bg2);border:1px solid var(--line);border-radius:16px;padding:4px}
+.qp-seg button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;
+  min-height:54px;border:0;border-radius:12px;background:transparent;color:var(--mut);
+  font-size:14px;font-weight:700;cursor:pointer;padding:7px 4px;min-width:0}
+.qp-seg button small{font-size:11px;font-weight:550;opacity:.85}
+.qp-seg button.on{background:#0052ff;color:#fff;box-shadow:0 4px 14px rgba(0,82,255,.35)}
+.qp-panel{padding:6px 2px 2px}
+.qp-panel[hidden],.qp-urlrow[hidden]{display:none!important}
+.qp-note{font-size:12.5px;color:var(--mut);line-height:1.5;margin:6px 0}
+.qp-steps{border:1px solid var(--line);border-radius:14px;background:var(--bg2);padding:2px 12px 8px;margin:8px 0}
+.qp-steps summary{min-height:44px;display:flex;align-items:center;font-size:13.5px;font-weight:700;cursor:pointer;color:var(--txt)}
+.qp-steps ol{margin:4px 0 8px;padding-left:20px;font-size:13px;line-height:1.55;color:var(--txt)}
+.qp-steps li{margin:5px 0;overflow-wrap:anywhere}
+.qp-urlrow{display:flex;gap:8px;align-items:stretch;margin-top:10px}
+.qp-urlrow input{flex:1;min-width:0}
+.qp-urlrow button{flex:0 0 auto;min-width:76px}
+.qp-result{padding:6px 2px 0;min-height:0}
+.qp-result:empty{display:none}
+.qp-result.good{color:#2ecc71;font-weight:650}
+.qp-result.bad{color:#ff7a7e;font-weight:600}
+html[data-theme="light"] .qp-result.good{color:#047857}
+html[data-theme="light"] .qp-result.bad{color:#be123c}
+html[data-theme="light"] #settingsCard .lp-searchbar{box-shadow:0 8px 24px rgba(15,23,42,.10)}
+@media(max-width:560px){
+  #settingsCard{padding:12px 10px;border-radius:18px}
+  #qolSettings,#lpSetOverhaul,#lpSystems,#settingsCard details.set-cat{padding:4px 10px 10px;border-radius:16px}
+  #settingsCard select{max-width:52vw}
+  #settingsCard input[type="number"]{width:88px}
+  .qp-seg button{font-size:13px;min-height:50px}
+  .qp-seg button small{font-size:10px}
+  #settingsCard .lp-searchbar{top:8px}
+}
+@media(min-width:700px){
+  #settingsCard .srow{padding-left:6px;padding-right:6px}
+}
+@media(prefers-reduced-motion:reduce){
+  #settingsCard *,#settingsCard *::before,#settingsCard *::after{transition:none!important;animation:none!important}
+}
+body.qol-reduce-motion #settingsCard *{transition:none!important;animation:none!important}
+/* zoom controls: always tappable, never covered by settings/modern layers */
+#chart{touch-action:none}
+.cz{pointer-events:auto;z-index:6}
+.cz button{min-width:44px;min-height:44px;touch-action:manipulation;pointer-events:auto}
+/* Native app box must never be silently hidden (v1.1-v1.5 bug) */
+#lpNativeBox{display:block!important}
+#lpNativeBox .lp-health-row{padding:3px 0;line-height:1.45}
+#lpHealthSummary{font-weight:700;padding:6px 0}
+body.fit-mods #localCard:not(.qol-collapsed){max-height:58dvh}

@@ -9,8 +9,56 @@ const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(P));}catch(e){}};
 const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
 const esc=s=>String(s||"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
+/* lp-pure:start — pure logic, extracted verbatim by synthetic tests */
+// Settings search plan. Input tree nodes: {title, text, always, children[]}
+// title = section header text, text = node's own searchable text (rows),
+// always = unit stays visible even with no match (holds the search bar).
+// Output mirrors input: {visible, open, items:[child plans], matchCount}.
+// A title match shows the whole section; otherwise only matching
+// rows/children show and only sections containing a match open.
+// Empty query = everything visible, open state left to caller (open:null).
+function lpSettingsSearchPlan(nodes,q){
+  q=String(q||"").trim().toLowerCase();
+  const walk=(n)=>{
+    const kids=(n.children||[]).map(walk);
+    if(!q)return{visible:true,open:null,items:kids,matchCount:0};
+    const titleHit=!!(n.title&&n.title.toLowerCase().includes(q));
+    const ownHit=!!(n.text&&n.text.toLowerCase().includes(q));
+    let count=(ownHit?1:0)+kids.reduce((s,k)=>s+k.matchCount,0);
+    if(titleHit){ // whole section matches: show all descendants
+      const showAll=(k)=>({visible:true,open:true,items:k.items.map(showAll),matchCount:k.matchCount});
+      return{visible:true,open:true,items:kids.map(showAll),matchCount:Math.max(count,1)};
+    }
+    const anyKid=kids.some(k=>k.visible);
+    return{visible:!!(n.always||ownHit||anyKid),open:!!(ownHit||anyKid),items:kids,matchCount:count};
+  };
+  return (nodes||[]).map(walk);
+}
+// Quote-proxy health-test result mapping (plain language).
+function lpProxyTestResult(r){
+  r=r||{};
+  if(r.error==="timeout")return{ok:false,kind:"unreachable",message:"No answer within 8 seconds — proxy unreachable. Check it's running/deployed, then Test again. Quotes keep using Cloudflare meanwhile."};
+  if(r.error)return{ok:false,kind:"unreachable",message:"Couldn't reach that URL — check it's copied exactly and the proxy is running. Quotes keep using Cloudflare meanwhile."};
+  if(r.status===401||r.status===403)return{ok:false,kind:"wrong",message:r.mode==="supabase"
+    ?"Reached Supabase but it refused (HTTP "+r.status+") — turn OFF “Verify JWT” in the function settings, then Test again."
+    :"Reached something, but it refused (HTTP "+r.status+") — that's not the Livepred proxy answering. Check the URL."};
+  if(r.status===404)return{ok:false,kind:"wrong",message:"That address answered “not found” (404) — wrong URL, or the function isn't deployed yet."};
+  if(r.status>=400)return{ok:false,kind:"wrong",message:"Proxy answered with an error (HTTP "+r.status+") — check the setup steps, then Test again."};
+  if(r.json&&r.json.ok===true)return{ok:true,kind:"works",message:"✓ Proxy works — public quotes will use it and save ~5.7k Cloudflare invocations/day. Worker stays as automatic fallback."};
+  return{ok:false,kind:"wrong",message:"Something answered, but it isn't the Livepred quote proxy — check you pasted the right URL."};
+}
+function lpProxyModeInfer(mode,url){
+  if(["off","supabase","home"].includes(mode))return mode;
+  return url?(/supabase\.co/i.test(url)?"supabase":"home"):"off";
+}
+window.__lpSettingsSearchPlan=lpSettingsSearchPlan;
+window.__lpProxyTestResult=lpProxyTestResult;
+window.__lpProxyModeInfer=lpProxyModeInfer;
+/* lp-pure:end */
+
+
 /* ---------- Modules: fit all on screen ---------- */
-const MODULES=[["callCard","Call"],["tellCard","Teller"],["coachCard","Coach"],["aiCard","AI"],["autoCard","Auto"],["forecasterCard","Forecast"],["patCard","Patterns"],["boardCard","Board"],["whaleCard","Whales"],["settingsCard","Settings"]];
+const MODULES=[["callCard","Call"],["tellCard","Teller"],["coachCard","Coach"],["aiCard","AI"],["autoCard","Auto"],["forecasterCard","Forecast"],["localCard","Local"],["patCard","Patterns"],["boardCard","Board"],["whaleCard","Whales"],["settingsCard","Settings"]];
 function applyFit(){
   document.body.classList.toggle("fit-mods",!!P.fit);
   document.body.classList.toggle("qol-reduce-motion",!!P.reduceMotion);
@@ -26,8 +74,20 @@ function buildDock(){
   side.prepend(dock);
   $("#qolFitBtn").onclick=()=>{P.fit=!P.fit;save();applyFit();};
   const asp=$("#qolAspect");asp.value=P.aspect||"auto";asp.onchange=()=>{P.aspect=asp.value;save();applyFit();window.dispatchEvent(new Event("resize"));};
-  $("#qolExpand").onclick=()=>{P.collapsed={};save();applyFit();};
-  $("#qolCollapse").onclick=()=>{MODULES.forEach(([id])=>P.collapsed[id]=true);save();applyFit();};
+  const notifyAll=(collapsed)=>{try{window.dispatchEvent(new CustomEvent("lp-modules-collapsed",{detail:{collapsed}}));}catch(e){}};
+  $("#qolExpand").onclick=()=>{P.collapsed={};save();applyFit();notifyAll(false);};
+  $("#qolCollapse").onclick=()=>{MODULES.forEach(([id])=>P.collapsed[id]=true);save();applyFit();notifyAll(true);};
+  // App module system (Expand buttons / Settings) keeps this state in sync,
+  // otherwise Expand all here left app-collapsed modules stuck shut (v50).
+  window.addEventListener("lp-modules-collapsed",e=>{
+    const collapsed=!!(e.detail&&e.detail.collapsed);
+    if(collapsed)MODULES.forEach(([id])=>P.collapsed[id]=true);else P.collapsed={};
+    save();applyFit();
+  });
+  window.addEventListener("lp-module-collapsed",e=>{
+    if(!e.detail||!e.detail.id)return;
+    P.collapsed[e.detail.id]=!!e.detail.collapsed;save();applyFit();
+  });
   // Tap a module header to fold/unfold it (keyboard + screen-reader accessible)
   MODULES.forEach(([id])=>{const el=document.getElementById(id);if(!el)return;
     const head=el.querySelector(".sec-h")||el.querySelector("summary"); if(!head)return;
@@ -37,7 +97,8 @@ function buildDock(){
     head.title="Tap to fold / unfold";
     head.setAttribute("role","button");head.setAttribute("tabindex","0");head.setAttribute("aria-controls",bodyId);
     sync();
-    const toggle=()=>{P.collapsed[id]=!P.collapsed[id];save();applyFit();sync();};
+    const toggle=()=>{P.collapsed[id]=!P.collapsed[id];save();applyFit();sync();
+      try{window.dispatchEvent(new CustomEvent("lp-module-collapsed",{detail:{id,collapsed:!!P.collapsed[id]}}));}catch(e){}};
     head.addEventListener("click",e=>{
       if(e.target.closest("button,input,select,a,label"))return;
       toggle();
@@ -62,8 +123,9 @@ function buildSettingsQoL(){
   const card=$("#settingsCard .set"); if(!card||$("#qolSettings"))return;
   const bar=document.createElement("div");bar.id="qolSettings";
   bar.innerHTML=`<div class="set-g">Quick settings</div>
-  <div class="qol-bar"><input type="search" id="qolSearch" placeholder="Search settings… e.g. cooldown, forecast, whale" aria-label="Search settings">
+  <div class="qol-bar lp-searchbar"><span class="lp-search-ico" aria-hidden="true">🔍</span><input type="search" id="qolSearch" placeholder="Search settings… e.g. cooldown, forecast, whale" aria-label="Search settings">
   <button type="button" id="qolClear">Clear</button></div>
+  <div class="tiny" id="lpSetSearchInfo" aria-live="polite"></div>
   <label class="srow"><span>Trading preset</span><select id="qolPreset"><option value="">Choose…</option><option value="conservative">Conservative</option><option value="balanced">Balanced</option><option value="strict">Strict forecast</option></select></label>
   <label class="srow"><span>Fit all modules on screen<small>2-column compact modules, tap headers to fold</small></span><input type="checkbox" class="sw" id="qolFitToggle"></label>
   <label class="srow"><span>Reduce motion<small>Turn off animations</small></span><input type="checkbox" class="sw" id="qolMotion"></label>
@@ -80,15 +142,80 @@ function buildSettingsQoL(){
     try{await navigator.clipboard.writeText(txt);}catch(e){}
   };
   const search=$("#qolSearch");
-  const filter=()=>{
-    const q=search.value.trim().toLowerCase();
-    $$("#settingsCard .srow, #settingsCard .set-g, #settingsCard .set-sub, #settingsCard details.set-cat").forEach(el=>{
-      if(el.closest("#qolSettings"))return;
-      el.classList.toggle("qol-hide",!!q&&!el.textContent.toLowerCase().includes(q));
+  // v47 search fix. Root cause of "search opens everything": the old filter
+  // set d.open=true on every section whose full text matched, the app's
+  // ontoggle handler persisted that to ST.setOpen, and clearing the search
+  // never restored it — so one search permanently opened all sections.
+  // Now: snapshot open state when a search starts, suppress persistence
+  // while searching (window.__lpSetSearching, checked in app.js ontoggle),
+  // open only sections containing matches, restore exactly on clear.
+  let preSearch=null; // {open:Map(el->bool), setOpen:{...}}
+  const setRoot=()=>$("#settingsCard .set");
+  // Build a plan tree from the live DOM. Units = top-level children of .set;
+  // items = their element children (rows, bars, nested details, blocks).
+  const nodeOf=(el,isUnit)=>{
+    const isDetails=el.tagName==="DETAILS";
+    const head=isDetails?el.querySelector(":scope > summary"):el.querySelector(":scope > .set-g");
+    const title=head?(el.dataset&&el.dataset.setName)||head.textContent.trim():"";
+    const kids=[...el.children].filter(c=>c!==head&&!c.classList.contains("lp-searchbar")&&c.id!=="lpSetSearchInfo");
+    const itemNodes=kids.map(c=>{
+      if(c.tagName==="DETAILS")return{el:c,...nodeOf(c,false)};
+      const sub=[...c.children].filter(x=>x.classList&&(x.classList.contains("srow")||x.tagName==="DETAILS"));
+      if(sub.length&&!c.classList.contains("srow"))
+        return{el:c,title:"",text:"",children:sub.map(s=>s.tagName==="DETAILS"?{el:s,...nodeOf(s,false)}:{el:s,title:"",text:s.textContent,children:[]})};
+      return{el:c,title:"",text:c.textContent,children:[]};
     });
-    if(q)$$("#settingsCard details.set-cat").forEach(d=>{if(!d.classList.contains("qol-hide"))d.open=true;});
+    return{title,text:isDetails?"":(head?"":el.textContent),always:el.id==="qolSettings",children:itemNodes};
+  };
+  const applyPlan=(el,plan,isUnit)=>{
+    el.classList.toggle("qol-hide",!plan.visible);
+    if(el.tagName==="DETAILS"&&plan.open!==null)el.open=plan.open;
+    const head=el.tagName==="DETAILS"?el.querySelector(":scope > summary"):el.querySelector(":scope > .set-g");
+    const kids=[...el.children].filter(c=>c!==head&&!c.classList.contains("lp-searchbar")&&c.id!=="lpSetSearchInfo");
+    kids.forEach((c,i)=>{
+      const cp=plan.items[i]; if(!cp)return;
+      if(c.tagName==="DETAILS"){applyPlan(c,cp,false);return;}
+      const sub=[...c.children].filter(x=>x.classList&&(x.classList.contains("srow")||x.tagName==="DETAILS"));
+      if(sub.length&&!c.classList.contains("srow")&&cp.items.length===sub.length){
+        c.classList.toggle("qol-hide",!cp.visible);
+        sub.forEach((s,j)=>{const sp=cp.items[j];if(!sp)return;
+          if(s.tagName==="DETAILS")applyPlan(s,sp,false);else s.classList.toggle("qol-hide",!sp.visible);});
+      }else c.classList.toggle("qol-hide",!cp.visible);
+    });
+  };
+  const filter=()=>{
+    const root=setRoot(); if(!root)return;
+    const q=search.value.trim().toLowerCase();
+    const info=$("#lpSetSearchInfo");
+    if(!q){
+      // Restore exactly: visibility, open state, and persisted setOpen.
+      root.querySelectorAll(".qol-hide").forEach(el=>el.classList.remove("qol-hide"));
+      if(preSearch){
+        preSearch.open.forEach((wasOpen,el)=>{el.open=wasOpen;});
+        try{ST.setOpen=preSearch.setOpen;saveST();}catch(e){}
+        preSearch=null;
+      }
+      window.__lpSetSearching=false;
+      if(info)info.textContent="";
+      return;
+    }
+    if(!preSearch){
+      const open=new Map();
+      root.querySelectorAll("details").forEach(d=>open.set(d,d.open));
+      let setOpen={}; try{setOpen=JSON.parse(JSON.stringify(ST.setOpen||{}));}catch(e){}
+      preSearch={open,setOpen};
+    }
+    window.__lpSetSearching=true;
+    const units=[...root.children];
+    const tree=units.map(u=>nodeOf(u,true));
+    const plans=lpSettingsSearchPlan(tree,q);
+    units.forEach((u,i)=>applyPlan(u,plans[i],true));
+    const total=plans.reduce((s,p)=>s+p.matchCount,0);
+    if(info)info.textContent=total?total+" matching setting"+(total===1?"":"s")+" — clear search to restore your sections."
+                                   :"No settings match “"+search.value.trim()+"”. Try a shorter word, or clear the search.";
   };
   search.addEventListener("input",filter);
+  search.addEventListener("keydown",e=>{if(e.key==="Escape"){search.value="";filter();}});
   $("#qolClear").onclick=()=>{search.value="";filter();search.focus();};
 }
 
@@ -134,9 +261,12 @@ function buildMedia(){
     $("[data-load]",box).onclick=async()=>{
       let src=embedUrl(kind,input.value);
       if(kind==="soundcloud"&&src){state.textContent="Resolving SoundCloud link…";
-        try{let r=await fetch("/api/oembed?url="+encodeURIComponent(input.value.trim())); if(!r.ok) r=await fetch("https://soundcloud.com/oembed?format=json&url="+encodeURIComponent(input.value.trim()));
+        try{const ck="lp_oembed_"+input.value.trim();let cached=null;
+          try{cached=JSON.parse(localStorage.getItem(ck)||"null");}catch(e){}
+          if(cached&&cached.src&&Date.now()-cached.at<7*86400000)src=cached.src;
+          else{let r=await fetch("/api/oembed?url="+encodeURIComponent(input.value.trim())); if(!r.ok) r=await fetch("https://soundcloud.com/oembed?format=json&url="+encodeURIComponent(input.value.trim()));
           if(r.ok){const j=await r.json();const m=/src="([^"]+)"/.exec(j.html||"");
-            if(m)src=m[1].replace(/&amp;/g,"&");}}catch(e){}}
+            if(m){src=m[1].replace(/&amp;/g,"&");try{localStorage.setItem(ck,JSON.stringify({src,at:Date.now()}));}catch(e){}}}}}catch(e){}}
       if(!src){state.textContent="That link doesn't look like a "+kind+" link";return;}
       P.media[kind]=input.value.trim();save();
       slot.innerHTML=`<iframe title="${kind} player" loading="lazy" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen class="${kind==="spotify"?"tall":""}" src="${esc(src)}"></iframe>`;
@@ -154,7 +284,7 @@ const SHOW_ID={callCard:"s_calls",tellCard:"s_tell",coachCard:"s_showCoach",aiCa
 const LAYOUTS={
  "All modules":MODULES.map(m=>m[0]),
  "Trading focus":["callCard","tellCard","autoCard","forecasterCard","whaleCard"],
- "Forecast focus":["forecasterCard","callCard","patCard","boardCard"],
+ "Forecast focus":["forecasterCard","localCard","callCard","patCard","boardCard"],
  "Auto watch":["autoCard","callCard","tellCard","whaleCard"],
  "Patterns":["patCard","boardCard","callCard","forecasterCard"],
  "Minimal":["callCard","forecasterCard"]
@@ -308,6 +438,13 @@ function lpValidateSettings(){
   if(!ST.dailyLossOn)issues.push("Daily loss limit is OFF — no automatic stop on a bad day.");
   if(ST.autoStakePct>20)issues.push("Stake "+ST.autoStakePct+"% of balance per bet is very aggressive.");
   if(ST.kalshiMode==="required")issues.push("Kalshi feed = Required — buys pause whenever Kalshi/Cloudflare is down (like the 429 limit). Optional is safer.");
+  ST.quoteProxyMode=window.__lpProxyModeInfer?window.__lpProxyModeInfer(ST.quoteProxyMode,ST.quoteProxyUrl):(ST.quoteProxyMode||"off");
+  ["quoteProxyUrl","quoteProxyUrlSupabase","quoteProxyUrlHome"].forEach(k=>{
+    if(ST[k]&&!(window.__lpQuoteProxy&&window.__lpQuoteProxy.valid(ST[k]))){ST[k]="";fixes.push("invalid "+k+" cleared (must be public HTTPS)");}
+  });
+  if(ST.quoteProxyMode==="supabase"&&ST.quoteProxyUrlSupabase)ST.quoteProxyUrl=ST.quoteProxyUrlSupabase;
+  if(ST.quoteProxyMode==="home"&&ST.quoteProxyUrlHome)ST.quoteProxyUrl=ST.quoteProxyUrlHome;
+  if(ST.quoteProxyMode==="off")ST.quoteProxyUrl="";
   if(ST.autoSL>0&&ST.autoTP>0&&ST.autoSL>ST.autoTP*2)issues.push("Stop-loss much bigger than take-profit — risk/reward is upside down.");
   if(window.__lpQuotaUntil&&Date.now()<window.__lpQuotaUntil)issues.push("Cloudflare limit active — Worker features paused, local-only mode until retry succeeds.");
   return{issues,fixes};
@@ -345,15 +482,9 @@ function buildSettingsOverhaul(){
 }
 
 /* ---------- All-systems pack: settings, backtest, journal tiles, budget, settle avg, alerts ---------- */
-(function(){
-  // request budget meter
-  const realFetch=window.fetch.bind(window);
-  window.fetch=function(input,opts){try{const u=String((input&&input.url)||input);
-    if(u.startsWith("/api/")){const k="lp_req_"+new Date().toISOString().slice(0,10);
-      localStorage.setItem(k,String((+localStorage.getItem(k)||0)+1));}}catch(e){}
-    return realFetch(input,opts);};
-  window.__lpReqToday=()=>+localStorage.getItem("lp_req_"+new Date().toISOString().slice(0,10))||0;
-})();
+/* Request budget meter lives in app.js's fetch wrapper: it counts only requests
+   actually sent to the Worker (locally-blocked synthetic 429s don't count) and
+   exposes __lpReqToday/__lpReqSession/__lpReqPerDayEst. */
 function lpSystemsSettings(){
   const card=$("#settingsCard .set");if(!card||$("#lpSystems"))return;
   const box=document.createElement("div");box.id="lpSystems";
@@ -414,7 +545,7 @@ function lpJournalTiles(){
   const auto=agg(closed.filter(t=>t.auto)),man=agg(closed.filter(t=>!t.auto));
   const tile=(l,a)=>`<div class="fc-tile"><div class="fc-lab">${l}</div><div class="fc-val">${a.n?Math.round(a.w/a.n*100)+"%":"—"}</div><div class="fc-sub">${a.n} trades · $${a.p.toFixed(2)}</div></div>`;
   host.innerHTML=`<div class="fc-grid">${tile("All closed",all)}${tile("UP bets",up)}${tile("DOWN bets",dn)}${tile("Auto",auto)}${tile("Manual",man)}
-  <div class="fc-tile"><div class="fc-lab">Worker requests today</div><div class="fc-val">${window.__lpReqToday?window.__lpReqToday():0}</div><div class="fc-sub">this device, /api calls</div></div></div>`;
+  <div class="fc-tile"><div class="fc-lab">Worker requests today</div><div class="fc-val">${window.__lpReqToday?window.__lpReqToday():0}</div><div class="fc-sub">${(()=>{const est=window.__lpReqPerDayEst?window.__lpReqPerDayEst():null;const qp=window.__lpQuoteProxy;const active=!!(qp&&ST.quoteProxyMode!=="off"&&qp.valid(ST.quoteProxyUrl)&&qp.route().mode==="proxy");const b=qp&&est!=null?qp.budget(est,active):null;let t="this device today";if(b)t+=" · ~"+b.cf.toLocaleString()+"/day Cloudflare at this rate · "+(active?"without proxy ~"+b.alt.toLocaleString()+"/day (quotes ~5.7k/day moved off Worker, proxy calls today "+qp.today()+")":"with quote proxy ~"+b.alt.toLocaleString()+"/day (quotes ~5.7k/day would move off Worker)");return t+" · limit 100k/day";})()}</div></div></div>`;
 }
 function lpSettleAlerts(){
   if(window.__lpSettleInit)return;window.__lpSettleInit=1;
