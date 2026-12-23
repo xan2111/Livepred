@@ -345,7 +345,7 @@ function histSave(row) { try { if (HDB.db) HDB.db.transaction("windows", "readwr
 const WH2 = {rows: [], by: new Map(), n: 0, sig: null, pUp: 0.5, pAfterUp: null, pAfterDn: null};
 function loadHist() { try { const rq = HDB.db.transaction("windows").objectStore("windows").getAll(); rq.onsuccess = () => { WH2.rows = rq.result || []; histRecompute(); histStatus(); }; } catch (e) {} }
 function histRecompute() {
-  const rs = WH2.rows.filter((x) => x.strike > 0 && x.end > 0 && x.strikeSrc !== "live").sort((a, b) => a.close - b.close).slice(-400);
+  const rs = WH2.rows.filter((x) => x.strike > 0 && x.end > 0 && x.strikeSrc !== "live").sort((a, b) => a.close - b.close).slice(-2000);
   WH2.n = rs.length; WH2.by = new Map(rs.map((x) => [x.close, x])); WH2.sig = null; WH2.pAfterUp = WH2.pAfterDn = null; WH2.pUp = 0.5;
   if (rs.length < 20) return;
   const r = rs.map((x) => Math.log(x.end / x.strike)), med = r.map(Math.abs).sort((a, b) => a - b)[Math.floor(r.length / 2)];
@@ -356,6 +356,22 @@ function histRecompute() {
   for (let i = 1; i < rs.length; i++) if (rs[i].close - rs[i - 1].close === WINDOW) { const t = rs[i - 1].up === 1 ? a : d; t[0] += rs[i].up === 1 ? 1 : 0; t[1]++; }
   if (a[1] >= 15) WH2.pAfterUp = (a[0] + 5) / (a[1] + 10);
   if (d[1] >= 15) WH2.pAfterDn = (d[0] + 5) / (d[1] + 10);
+  // Hour-of-day UP rate (local time) + path-shape stats from saved minute paths.
+  WH2.byHour = {};
+  for (const x of rs) { const h = new Date(x.close * 1000).getHours(); const b = WH2.byHour[h] || (WH2.byHour[h] = [0, 0]); b[0] += x.up === 1 ? 1 : 0; b[1]++; }
+  let cross = 0, crossN = 0, exc = [], rev = 0, revN = 0;
+  for (const x of rs) {
+    let p = x.path; if (typeof p === "string") { try { p = JSON.parse(p); } catch (e) { p = null; } }
+    if (!Array.isArray(p)) continue;
+    const v = p.filter(q => q != null && isFinite(q) && q > 0);
+    if (v.length < 12 || !(x.strike > 0)) continue;
+    let c = 0; for (let i = 1; i < v.length; i++) if ((v[i-1] - x.strike) * (v[i] - x.strike) < 0) c++;
+    cross += c; crossN++;
+    exc.push(Math.max(...v.map(q => Math.abs(q / x.strike - 1))));
+    const mid = v[7]; if (mid && x.end) { revN++; if ((mid - x.strike) * (x.end - x.strike) < 0) rev++; }
+  }
+  exc.sort((x, y) => x - y);
+  WH2.pathStats = crossN >= 20 ? {n: crossN, crossPerWindow: cross / crossN, medExcursion: exc[Math.floor(exc.length/2)] || 0, reversalRate: revN ? rev / revN : null} : null;
 }
 const PRESETS = {
   conservative: {autoMode: "hold", autoMax: 2, autoDip: 3, autoCooldown: 60, autoMinLeft: 90, autoSL: 8, autoTrail: 6, autoRev: 0, autoGuard: true, autoGuardZ: 0.4, autoStopWait: true, autoMinPw: 60},
@@ -449,6 +465,26 @@ const savePH = () => {
   }
 };
 restoreWrongCandles();
+// Combined forecast trust: direction alone flattered the forecast (65% direction read as
+// 99% trust while path MAE was 0.38% and ~92% of graded candles were wrong). Trust now
+// blends direction, path error, and wrong-candle rate, so a forecast must be accurate
+// in level, not just side, to earn a high score.
+function forecastTrust(hit, mae, wrongRate) {
+  const dir = clamp(((hit == null ? 0.5 : hit) - 0.35) / 0.3, 0.05, 1);
+  const path = clamp(1 - (mae == null ? 0.003 : mae) / 0.006, 0.05, 1);
+  const candle = clamp(1 - (wrongRate == null ? 0.5 : wrongRate), 0.05, 1);
+  return {trust: clamp(0.45 * dir + 0.35 * path + 0.2 * candle, 0.05, 1), parts: {dir, path, candle}};
+}
+// Forecast candle half-wick (log terms): sized from neighbor minute-step dispersion and
+// live volatility, not a token fraction of the mean step, so candles cover a realistic
+// minute range. The mean path itself is not inflated — only the uncertainty band widens.
+function forecastWickSpread(raw, liveVol, stepSD, scale) {
+  const lv = Math.max(liveVol || 0, 0.00002);
+  const sd = Math.max(stepSD || 0, 0) * clamp(scale || 1, 0.55, 1.8);
+  const base = Math.hypot(0.75 * sd, 0.6 * lv, 0.35 * Math.abs(raw || 0));
+  const cap = Math.max(lv * 0.5, Math.min(0.006, lv * 2.5));
+  return clamp(base, lv * 0.5, cap);
+}
 function forecastCalibration() {
   const graded = PRED_HIST.filter((f) => f.res && !f.partial && Number.isFinite(f.res.end)).slice(-30);
   const n = graded.length;
@@ -466,8 +502,10 @@ function forecastCalibration() {
     }
     perCandle[i] = wtot >= 3 ? wsum / wtot : null;
   }
-  if (!n) return {n: 0, hit: null, mae: null, bias: 0, shrink: 1, trust: 0.7, correction: 0, totalWrong: 0, perCandle: []};
+  if (!n) return {n: 0, hit: null, mae: null, bias: 0, shrink: 1, trust: 0.7, trustParts: null, wrongRate: null, gradedCandles: 0, correction: 0, totalWrong: 0, perCandle: []};
   const totalWrong = graded.reduce((s, f) => s + wrongCandleCount(f.res && f.res.candleErrs ? f.res.candleErrs : []), 0);
+  const gradedCandles = graded.reduce((s, f) => s + (f.res && Array.isArray(f.res.candleErrs) ? f.res.candleErrs.slice(0, 15).filter(Number.isFinite).length : 0), 0);
+  const wrongRate = gradedCandles ? totalWrong / gradedCandles : null;
   // Recency-weighted direction accuracy and path error: recent windows drive the calibration.
   const half = clamp(+ST.learnHalf || 8, 1, 50);
   let wHit = 0, wMae = 0, wTot = 0;
@@ -489,9 +527,13 @@ function forecastCalibration() {
   // by sample size and capped so a single outlier window cannot whip the curve around.
   const learnOn = ST.learnCandles !== false;
   const perCandleFix = perCandle.map((e) => (e == null || !learnOn) ? null : clamp(-e / 100 * weight, -0.0025, 0.0025));
-  const trust = n < 10 ? 0.7 : clamp((hit - 0.35) / 0.3, 0.05, 1);
-  const gatedShrink = ST.fcTrustGate !== false && hit * 100 < (+ST.fcTrustMin || 50) ? shrink * Math.max(0.15, trust) : shrink;
-  return {n, hit, mae, bias, shrink: gatedShrink, trust, correction: -bias * weight, totalWrong, perCandle: perCandleFix};
+  const trustInfo = forecastTrust(hit, mae, wrongRate);
+  const trust = n < 10 ? 0.7 : trustInfo.trust;
+  // Gate on the combined trust, not direction alone: a high-MAE / mostly-wrong-candle
+  // forecast gets shrunk toward the model even when its direction hit rate looks fine.
+  // (The ensemble blend in buildWindowPrediction also keys off this combined trust.)
+  const gatedShrink = ST.fcTrustGate !== false && trust * 100 < (+ST.fcTrustMin || 50) ? shrink * Math.max(0.15, trust) : shrink;
+  return {n, hit, mae, bias, shrink: gatedShrink, trust, trustParts: trustInfo.parts, wrongRate, gradedCandles, correction: -bias * weight, totalWrong, perCandle: perCandleFix};
 }
 // Parse optional AI path: array of 15 cumulative % moves from anchor to each minute close.
 // Accepts path, pathPct, or returns. Returns null if unusable.
@@ -525,7 +567,7 @@ function aiPathToLogCurve(pathPct) {
 
 function buildWindowPrediction(start, anchor) {
   const normPath = (w) => { let path = w.path; if (typeof path === "string") { try { path = JSON.parse(path); } catch(e) { return null; } } return Array.isArray(path) ? path : null; };
-  const rows = WH2.rows.map(w => Object.assign({}, w, {path: normPath(w)})).filter(w => w.path && w.path.length >= 12 && w.path.filter(v => v != null && isFinite(v) && v > 0).length >= 12).slice(-400);
+  const rows = WH2.rows.map(w => Object.assign({}, w, {path: normPath(w)})).filter(w => w.path && w.path.length >= 12 && w.path.filter(v => v != null && isFinite(v) && v > 0).length >= 12).slice(-2000);
   if (rows.length < 8 || !(anchor > 0)) return null;
   const usable = rows.map(w => {
     const path = w.path.slice(0,16), base = path.find(v => v != null && v > 0);
@@ -536,15 +578,23 @@ function buildWindowPrediction(start, anchor) {
     return {w, ret};
   }).filter(Boolean);
   if (!usable.length) return null;
-  // Compare the current window's observed partial path to historical opening segments.
-  const livePath = S.open != null ? pathOf(S.open) : null;
+  // Segment alignment: match neighbors on the segment that actually precedes this
+  // forecast. A live-remainder forecast starting mid-window compares the recent past
+  // ending at that minute offset; a next-window forecast must not match historical
+  // openings against the current window's opening (momentum/vol/strike terms cover it);
+  // only a forecast at the window open compares opening segments.
+  const startOff = S.open != null ? Math.round((start - S.open) / 60) : 0;
+  const segEnd = startOff > 0 && startOff < 15 ? startOff : (startOff <= 0 ? 5 : 0);
+  const segStart = startOff > 0 && startOff < 15 ? Math.max(0, startOff - 5) : 0;
+  const livePath = segEnd > 0 && S.open != null ? pathOf(S.open) : null;
   const liveRet = livePath ? livePath.map(v => v == null ? null : Math.log(v / (livePath.find(x => x != null) || anchor))) : null;
   const liveVol0 = Math.max(SIG()*Math.sqrt(60), 0.00002);
   const recent = (mins) => { const cs = S.candles.filter(c => c[0] + 60 <= nowS()).slice(-mins); return cs.length >= 2 ? Math.log(cs[cs.length-1][2] / cs[0][1]) : 0; };
   const mom5 = recent(5), mom15 = recent(15);
   const scored = usable.map(x => {
     let err = 0, n = 0;
-    if (liveRet) for (let i = 1; i < Math.min(6, liveRet.length, x.ret.length); i++) if (liveRet[i] != null) { err += (liveRet[i] - x.ret[i]) ** 2; n++; }
+    if (liveRet && liveRet[segStart] != null) for (let i = segStart + 1; i <= Math.min(segEnd, liveRet.length - 1, x.ret.length - 1); i++)
+      if (liveRet[i] != null && x.ret[i] != null && x.ret[segStart] != null) { err += ((liveRet[i] - liveRet[segStart]) - (x.ret[i] - x.ret[segStart])) ** 2; n++; }
     const pathErr = n ? err/n : 0.000001;
     const histVol = Math.sqrt(x.ret.slice(1).reduce((a,v,i)=>a+(v-x.ret[i])**2,0)/15);
     const volErr = (Math.log(Math.max(histVol,0.00002)/liveVol0) * 0.0004) ** 2;
@@ -566,6 +616,14 @@ function buildWindowPrediction(start, anchor) {
     let v=0, wt=0;
     scored.forEach((x,j)=>{ if (x.ret[i] != null) { v += x.ret[i]*weights[j]; wt += weights[j]; } });
     curve.push(wt ? v/wt : (curve[i-1] || 0));
+  }
+  // Per-minute neighbor step dispersion around the mean curve — the honest width of
+  // what similar windows actually did minute to minute. Drives forecast candle wicks.
+  const stepSD = [];
+  for (let i=0;i<15;i++) {
+    let v=0, wt=0; const meanStep = curve[i+1] - curve[i];
+    scored.forEach((x,j)=>{ if (x.ret[i] != null && x.ret[i+1] != null) { v += weights[j] * ((x.ret[i+1] - x.ret[i]) - meanStep) ** 2; wt += weights[j]; } });
+    stepSD.push(wt ? Math.sqrt(v/wt) : 0);
   }
 
   // --- AI path / direction blend (optional) ---
@@ -619,7 +677,7 @@ function buildWindowPrediction(start, anchor) {
   if (ST.fcEnsemble !== false) { const w = 0.3 + 0.7 * (cal.trust == null ? 0.7 : cal.trust); for (let i=1;i<16;i++) curve[i] *= w; }
   const capMove = Math.max(SIG()*Math.sqrt(900)*2.5, 0.001);
   if (Math.abs(curve[15]) > capMove) { const f = capMove/Math.abs(curve[15]); for (let i=1;i<16;i++) curve[i] *= f; }
-  const candles=[]; let prev=anchor, cumFix = 0;
+  const candles=[]; let prev=anchor, cumFix = 0, wickSum = 0;
   for(let i=0;i<15;i++) {
     const raw = (curve[i+1]-curve[i])*scale*cal.shrink*confShrink + cal.correction/15;
     // Per-candle learned cumulative log-shift (in %/100). Apply only the delta since the
@@ -628,7 +686,7 @@ function buildWindowPrediction(start, anchor) {
     const fix = target - cumFix;
     cumFix = target;
     const close = prev * Math.exp(raw + fix);
-    const spread = Math.max(Math.abs(raw)*0.35, liveVol*0.22);
+    const spread = forecastWickSpread(raw, liveVol, stepSD[i], scale); wickSum += spread;
     const high = Math.max(prev,close)*Math.exp(spread), low = Math.min(prev,close)*Math.exp(-spread);
     candles.push({t:start+i*60,o:prev,c:close,h:high,l:low}); prev=close;
   }
@@ -646,7 +704,7 @@ function buildWindowPrediction(start, anchor) {
       : ("historical-window bootstrap + AI direction tilt (" + Math.round(aiBlendW * 100) + "%)");
   }
   return {for:start, created:nowS(), updated:nowS(), anchor, candles, sample:usable.length, neighbors:scored.length,
-    confidence, cal, confShrink, method, aiBlend: aiBlendUsed ? {mode: aiBlendMode, weight: aiBlendW, call: AI.last && AI.last.call, conf: AI.last && AI.last.confidence} : null};
+    confidence, cal, confShrink, wickSpread: candles.length ? wickSum / candles.length : 0, method, aiBlend: aiBlendUsed ? {mode: aiBlendMode, weight: aiBlendW, call: AI.last && AI.last.call, conf: AI.last && AI.last.confidence} : null};
 }
 function scoreWindowPrediction(actualStart) {
   const f = PRED_HIST.find(x => x.for === actualStart); if (!f || f.res) return false;
@@ -709,16 +767,63 @@ function ensureCurrentForecast() {
   return partial;
 }
 let lastPathBackfill = 0;
+// Minute path from 1-min candles, pathOf() convention: path[0] = open of the candle
+// starting at window open; path[i] (i>=1) = close of candle starting open+(i-1)*60,
+// so path[15] is the close of the final minute, not one minute after the window.
+// getCandle(t) returns {o, c} or null.
+function candlePath(getCandle, open) {
+  const path = [];
+  for (let i = 0; i < 16; i++) {
+    const c = getCandle(i === 0 ? open : open + (i - 1) * 60);
+    path.push(c ? (i === 0 ? c.o : c.c) : null);
+  }
+  return path;
+}
+// Paths written by the old backfill are shifted +1 minute: p[0]=open (correct),
+// p[i]=close of candle i. Shifting back recovers q[2..15]=p[1..14] and drops the
+// post-window point p[15]; only q[1] (close of minute 0) was never stored, so it is
+// refilled from the candle cache when available, else left null (15/16 points remain).
+function repairShiftedPath(path, firstClose) {
+  const p = Array.isArray(path) ? path : [];
+  const q = new Array(16).fill(null);
+  q[0] = p[0] != null ? p[0] : null;
+  q[1] = firstClose != null && isFinite(firstClose) ? firstClose : null;
+  for (let i = 2; i < 16; i++) q[i] = p[i - 1] != null ? p[i - 1] : null;
+  return q;
+}
+// Repair only identifiably-shifted rows (old pathSrc tags). pathSrc survives IndexedDB
+// (histSave stores the whole row) and JSON export/import, but not CSV export or Worker
+// sync (which writes explicit fields), so untagged rows cannot be told apart from
+// correctly-recorded paths and are left alone.
+function repairShiftedPaths(byTime) {
+  let repaired = 0;
+  for (const w of (WH2.rows || []).slice()) {
+    if (w.pathSrc !== "coinbase-candles" && w.pathSrc !== "coinbase-candles-backfill") continue;
+    let path = w.path;
+    if (typeof path === "string") { try { path = JSON.parse(path); } catch(e) { path = null; } }
+    if (!Array.isArray(path) || path.filter(v => v != null).length < 2) continue;
+    const open = w.open || (w.close - 900);
+    const first = byTime ? byTime.get(open) : null;
+    w.path = repairShiftedPath(path, first ? first[2] : null);
+    w.pathSrc = w.pathSrc + "-v2";
+    try { if (HDB.db) HDB.db.transaction("windows", "readwrite").objectStore("windows").put(w); } catch(e) {}
+    repaired++;
+  }
+  if (repaired) { histRecompute(); histStatus(); }
+  return repaired;
+}
 function backfillWindowPaths() {
-  const now = nowS(); if (now - lastPathBackfill < 300 || !S.candles.length) return 0;
+  const now = nowS(); if (now - lastPathBackfill < 300) return 0;
+  if (!S.candles.length && !DBG.candleTry) return 0; // wait for first candle attempt so repair can refill q[1]
   lastPathBackfill = now;
   const byTime = new Map(S.candles.map(c => [c[0], c]));
-  let filled = 0;
+  let filled = repairShiftedPaths(byTime);
+  if (!S.candles.length) return filled;
   for (const w of WH2.rows) {
     if (Array.isArray(w.path) && w.path.filter(v => v != null).length >= 12) continue;
-    const open = w.open || (w.close - 900), path = [];
-    for (let i=0;i<16;i++) { const c = byTime.get(open + i*60); path.push(c ? (i === 0 ? c[1] : c[2]) : null); }
-    if (path.filter(v => v != null).length >= 12) { w.path = path; w.pathSrc = "coinbase-candles"; histSave(w); filled++; }
+    const open = w.open || (w.close - 900);
+    const path = candlePath((t) => { const c = byTime.get(t); return c ? {o: c[1], c: c[2]} : null; }, open);
+    if (path.filter(v => v != null).length >= 12) { w.path = path; w.pathSrc = "coinbase-candles-v2"; histSave(w); filled++; }
   }
   return filled;
 }
@@ -746,10 +851,9 @@ async function backfillOldWindowPaths() {
       const rows = await r.json();
       if (!Array.isArray(rows) || !rows.length) continue;
       const byT = new Map(rows.map(c => [+c[0], c]));
-      const path = [];
-      for (let i = 0; i < 16; i++) { const c = byT.get(open + i * 60); path.push(c ? +(i === 0 ? c[3] : c[4]) : null); }
+      const path = candlePath((t) => { const c = byT.get(t); return c ? {o: +c[3], c: +c[4]} : null; }, open);
       if (path.filter(v => v != null && isFinite(v) && v > 0).length >= 12) {
-        w.path = path; w.pathSrc = "coinbase-candles-backfill"; histSave(w); filled++;
+        w.path = path; w.pathSrc = "coinbase-candles-backfill-v2"; histSave(w); filled++;
       }
     }
   } catch(e) { try { logErr("backfillOldWindowPaths", e); } catch(_) {} }
@@ -848,7 +952,11 @@ function predictionStatusHTML() {
   h += tile("Wrong candles", cal.totalWrong||0, "stored for learning", "");
   h += tile("Model snapshots", snapCal.n ? Math.round(snapCal.hit*100)+"%" : "—", snapCal.n ? snapCal.n+" snapshots" : "none yet", snapCal.n?(snapCal.hit>=0.5?"good":"bad"):"");
   h += tile("Saved windows", usable+"/"+WH2.rows.length, "with price paths", "");
-  h += tile("Forecast trust", cal.n ? Math.round((cal.trust==null?0.7:cal.trust)*100)+"%" : "—", cal.n && cal.hit*100 < (+ST.fcTrustMin||50) ? "distrusted — shrunk to model" : "earned from graded calls", cal.n ? (cal.hit>=0.5?"good":"bad") : "");
+  const trustV = cal.trust==null?0.7:cal.trust, trustMin = (+ST.fcTrustMin||50);
+  h += tile("Forecast trust", cal.n ? Math.round(trustV*100)+"%" : "—",
+    cal.n ? (trustV*100 < trustMin ? "shrunk to model · " : "") + "dir "+Math.round(cal.hit*100)+"% · path "+(cal.mae*100).toFixed(2)+"% · wrong "+(cal.wrongRate==null?"—":Math.round(cal.wrongRate*100)+"%")
+          : "awaiting graded calls",
+    cal.n ? (trustV>=0.65?"good":trustV*100<trustMin?"bad":"") : "");
   h += tile("Worker API", window.__lpQuotaUntil && Date.now()<window.__lpQuotaUntil ? "local-only" : "online", window.__lpQuotaUntil && Date.now()<window.__lpQuotaUntil ? "Cloudflare limit, auto-retry" : "quotes/sync available", window.__lpQuotaUntil && Date.now()<window.__lpQuotaUntil ? "bad" : "good");
   return h + '</div>';
 }
@@ -949,9 +1057,12 @@ function renderMom() {
 function histP() {
   if (ST.useHist === false || WH2.n < 40) return null;
   const pv = WH2.by.get(S.open);
-  if (pv && pv.up === 1 && WH2.pAfterUp != null) return WH2.pAfterUp;
-  if (pv && pv.up === 0 && WH2.pAfterDn != null) return WH2.pAfterDn;
-  return WH2.pUp;
+  let base = WH2.pUp;
+  if (pv && pv.up === 1 && WH2.pAfterUp != null) base = WH2.pAfterUp;
+  else if (pv && pv.up === 0 && WH2.pAfterDn != null) base = WH2.pAfterDn;
+  const hb = WH2.byHour && WH2.byHour[new Date().getHours()];
+  if (hb && hb[1] >= 12) { const hp = (hb[0] + 5) / (hb[1] + 10); base = base * 0.75 + hp * 0.25; }
+  return base;
 }
 const autoHoldQ = (q) => q.auto && q.amode && q.amode !== "signal" && q.amode !== "scalp";
 function roll(now) {
@@ -967,7 +1078,7 @@ function roll(now) {
   if (strike === null) return;
   const hadWindow = S.close !== null;
   if (hadWindow && S.price != null) { scoreWindowPrediction(S.open); ghostScore(); }
-  if (hadWindow && S.price != null) histSave({close: S.close, open: S.open, strike: S.strike, end: S.price, up: S.price >= S.strike ? 1 : 0, sigma: S.sigma, strikeSrc: S.strikeSrc, path: pathOf(S.open), snap: V.snap && V.snap.close === S.close ? V.snap : null});
+  if (hadWindow && S.price != null) histSave({close: S.close, open: S.open, strike: S.strike, end: S.price, up: S.price >= S.strike ? 1 : 0, sigma: S.sigma, strikeSrc: S.strikeSrc, path: pathOf(S.open), snap: V.snap && V.snap.close === S.close ? V.snap : null, quote_up: (S.kq && S.kq.yesAsk > 0 ? S.kq.yesAsk / 100 : null), flags: JSON.stringify({pat: (typeof PAT !== 'undefined' && PAT && PAT.list ? PAT.list.slice(0,6).map(x => x.name || x.id || String(x)) : []), whale: (typeof WH !== 'undefined' && WH ? (WH.lean || null) : null)})});
   S.open = o; S.close = c; S.strike = strike; S.strikeSrc = src;
   setTimeout(refreshWindowPrediction, 500);
   if (hadWindow) setTimeout(loadCandles, 4000);
@@ -2686,6 +2797,13 @@ $("#riskOverrideBtn").onclick = () => {
 };
 // ---------- chart (canvas, 60fps) ----------
 let yMin = null, yMax = null;
+// Axis smoothing that never clips: expand instantly when the target range exceeds the
+// current one (fast moves stay on-scale), shrink slowly so the chart doesn't jitter.
+function fitAxis(curMin, curMax, tl, th) {
+  if (curMin == null || curMax == null) return [tl, th];
+  return [tl < curMin ? tl : curMin + (tl - curMin) * 0.12,
+          th > curMax ? th : curMax + (th - curMax) * 0.12];
+}
 const V = {zoom: 1, pan: 0, yz: 1, cx: null, cy: null, snap: null, t0: 0, t1: 0, b1: 0, s0: 1, L: 6, PW: 1, T: 8, PH: 1};
 function resetView() { V.zoom = 1; V.pan = 0; V.yz = 1; yMin = yMax = null; }
 // ---------- prediction arrow + sawtooth readout (uses only the past price path) ----------
@@ -2890,10 +3008,14 @@ requestAnimationFrame(draw);
   const GH = ghostForecast(now);
   if (ST.showPred !== false && PRED && PRED.candles) for (const c of PRED.candles) if (c.t >= t0 && c.t <= t1) { lo=Math.min(lo,c.l); hi=Math.max(hi,c.h); }
   if (ST.showPred !== false && ST.predHist !== false) for (const f of PRED_HIST) if (!PRED || f.for !== PRED.for) for (const c of f.candles) if (c.t >= t0 && c.t <= t1) { lo = Math.min(lo, c.l); hi = Math.max(hi, c.h); }
+  if (ST.showPred !== false && LIVE_REMAINDER && LIVE_REMAINDER.for === S.open && Array.isArray(LIVE_REMAINDER.candles))
+    for (const c of LIVE_REMAINDER.candles) if (c.t >= t0 && c.t <= t1) { lo = Math.min(lo, c.l); hi = Math.max(hi, c.h); }
+  if ((ST.chartType || "area") === "candle")
+    for (const c of S.candles) if (c[0] + 60 >= t0 && c[0] <= t1 && Number.isFinite(c[3]) && Number.isFinite(c[4])) { lo = Math.min(lo, c[4]); hi = Math.max(hi, c[3]); }
   if (GH && ST.ghostFit === true) for (const p of GH) if (p.t >= t0 && p.t <= Math.min(t1, S.close)) { lo = Math.min(lo, p.c - p.d1 * 0.5); hi = Math.max(hi, p.c + p.d1 * 0.5); }
   const pad = Math.max((hi - lo) * 0.14, S.strike * 0.0002);
   const yc0 = (lo + hi) / 2, yh0 = (hi - lo + 2 * pad) / 2 / V.yz, tl = yc0 - yh0, th = yc0 + yh0;
-  if (yMin == null) { yMin = tl; yMax = th; } else { yMin += (tl - yMin) * 0.12; yMax += (th - yMax) * 0.12; }
+  [yMin, yMax] = fitAxis(yMin, yMax, tl, th);
 
   const L = 6, R = 66, T = 8, B = 20, PW = w - L - R, PH = h - T - B;
   const X = (t) => L + (t - t0) / (t1 - t0) * PW, Y = (p) => T + (yMax - p) / (yMax - yMin) * PH;
@@ -3035,7 +3157,7 @@ requestAnimationFrame(draw);
       if (ST.showSaw !== false) drawSawBadge(g, AR, L, T, PW, w < 520, !!(PRED || GH));
     }
   } catch (e) {}
-  $("#czNow").hidden = !(V.pan > 1 || V.zoom !== 1 || V.yz !== 1);
+  $("#czNow").hidden = !(Math.abs(V.pan) > 1 || V.zoom !== 1 || V.yz !== 1);
   if (V.cx != null && V.cx >= L && V.cx <= L + PW && V.cy >= T && V.cy <= T + PH) {
     const tt = t0 + (V.cx - L) / PW * (t1 - t0), pp = yMax - (V.cy - T) / PH * (yMax - yMin);
     if (ST.crosshair !== false) {
@@ -3058,18 +3180,31 @@ $("#down").onclick = () => bet("DOWN");
 $("#ranges").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; S.range = +b.dataset.r; resetView(); document.querySelectorAll("#ranges button").forEach((x) => x.classList.toggle("on", x === b)); };
 
 // ---------- chart zoom / pan / crosshair ----------
+// Pure zoom math: keep the time at screen fraction fr fixed while span scales by f.
+// pan is seconds the view's right edge sits left of the base right edge (V.b1).
+function zoomView(v, f, fr) {
+  const cfr = clamp(fr, 0, 1), tp = v.t0 + cfr * (v.t1 - v.t0);
+  const zoom = clamp(v.zoom * f, 0.25, 40);
+  const sp = v.s0 / zoom, n0 = tp - cfr * sp;
+  return {zoom, pan: clamp(v.b1 - (n0 + sp), 0, 21600)};
+}
 function zoomAt(f, x) {
-  const fr = clamp((x - V.L) / V.PW, 0, 1), tp = V.t0 + fr * (V.t1 - V.t0);
-  V.zoom = clamp(V.zoom * f, 0.25, 40);
-  const sp = V.s0 / V.zoom, n0 = tp - fr * sp;
-  V.pan = clamp(V.b1 - (n0 + sp), 0, 21600);
+  const r = zoomView(V, f, (x - V.L) / V.PW);
+  V.zoom = r.zoom; V.pan = r.pan;
+}
+// +/- buttons anchor at "now", not the right edge: in Window view the right edge is
+// the future ghost-forecast area, so anchoring there zoomed into empty future and
+// pushed the live price off-screen.
+function nowAnchorX() {
+  const fr = V.t1 > V.t0 ? (nowS() - V.t0) / (V.t1 - V.t0) : 1;
+  return V.L + clamp(fr, 0, 1) * V.PW;
 }
 (function chartTouch() {
   const cv = $("#chart"), ptr = new Map(); let pinch = null, lastTap = 0, moved = 0;
   const pos = (e) => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
   cv.addEventListener("pointerdown", (e) => {
     cv.setPointerCapture(e.pointerId); const p = pos(e); ptr.set(e.pointerId, p); moved = 0; V.cx = p[0]; V.cy = p[1];
-    if (ptr.size === 2) { const [a, b] = [...ptr.values()]; pinch = {dx: Math.abs(a[0] - b[0]), dy: Math.abs(a[1] - b[1])}; }
+    if (ptr.size === 2) { const [a, b] = [...ptr.values()]; pinch = {dx: Math.abs(a[0] - b[0]), dy: Math.abs(a[1] - b[1]), dist: Math.hypot(a[0] - b[0], a[1] - b[1])}; }
   });
   cv.addEventListener("pointermove", (e) => {
     const p = pos(e);
@@ -3077,9 +3212,12 @@ function zoomAt(f, x) {
     const prev = ptr.get(e.pointerId); ptr.set(e.pointerId, p);
     if (ptr.size === 2 && pinch) {
       const [a, b] = [...ptr.values()], dx = Math.abs(a[0] - b[0]), dy = Math.abs(a[1] - b[1]);
-      if (dx >= dy) { if (pinch.dx > 8 && dx > 8) zoomAt(dx / pinch.dx, (a[0] + b[0]) / 2); }
-      else if (pinch.dy > 8 && dy > 8) V.yz = clamp(V.yz * dy / pinch.dy, 0.3, 12);
-      pinch = {dx, dy}; V.cx = null; moved = 99; return;
+      const dist = Math.hypot(a[0] - b[0], a[1] - b[1]);
+      // Time zoom from true finger distance: the old dx-vs-dy switch meant a typical
+      // diagonal/vertical pinch on a tall phone chart never zoomed time at all.
+      if (pinch.dist > 8 && dist > 8) zoomAt(dist / pinch.dist, (a[0] + b[0]) / 2);
+      if (dy > dx && pinch.dy > 8 && dy > 8) V.yz = clamp(V.yz * Math.sqrt(dy / pinch.dy), 0.3, 12);
+      pinch = {dx, dy, dist}; V.cx = null; moved = 99; return;
     }
     moved += Math.abs(p[0] - prev[0]) + Math.abs(p[1] - prev[1]);
     V.cx = p[0]; V.cy = p[1];
@@ -3089,7 +3227,7 @@ function zoomAt(f, x) {
     }
   });
   const end = (e) => {
-    ptr.delete(e.pointerId); if (ptr.size < 2) pinch = null;
+    ptr.delete(e.pointerId); if (ptr.size < 2) { pinch = null; moved = 0; }
     if (e.type === "pointerup" && moved < 6) { const t = Date.now(); if (t - lastTap < 300) { resetView(); V.cx = null; } lastTap = t; }
   };
   cv.addEventListener("pointerup", end); cv.addEventListener("pointercancel", end);
@@ -3098,8 +3236,8 @@ function zoomAt(f, x) {
     e.preventDefault(); const f = Math.exp(-e.deltaY * 0.0015);
     if (e.shiftKey) V.yz = clamp(V.yz * f, 0.3, 12); else zoomAt(f, pos(e)[0]);
   }, {passive: false});
-  $("#czIn").onclick = () => zoomAt(1.5, V.L + V.PW);
-  $("#czOut").onclick = () => zoomAt(1 / 1.5, V.L + V.PW);
+  $("#czIn").onclick = () => zoomAt(1.5, nowAnchorX());
+  $("#czOut").onclick = () => zoomAt(1 / 1.5, nowAnchorX());
   $("#czNow").onclick = resetView;
 })();
 var STK = "";
@@ -3128,6 +3266,21 @@ window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); defe
 $("#install").onclick = async () => { if (!deferred) return; deferred.prompt(); await deferred.userChoice; deferred = null; $("#install").hidden = true; };
 window.addEventListener("appinstalled", () => { $("#install").hidden = true; });
 let lastResumeSync = 0;
+async function pullRecorderTicks() {
+  const tk = (localStorage.getItem("btc15_rec_token") || "").trim();
+  if (!tk) return;
+  try {
+    const since = nowS() - 7200;
+    const r = await fetch("/api/ticks?since=" + since, {headers: {Authorization: "Bearer " + tk}});
+    if (!r.ok) return;
+    const rows = await r.json();
+    if (!Array.isArray(rows) || !rows.length) return;
+    const have = new Set(S.ticks.map(p => p[0]));
+    let added = 0;
+    for (const row of rows) { const t = +row.t, p = +row.p; if (t > since && p > 0 && !have.has(t)) { S.ticks.push([t, p]); added++; } }
+    if (added) { S.ticks.sort((x, y) => x[0] - y[0]); if (S.ticks.length > 20000) S.ticks = S.ticks.slice(-20000); dirty = true; }
+  } catch (e) {}
+}
 function resumeSync(reason) {
   const now = Date.now();
   if (now - lastResumeSync < 60000) return;
@@ -3136,6 +3289,7 @@ function resumeSync(reason) {
     if (!ws || ws.readyState > 1) { clearTimeout(wsTimer); wsTimer = null; connect(); }
     poll();
     if (typeof kalshiOff !== "function" || !kalshiOff()) loadKalshi();
+    pullRecorderTicks();
     loadCandles().then(() => { backfill(); backfillWindowPaths(); settleAll(nowS()); dirty = true; });
     // Pull windows the cloud recorder saved while this tab was away, if a token is set.
     const syncBtn = $("#s_rsync");
@@ -3587,7 +3741,7 @@ if ($("#exportForecast")) $("#exportForecast").onclick = () => {
       const since = +localStorage.getItem("btc15_rec_since") || 0, rows = await api("windows?since=" + since);
       const tx = HDB.db.transaction("windows", "readwrite"), store = tx.objectStore("windows");
       let synced = 0, skipped = 0;
-      for (const w of rows) { try { let path = null; if (w.path) path = typeof w.path === "string" ? JSON.parse(w.path) : w.path; store.put({close: w.close, open: w.open, strike: w.strike, end: w.end, up: w.up, sigma: w.sigma ?? null, snap: w.snap ?? null, path, src: "worker"}); synced++; } catch(e) { skipped++; } }
+      for (const w of rows) { try { let path = null; if (w.path) path = typeof w.path === "string" ? JSON.parse(w.path) : w.path; store.put({close: w.close, open: w.open, strike: w.strike, end: w.end, up: w.up, sigma: w.sigma ?? null, snap: w.snap ?? null, quote_up: w.quote_up ?? null, settle_avg: w.settle_avg ?? null, flags: w.flags ?? null, path, src: "worker"}); synced++; } catch(e) { skipped++; } }
       await new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onerror = () => reject(tx.error || new Error("History sync failed")); tx.onabort = () => reject(tx.error || new Error("History sync aborted")); });
       if (rows.length) localStorage.setItem("btc15_rec_since", String(rows[rows.length - 1].close));
       toast("Synced " + synced + " windows" + (skipped ? " · skipped " + skipped : "")); loadHist(); refresh();

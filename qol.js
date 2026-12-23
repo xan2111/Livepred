@@ -351,8 +351,8 @@ function lpSystemsSettings(){
   const tog=(k,label,sub)=>`<label class="srow"><span>${label}<small>${sub}</small></span><input type="checkbox" class="sw" data-lpset="${k}" ${ST[k]?"checked":""}></label>`;
   const num=(k,label,sub,step)=>`<label class="srow"><span>${label}<small>${sub}</small></span><input type="number" step="${step||1}" data-lpnum="${k}" value="${ST[k]}" style="width:90px"></label>`;
   box.innerHTML=`<div class="set-g">Forecast overhaul &amp; systems</div>
-  ${tog("fcTrustGate","Forecast trust gate","Shrink forecast toward model when graded direction is weak")}
-  ${num("fcTrustMin","Trust threshold %","Below this direction accuracy, forecast is distrusted")}
+  ${tog("fcTrustGate","Forecast trust gate","Shrink forecast toward model when combined trust (direction + path error + wrong candles) is weak")}
+  ${num("fcTrustMin","Trust threshold %","Below this combined trust, forecast is distrusted")}
   ${tog("fcEnsemble","Forecast ensemble","Blend bootstrap with flat/no-change by trust; cap end move at 2.5σ")}
   ${tog("leaderPoll","Leader-only Kalshi polling","Only leader tab polls Worker; other tabs use model quotes")}
   ${tog("reqBudgetOn","Request budget meter","Count Worker /api calls today (Plugins tile)")}

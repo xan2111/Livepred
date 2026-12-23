@@ -26,6 +26,7 @@ async function init(db) {
   ]);
   try { await db.prepare("ALTER TABLE windows ADD COLUMN path TEXT").run(); } catch (e) {}
   try { await db.prepare("ALTER TABLE ai_calls ADD COLUMN path TEXT").run(); } catch (e) {}
+  for (const col of ["quote_up REAL", "settle_avg REAL", "flags TEXT"]) { try { await db.prepare("ALTER TABLE windows ADD COLUMN " + col).run(); } catch (e) {} }
   ready = true;
   })();
   try { await initPromise; } finally { initPromise = null; }
@@ -50,6 +51,18 @@ async function record(env, force) {
     const a = await db.prepare("SELECT AVG(p) a FROM ticks WHERE t BETWEEN ? AND ?").bind(o - 60, o + 5).first("a");
     if (a != null || now - o <= 90) await db.prepare("INSERT OR IGNORE INTO windows (close,open,strike) VALUES (?,?,?)").bind(o + W, o, a || p).run();
   }
+  // Capture the real Kalshi UP ask around minute 5 (typical entry) for honest backtests.
+  if (now - o >= 240 && now - o <= 420) {
+    try {
+      const cur2 = await db.prepare("SELECT quote_up FROM windows WHERE close=?").bind(o + W).first();
+      if (cur2 && cur2.quote_up == null) {
+        const kr = await fetch("https://external-api.kalshi.com/trade-api/v2/markets?series_ticker=KXBTC15M&status=open&limit=2", {headers: {"Accept": "application/json", "User-Agent": "btc15-recorder"}});
+        if (kr.ok) { const km = ((await kr.json()).markets || [])[0];
+          const qa = km && parseFloat(km.yes_ask_dollars);
+          if (qa > 0 && qa < 1) await db.prepare("UPDATE windows SET quote_up=? WHERE close=?").bind(qa, o + W).run(); }
+      }
+    } catch (e) {}
+  }
   // Finish windows that have closed, using the tick nearest the close.
   const { results } = await db.prepare("SELECT close, strike FROM windows WHERE end IS NULL AND close <= ?").bind(now).all();
   for (const w of results) {
@@ -57,7 +70,8 @@ async function record(env, force) {
     if (e != null) {
       const pr = (await db.prepare("SELECT t,p FROM ticks WHERE t BETWEEN ? AND ?").bind(w.close - W - 50, w.close + 50).all()).results, path = []; let ok = 0;
       for (let i = 0; i <= 15; i++) { const t = w.close - W + i * 60; let b = null, bd = 46; for (const r of pr) { const d = Math.abs(r.t - t); if (d < bd) { bd = d; b = r.p; } } path.push(b); if (b != null) ok++; }
-      await db.prepare("UPDATE windows SET end=?, up=?, path=? WHERE close=?").bind(e, e >= w.strike ? 1 : 0, ok >= 12 ? JSON.stringify(path) : null, w.close).run();
+      const sa = await db.prepare("SELECT AVG(p) a FROM ticks WHERE t BETWEEN ? AND ?").bind(w.close - 60, w.close).first("a");
+      await db.prepare("UPDATE windows SET end=?, up=?, path=?, settle_avg=? WHERE close=?").bind(e, e >= w.strike ? 1 : 0, ok >= 12 ? JSON.stringify(path) : null, sa || null, w.close).run();
     }
   }
   return true;
@@ -471,7 +485,7 @@ export default {
     }
     if (u.pathname === "/api/windows") {
       const since = +u.searchParams.get("since") || 0;
-      const { results } = await db.prepare("SELECT close,open,strike,end,up,path FROM windows WHERE end IS NOT NULL AND close > ? ORDER BY close LIMIT 2000").bind(since).all();
+      const { results } = await db.prepare("SELECT close,open,strike,end,up,path,quote_up,settle_avg,flags FROM windows WHERE end IS NOT NULL AND close > ? ORDER BY close LIMIT 2000").bind(since).all();
       return j(results);
     }
     return new Response("Not found", {status: 404});
