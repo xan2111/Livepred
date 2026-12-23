@@ -19,6 +19,9 @@
   --accent: #f7931a;
   --accent2: #ffb347;
   --warn: #f5a623;
+  --warn-bg: color-mix(in srgb, var(--warn) 12%, transparent);
+  --warn-border: color-mix(in srgb, var(--warn) 40%, transparent);
+  --warn-txt: #8a5a00;
   --info: #4da6ff;
   --ok: #2ee59d;
   --shadow: 0 4px 24px rgba(0,0,0,.35);
@@ -271,6 +274,8 @@ code { font-family: var(--mono); font-size: .9em; background: var(--line); paddi
 .chip.g { background: color-mix(in srgb, var(--up) 18%, transparent); color: var(--up); }
 .chip.a { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }
 .chip.r, .chip.dn { background: color-mix(in srgb, var(--dn) 18%, transparent); color: var(--dn); }
+button.chip { cursor: pointer; }
+button.chip.on { background: color-mix(in srgb, var(--cb-blue, var(--accent)) 88%, transparent); color: #fff; border: 1px solid transparent; }
 
 /* ---------- Buttons ---------- */
 .btn-pri {
@@ -1185,6 +1190,20 @@ input.sw:checked::after { transform: translateX(18px); }
   transform: translateX(-50%) translateY(0);
 }
 
+/* Kalshi LIVE real-money warning banner */
+.k-demo-warning {
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: var(--warn-txt);
+  font-size: 12px;
+  line-height: 1.4;
+}
+:root,[data-theme="midnight"] { --warn-txt: #b8860b; }
+[data-theme="light"] .k-demo-warning { --warn-txt: #856404; }
+
 /* ---------- Scrollbars ---------- */
 ::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-track { background: transparent; }
@@ -1663,7 +1682,7 @@ body.compact .tcard { padding: 9px; gap: 7px; }
 .fccell .fcv { font-size: 11px; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1.1; }
 .fccell .fcl { font-size: 8px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; }
 .fccell .fcby { font-size: 8px; color: var(--mut2); font-variant-numeric: tabular-nums; }
-.fccell .fcd { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: rgba(255,255,255,.06); }
+.fccell .fcd { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: color-mix(in srgb, var(--txt) 8%, transparent); }
 .fccell .fcd i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 0 99px 99px 0; }
 .fccell.fc-ok { border-color: color-mix(in srgb, var(--up) 45%, var(--line)); background: color-mix(in srgb, var(--up) 9%, var(--card2)); }
 .fccell.fc-ok .fcl { color: var(--up); }

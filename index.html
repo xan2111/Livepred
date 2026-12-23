@@ -204,7 +204,7 @@
         </div>
 
         <div class="card" id="forecasterCard">
-          <div class="sec-h"><div><div class="sec-t">Forecaster</div><div class="sec-s" id="fcSub">Waiting for forecast data&hellip;</div></div><span class="chip" id="fcChip">&mdash;</span></div>
+          <div class="sec-h"><div><div class="sec-t">Forecaster</div><div class="sec-s" id="fcSub">Waiting for forecast data&hellip;</div></div><div style="display:flex;align-items:center;gap:6px"><button id="fcCompareBtn" class="chip" type="button" data-fc-compare aria-pressed="false" title="Compare latest graded forecast with the actual path">Compare</button><span class="chip" id="fcChip">&mdash;</span></div></div>
           <div id="forecaster"><div class="empty">No forecast available yet</div></div>
         </div>
 
@@ -285,7 +285,7 @@
             <label class="srow"><span>Block entries against BTC<small>No bet on a side that is clearly losing to the strike</small></span><input type="checkbox" class="sw" id="s_aguard"></label>
             <label class="srow"><span>Block threshold (σ)<small>Higher = only block when clearly losing</small></span><input type="number" id="s_aguardz" min="0" max="3" step="0.1"></label>
             <label class="srow"><span>After a stop-out, wait for next window<small>Stops auto re-entering the same window</small></span><input type="checkbox" class="sw" id="s_astopw"></label>
-            <label class="srow"><span>Preset<small>Loads a bundle of auto trader settings</small></span><select id="s_apreset"><option value="">Choose…</option><option value="conservative">Conservative</option><option value="balanced">Balanced (defaults)</option><option value="aggressive">Aggressive</option></select></label>
+            <label class="srow"><span>Preset<small>Loads a bundle of auto trader settings</small></span><select id="s_apreset"><option value="">Choose…</option><option value="conservative">Conservative</option><option value="balanced">Balanced (defaults)</option><option value="aggressive">Aggressive</option><option value="ultra-conservative">Ultra-conservative</option><option value="quick-scalp">Quick scalp</option></select></label>
             <label class="srow"><span>Min win chance (%)<small>Skip entries below this model probability. 0 = off</small></span><input type="number" id="s_aminpw" min="0" max="95" step="1"></label>
             <label class="srow"><span>Stake as % of balance<small>Auto bets only. 0 = use the Stake box</small></span><input type="number" id="s_astake" min="0" max="50" step="0.5"></label>
             <label class="srow"><span>Wallet-based stake buttons<small>Button amounts follow your balance</small></span><input type="checkbox" class="sw" id="s_sdyn"></label>

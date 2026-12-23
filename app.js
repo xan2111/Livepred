@@ -150,6 +150,15 @@ document.addEventListener("click", (e) => {
   if (cb) { $("#" + cb.dataset.close).classList.remove("open"); return; }
   const tm = e.target.closest("[data-toast-msg]");
   if (tm) { toast(tm.dataset.toastMsg); return; }
+  const fc = e.target.closest("[data-fc-compare]");
+  if (fc) {
+    FC_COMPARE = !FC_COMPARE;
+    try { localStorage.setItem("btc15_fc_compare", FC_COMPARE ? "1" : "0"); } catch (e) {}
+    fc.setAttribute("aria-pressed", FC_COMPARE);
+    fc.classList.toggle("on", FC_COMPARE);
+    dirty = true;
+    return;
+  }
 });
 document.querySelectorAll(".modal-bg").forEach(bg => bg.addEventListener("click", (e) => { if (e.target === bg) bg.classList.remove("open"); }));
 
@@ -157,6 +166,8 @@ document.querySelectorAll(".modal-bg").forEach(bg => bg.addEventListener("click"
 const S = {price: null, disp: null, ticks: [], candles: [], sigma: 7e-5, open: null, close: null,
            strike: null, strikeSrc: "", lastTickAt: 0, wsOk: false, range: 15, tab: "open", jFilter: "all", jSearch: ""};
 let dirty = true, lastCandleFetch = 0;
+let FC_COMPARE = false;
+try { FC_COMPARE = localStorage.getItem("btc15_fc_compare") === "1"; } catch (e) {}
 const DBG = {errors: [], candleErr: "", candleAt: 0, candleTry: 0, candleBusy: false, matchCount: 0, lastMatchAt: 0, wsErr: ""};
 function logErr(where, e) {
   const msg = e && e.message ? e.message : String(e || "unknown error");
@@ -376,7 +387,9 @@ function histRecompute() {
 const PRESETS = {
   conservative: {autoMode: "hold", autoMax: 2, autoDip: 3, autoCooldown: 60, autoMinLeft: 90, autoSL: 8, autoTrail: 6, autoRev: 0, autoGuard: true, autoGuardZ: 0.4, autoStopWait: true, autoMinPw: 60},
   balanced: {autoMode: "signal", autoMax: 6, autoDip: 0, autoCooldown: 12, autoMinLeft: 45, autoSL: 0, autoTrail: 0, autoRev: 0, autoTP: 0, autoGuard: true, autoGuardZ: 0.5, autoStopWait: true, autoMinPw: 0, autoStakePct: 0},
-  aggressive: {autoMode: "scalp", autoMax: 8, autoDip: 0, autoCooldown: 10, autoMinLeft: 20, autoSL: 0, autoTrail: 0, autoRev: 0, autoGuard: false, autoStopWait: false, autoMinPw: 0}};
+  aggressive: {autoMode: "scalp", autoMax: 8, autoDip: 0, autoCooldown: 10, autoMinLeft: 20, autoSL: 0, autoTrail: 0, autoRev: 0, autoGuard: false, autoStopWait: false, autoMinPw: 0},
+  "ultra-conservative": {autoMode: "hold", autoMax: 1, autoDip: 2, autoCooldown: 120, autoMinLeft: 150, autoSL: 5, autoTrail: 4, autoRev: 0, autoGuard: true, autoGuardZ: 0.5, autoStopWait: true, autoMinPw: 70, maxOpenPos: 1, dailyLossOn: true, dailyLossLimit: 10},
+  "quick-scalp": {autoMode: "scalp", autoMax: 6, autoDip: 0, autoCooldown: 5, autoMinLeft: 30, autoSL: 4, autoTrail: 3, autoRev: 0, autoGuard: true, autoGuardZ: 0.3, autoStopWait: true, autoMinPw: 50, maxOpenPos: 4, dailyLossOn: true, dailyLossLimit: 30}};
 function memStatus() {
   const e = $("#s_mstat"); if (!e) return; const c = calib();
   e.textContent = "Windows " + WH2.n + " · calibration " + c.n + " auto bets (x" + c.k.toFixed(2) + ") · patterns " + Object.keys(PB.stats).length + " · whale " + (WH.stats.buy.w + WH.stats.buy.l + WH.stats.sell.w + WH.stats.sell.l) + " calls. Your bets and balance are never touched.";
@@ -1433,6 +1446,15 @@ function renderWhales(now) {
 }
 
 // ---------- forecaster module card ----------
+function scoreToPath(f) {
+  // Reconstruct the forecast path as absolute prices (index 0 = anchor minute).
+  const out = new Array(16).fill(null);
+  if (!f || !Array.isArray(f.candles)) return out;
+  const startIdx = f.partial ? clamp(Math.floor(((f.candles[0] && f.candles[0].t) || f.for) - f.for) / 60, 0, 14) : 0;
+  out[startIdx] = f.anchor != null ? f.anchor : (f.candles[0] && f.candles[0].c);
+  f.candles.forEach((c, i) => { out[startIdx + i + 1] = c.c; });
+  return out;
+}
 function renderForecaster(now) {
   const box = $("#forecaster"), sub = $("#fcSub"), chip = $("#fcChip");
   if (!box) return;
@@ -1444,6 +1466,8 @@ function renderForecaster(now) {
   const curErrs = latestGraded ? latestGraded.res.candleErrs : null;
   const wrong = wrongCandleCount(curErrs);
   const graded = PRED_HIST.filter((x) => x.res && !x.partial).length;
+  const cmpBtn = $("#fcCompareBtn");
+  if (cmpBtn) { cmpBtn.classList.toggle("on", FC_COMPARE); cmpBtn.setAttribute("aria-pressed", FC_COMPARE ? "true" : "false"); }
 
   if (!f) {
     if (sub) sub.textContent = "Waiting for saved windows (" + WH2.rows.length + "/8)";
@@ -1542,6 +1566,29 @@ function renderForecaster(now) {
       '<div class="fcchg ' + (chg >= 0 ? "g" : "r") + '">' + (chg >= 0 ? "+" : "") + chg.toFixed(2) + '%</div></div>';
   });
   html += '</div><div class="tiny fc-note">M1 = anchor (live price) · M15 = forecast window end · color = per-candle move direction · anchor is not graded.</div>';
+  if (FC_COMPARE) {
+    const curPath = scoreToPath(f);
+    const prevPath = latestGraded ? scoreToPath(latestGraded) : null;
+    const prevActual = latestGraded ? pathOf(latestGraded.for) : null;
+    html += '<div class="tsec">Compare · current forecast vs graded ' + (latestGraded ? fmtT(latestGraded.for) : "—") + '</div>';
+    if (prevPath && prevPath.some((v) => v != null)) {
+      html += '<div class="fcpath">';
+      for (let i = 0; i < 16; i++) {
+        const a = curPath[i], b = prevPath[i], c = prevActual ? prevActual[i] : null;
+        const dlt = (a != null && b != null && b !== 0) ? (a - b) / Math.abs(b) * 100 : null;
+        html += '<div class="fcc"><div class="fcmn">M' + (i + 1) + '</div>' +
+          '<div class="fcp">' + (a != null ? fmt$(a) : "—") + '</div>' +
+          '<div class="fcp" style="color:var(--mut2)">' + (b != null ? fmt$(b) : "—") + '</div>' +
+          (prevActual ? '<div class="fcp" style="color:var(--accent)">' + (c != null ? fmt$(c) : "—") + '</div>' : '') +
+          '<div class="fcchg ' + (dlt == null ? "" : dlt >= 0 ? "g" : "r") + '">' + (dlt == null ? "—" : (dlt >= 0 ? "+" : "") + dlt.toFixed(2) + '%') + '</div></div>';
+      }
+      html += '</div><div class="tiny fc-note">Top = current forecast · middle (muted) = graded forecast\'s prediction · ' +
+        (prevActual ? 'blue = graded window\'s actual close · ' : '') +
+        '% = current forecast vs graded prediction.</div>';
+    } else {
+      html += '<div class="empty">Comparison needs a graded forecast with a saved path.</div>';
+    }
+  }
   box.innerHTML = html;
 }
 
@@ -1676,7 +1723,7 @@ function renderAuto(now) {
     else if (kalshiRequired() && !kFresh(now)) autoSub = "On · waiting for required Kalshi feed";
     else if (!mm || !TELL || TELL.close !== S.close) autoSub = "On · waiting for live signals";
     else if (mm.left < Math.max(10, +ST.autoMinLeft || 45)) autoSub = "On · waiting for the next window";
-    else if (ST.tradeCooldownOn !== false && autoLastWindow === S.close && now - autoLastEntry < Math.max(0, +ST.autoCooldown || 0)) autoSub = "On · auto cooldown active";
+    else if (ST.tradeCooldownOn !== false && autoLastWindow === S.close && now - autoLastEntry < Math.max(0, +ST.autoCooldown || 0)) autoSub = "On · auto cooldown active (" + Math.max(0, Math.ceil(Math.max(0, +ST.autoCooldown || 0) - (now - autoLastEntry))) + "s left)";
     else if (autoWhy) autoSub = "On · " + autoWhy;
     else if (TELL.b && TELL.b.v === "GO") autoSub = "On · GO signal — checking entry conditions";
     else autoSub = "On · watching for a GO signal";
@@ -1955,8 +2002,20 @@ function checkRiskGuardrail() {
   return null;
 }
 let lastHookAt = 0, hookState = "";
+function isPrivateHost(h) {
+  h = String(h || "").toLowerCase().replace(/^\[|\]$/g, "");
+  if (!h) return true;
+  if (h === "localhost" || h.endsWith(".localhost") || h === "0.0.0.0") return true;
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(h)) {
+    const p = h.split(".").map(Number);
+    return p[0] === 10 || p[0] === 127 || (p[0] === 169 && p[1] === 254) || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) || (p[0] === 192 && p[1] === 168) || p[0] === 0;
+  }
+  if (h.includes(":")) return h === "::1" || h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80");
+  return false;
+}
 function sendWebhook(content, dryRun) {
   if (!PROF.webhookUrl || (!PROF.webhookOn && !dryRun)) return;
+  try { const u = new URL(PROF.webhookUrl); if (u.protocol !== "https:" || isPrivateHost(u.hostname)) return; } catch(e) { return; }
   const now = nowS();
   if (!dryRun && now - lastHookAt < 4) return;
   lastHookAt = now;
@@ -2001,10 +2060,11 @@ window.__lpIsLeader = function(){
   }catch(e){return true;}
 };
 setInterval(()=>{window.__lpIsLeader();},3000);
-function kalshiMirror(q) {
+async function kalshiMirror(q) {
   if (!ST.kDemo) return;
   if (!q.ticker) return toast("Paper only: no fresh Kalshi quote, nothing sent");
   if (!window.__lpIsLeader()) return toast("Kalshi LIVE blocked: another Livepred tab is the leader");
+  try { const x = await (async () => { const r = await fetch("/api/status"); return r.json(); })(); if (x && x.killed) return toast("Blocked: kill switch is on"); } catch(e) {}
   const tk = (localStorage.getItem("btc15_rec_token") || "").trim(); if (!tk) return toast("Kalshi LIVE: set your recorder token first");
   q.live = true; save();
   fetch("/api/klive/order", {method: "POST", headers: {Authorization: "Bearer " + tk, "Content-Type": "application/json"}, body: JSON.stringify({ticker: q.ticker, side: q.side === "UP" ? "yes" : "no", count: q.n, price: q.c, ref: q.id + "-" + Math.floor(q.t)})})
@@ -2061,12 +2121,13 @@ function undo(id) {
 }
 let toastT = null;
 function toast(msg, undoId) {
-  const t = $("#toast"); t.textContent = "";
+  const t = $("#toast"); if (!t) return;
+  t.textContent = "";
   const s = document.createElement("span"); s.textContent = msg; t.appendChild(s);
   if (undoId) { const b = document.createElement("button"); b.textContent = "Undo"; b.onclick = () => { undo(undoId); hideToast(); }; t.appendChild(b); }
   t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(hideToast, undoId ? 5000 : 2600);
 }
-const hideToast = () => $("#toast").classList.remove("show");
+const hideToast = () => { const t = $("#toast"); if (t) t.classList.remove("show"); };
 
 // ---------- UI Sync ----------
 let lastList = 0, lastAn = 0, lastTell = 0;
@@ -2181,6 +2242,7 @@ function ui(now) {
   } catch(e) {}
 
   if (now - lastAn > 3) { lastAn = now; try { runAnalysis(m, now); } catch (e) { logErr("call-maker", e); } if (ST.showPat) { try { renderPatterns(now); } catch (e) { logErr("patterns", e); } } if (ST.showBoard) { try { renderBoard(now); } catch (e) { logErr("scoreboard", e); } } try { renderWhales(now); } catch (e) { logErr("whales", e); } if (ST.showForecaster !== false) { try { renderForecaster(now); } catch (e) { logErr("forecaster", e); } } try { renderAuto(now); } catch (e) { logErr("auto-card", e); } dirty = true; }
+try { const _fcEl = $("#predictionStatus"); if (_fcEl) _fcEl.setAttribute("aria-live", "polite"); _fcEl.setAttribute("aria-atomic", "false"); } catch (e) {}
   if ((ST.showTell || ST.auto) && now - lastTell > 1) { lastTell = now; try { renderTeller(m, now); } catch (e) { logErr("teller", e); } try { autoTrade(m, now); } catch (e) { logErr("auto-trade", e); } }
   if (ST.auto && PROF.aiOn && PROF.aiEndpoint) { try { runAutoAI(now); } catch (_) {} }
   if (dirty || now - lastList > 1) {
@@ -2505,8 +2567,9 @@ function drawEquityCurve(curve) {
   g.strokeStyle = col; g.lineWidth = 2.5; g.lineJoin = "round"; g.stroke();
 }
 
-$("#jFilters").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; S.jFilter = b.dataset.jf; document.querySelectorAll("#jFilters button").forEach(x => x.classList.toggle("on", x === b)); renderJournal(); };
+$("#jFilters").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; S.jFilter = b.dataset.jf; try { localStorage.setItem("btc15_jfilter", S.jFilter); } catch (e) {} document.querySelectorAll("#jFilters button").forEach(x => x.classList.toggle("on", x === b)); renderJournal(); };
 $("#jSearch").oninput = (e) => { S.jSearch = e.target.value; renderJournal(); };
+try { const jf = localStorage.getItem("btc15_jfilter"); if (jf) { S.jFilter = jf; const jb = document.querySelector('#jFilters button[data-jf="' + jf + '"]'); if (jb) document.querySelectorAll("#jFilters button").forEach(x => x.classList.toggle("on", x === jb)); } } catch (e) {}
 $("#jList").addEventListener("change", (e) => {
   const nId = e.target.dataset.jnote, tId = e.target.dataset.jtags;
   if (nId) { const q = A.pos.find(x => x.id === +nId); if (q) { q.note = e.target.value; save(); toast("Note saved"); } }
@@ -2698,7 +2761,7 @@ $("#pgKsRefresh").onclick = () => { if (kalshiOff()) return toast("Kalshi suppor
 if ($("#pgKsMode")) $("#pgKsMode").onchange = (e) => setKalshiMode(e.target.value);
 $("#webhookSaveBtn").onclick = () => {
   const candidate = $("#webhookUrl").value.trim();
-  if (candidate) { try { const u = new URL(candidate); if (u.protocol !== "https:") throw new Error("HTTPS required"); } catch(e) { return toast("Enter a valid HTTPS webhook URL"); } }
+  if (candidate) { try { const u = new URL(candidate); if (u.protocol !== "https:") throw new Error("HTTPS required"); if (isPrivateHost(u.hostname)) throw new Error("Local/private hostname not allowed"); } catch(e) { return toast("Enter a valid external HTTPS webhook URL"); } }
   PROF.webhookUrl = candidate;
   PROF.webhookOn = $("#webhookOn").checked;
   saveProf(); $("#modalWebhook").classList.remove("open"); renderPlugins(); toast("Webhook settings saved locally");
@@ -2775,8 +2838,11 @@ $("#accImportFile").onchange = (e) => {
         const nextW = JSON.parse(JSON.stringify(data.wallets));
         nextW.list.forEach(w => { w.data.balance = clamp(+w.data.balance, 0, 100000000); w.data.nid = Math.max(1, parseInt(w.data.nid,10)||1); w.data.pos = w.data.pos.filter(q => q && Number.isFinite(+q.t) && (q.side === "UP" || q.side === "DOWN") && Number.isFinite(+q.n) && +q.n >= 0 && +q.n <= 1000000); });
         W = nextW; W.schemaVersion = SCHEMA_VERSION; activeWallet = W.list.find(x => x.id === W.activeId); A = activeWallet.data;
-        if (data.profile && typeof data.profile === "object") { PROF = Object.assign(PROF, {name:String(data.profile.name||PROF.name).slice(0,80)}); saveProf(); }
-        if (data.settings && typeof data.settings === "object" && !Array.isArray(data.settings)) { const safeSettings = {}; Object.keys(data.settings).slice(0,300).forEach(k => { if (k in ST && typeof data.settings[k] === typeof ST[k]) safeSettings[k] = data.settings[k]; }); Object.assign(ST, safeSettings); saveST(); applySettings(); }
+        if (data.profile && typeof data.profile === "object") {
+          const pf = Object.assign({}, data.profile);
+          if (pf.aiApiKey) toast("Warning: AI API key detected in imported profile — keys are stored in localStorage; do not share this backup publicly");
+          PROF = Object.assign(PROF, {name:String(pf.name||PROF.name).slice(0,80)}); saveProf(); }
+        if (data.settings && typeof data.settings === "object" && !Array.isArray(data.settings)) { const safeSettings = {}; Object.keys(data.settings).slice(0,300).forEach(k => { if (!k.startsWith("_") && Object.prototype.hasOwnProperty.call(ST, k) && typeof data.settings[k] === typeof ST[k]) safeSettings[k] = data.settings[k]; }); Object.assign(ST, safeSettings); saveST(); applySettings(); }
         $("#fee").checked = A.fee !== false;
         save(); dirty = true; renderAccount(); renderLists(); renderJournal(); toast("Workspace backup imported safely!");
       } else toast("Invalid backup: wallet structure or values failed validation");
@@ -3177,6 +3243,7 @@ requestAnimationFrame(draw);
 // ---------- wiring ----------
 $("#up").onclick = () => bet("UP");
 $("#down").onclick = () => bet("DOWN");
+document.addEventListener("keydown", (e) => { if (e.target.tagName === "INPUT" || e.target.isContentEditable) return; if (e.key === "ArrowUp" && $("#up") && !$("#up").disabled) { e.preventDefault(); $("#up").onclick(); } else if (e.key === "ArrowDown" && $("#down") && !$("#down").disabled) { e.preventDefault(); $("#down").onclick(); } });
 $("#ranges").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; S.range = +b.dataset.r; resetView(); document.querySelectorAll("#ranges button").forEach((x) => x.classList.toggle("on", x === b)); };
 
 // ---------- chart zoom / pan / crosshair ----------
@@ -3703,11 +3770,6 @@ window.__lpImportWindows = async (file) => {
     tx.onerror = () => toast("Import failed: storage error");
   } catch (e) { toast("Import failed: " + (e.message || e)); }
 };
-if (false) $("#exportHist").onclick = () => {
-  if (!HDB.db) { toast("History not ready"); return; }
-  const rq = HDB.db.transaction("windows").objectStore("windows").getAll();
-  rq.onsuccess = () => { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify(rq.result)], {type: "application/json"})); a.download = "btc15-window-history.json"; a.click(); };
-};
 if ($("#exportForecast")) $("#exportForecast").onclick = () => {
   const payload = {
     exportedAt: new Date().toISOString(), url: location.href,
@@ -4055,7 +4117,9 @@ setInterval(() => { const now = nowS(); const candleAge = now - lastCandleFetch;
   const tk = () => (localStorage.getItem("btc15_rec_token") || "").trim(), api = (p, o = {}) => fetch("/api/klive/" + p, Object.assign({headers: {Authorization: "Bearer " + tk(), "Content-Type": "application/json"}}, o)).then(async (r) => { const t = await r.text(); let j = {}; try { j = JSON.parse(t); } catch (e) {} if (!r.ok) throw new Error(j.error || (r.status === 401 ? "Unauthorized — access token missing/wrong. Set it in Settings → Recorder to match your Worker TOKEN secret." : window.__lpErr(r.status, "Kalshi API"))); return j; });
   let killed = false;
   const rt = $("#realToggle");
-  const paint = () => { if (!rt) return; const on = !!ST.kDemo; rt.textContent = on ? (killed ? "REAL · STOPPED" : "REAL MONEY") : "PAPER"; rt.style.color = on ? "#ff5a5f" : ""; rt.setAttribute("aria-pressed", on); cb.checked = on; };
+  const paint = () => { if (!rt) return; const on = !!ST.kDemo; rt.textContent = on ? (killed ? "REAL · STOPPED" : "REAL MONEY") : "PAPER"; rt.style.color = on ? "#ff5a5f" : ""; rt.setAttribute("aria-pressed", on); cb.checked = on; if (warn) warn.hidden = !on; };
+  const warn = (function () { if (!rt || !rt.parentElement) return null; const old = rt.parentElement.querySelector(".k-demo-warning"); if (old) return old; const w = document.createElement("div"); w.className = "k-demo-warning"; w.textContent = "WARNING: KALSHI LIVE — REAL money mode. All paper bets will place real Kalshi orders. Caps and kill switch apply."; rt.parentElement.insertBefore(w, rt); return w; })();
+  if (warn) warn.hidden = !ST.kDemo;
   if (rt) rt.onclick = async () => {
     const on = !ST.kDemo;
     try {

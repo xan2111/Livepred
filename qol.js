@@ -28,14 +28,23 @@ function buildDock(){
   const asp=$("#qolAspect");asp.value=P.aspect||"auto";asp.onchange=()=>{P.aspect=asp.value;save();applyFit();window.dispatchEvent(new Event("resize"));};
   $("#qolExpand").onclick=()=>{P.collapsed={};save();applyFit();};
   $("#qolCollapse").onclick=()=>{MODULES.forEach(([id])=>P.collapsed[id]=true);save();applyFit();};
-  // Tap a module header to fold/unfold it
+  // Tap a module header to fold/unfold it (keyboard + screen-reader accessible)
   MODULES.forEach(([id])=>{const el=document.getElementById(id);if(!el)return;
     const head=el.querySelector(".sec-h")||el.querySelector("summary"); if(!head)return;
+    if(id==="settingsCard")return; // native details toggle
+    const bodyId=id+"-body";
+    const sync=()=>{const c=!!P.collapsed[id];head.setAttribute("aria-expanded",String(!c));};
     head.title="Tap to fold / unfold";
+    head.setAttribute("role","button");head.setAttribute("tabindex","0");head.setAttribute("aria-controls",bodyId);
+    sync();
+    const toggle=()=>{P.collapsed[id]=!P.collapsed[id];save();applyFit();sync();};
     head.addEventListener("click",e=>{
       if(e.target.closest("button,input,select,a,label"))return;
-      if(id==="settingsCard")return; // native details toggle
-      P.collapsed[id]=!P.collapsed[id];save();applyFit();
+      toggle();
+    });
+    head.addEventListener("keydown",e=>{
+      if(e.target!==head)return;
+      if(e.key==="Enter"||e.key===" "){e.preventDefault();toggle();}
     });
   });
   applyFit();
@@ -327,8 +336,8 @@ function buildSettingsOverhaul(){
     const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="livepred-settings.json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);};
   $("#lpImportSet").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!f)return;
     try{const j=JSON.parse(await f.text());const src=j.settings||j;let n=0;
-      for(const k of Object.keys(ST)){if(k in src&&typeof src[k]===typeof ST[k]){ST[k]=src[k];n++;}}
-      if(!n)throw new Error("No recognized settings in that file");
+      for(const k of Object.keys(ST)){if(!k.startsWith("_")&&Object.prototype.hasOwnProperty.call(src,k)&&typeof src[k]===typeof ST[k]){ST[k]=src[k];n++;}}
+      if(!n)throw new Error("No recognized settings in that file — note: keys starting with _ are skipped to prevent import of internal variables");
       const r=lpValidateSettings();saveST();
       report(r.issues,r.fixes,"Imported "+n+" settings — saved. Reloading…");
       setTimeout(()=>location.reload(),900);
