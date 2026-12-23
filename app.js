@@ -3967,6 +3967,38 @@ function applyAiResultToForecast(parsed, manual) {
   }
 }
 
+// AI routing: manual Ask AI goes through the Worker proxy first (browser-direct calls
+// to providers like Groq are CORS-blocked); direct is only a fallback when the Worker
+// route is unavailable, or for localhost endpoints the Worker cannot reach.
+function aiIsLocalEndpoint(endpoint) {
+  try { const h = new URL(endpoint).hostname.toLowerCase(); return h === "localhost" || h === "127.0.0.1" || h === "::1" || h.endsWith(".local"); }
+  catch (_) { return false; }
+}
+// Classify a Worker /api/ai-call failure. "fallback" = Worker route unavailable, try direct.
+// "provider" = the provider answered (or timed out) via the Worker; surface it, never retry direct.
+// "invalid" = request/endpoint rejected before any provider call; surface it.
+function aiWorkerErrorKind(status, body) {
+  if (body && body.provider) return "provider";
+  if (status === 200 && body && body.err) return "provider"; // old worker.js reported provider errors as 200 {err}
+  if (status === 401 || status === 404 || status === 429) return "fallback";
+  if (status >= 500) return "provider";
+  if (status >= 400) return "invalid";
+  return "fallback"; // network failure reaching the Worker
+}
+function aiWorkerFailNote(fail) {
+  if (!fail) return "";
+  if (fail.status === 401) return "Worker token missing or wrong — set the recorder access token in Settings to match your Worker TOKEN secret.";
+  if (fail.status === 404) return "Worker AI proxy not found — you're on GitHub Pages or an old worker.js; deploy the latest worker.js to Cloudflare.";
+  if (fail.status === 429) return "Cloudflare Worker daily limit hit (resets 7 PM EST), so the AI proxy is unavailable right now.";
+  return "Couldn't reach the Worker AI proxy.";
+}
+function aiDirectFailMessage(fail, directMsg) {
+  const cors = /Failed to fetch|NetworkError|CORS|Load failed/i.test(directMsg || "");
+  const note = aiWorkerFailNote(fail);
+  if (cors) return (note ? note + " " : "") + "The browser also blocked the direct call to the AI provider (CORS) — the Worker proxy is the fix, so use the workers.dev site with the latest worker.js deployed.";
+  return (note ? note + " " : "") + "Direct call failed: " + (directMsg || "request failed");
+}
+
 async function askAI(manual) {
   const now = nowS(), m = model(now);
   if (!PROF.aiEndpoint || (!PROF.aiOn && !manual)) { if (manual) toast("Configure and enable the AI Prediction API first"); return; }
@@ -3979,36 +4011,52 @@ async function askAI(manual) {
   } catch (e) { AI.err = e.message || "Invalid URL"; renderAI(); if (manual) toast(AI.err); return; }
   AI.busy = true; AI.err = ""; renderAI();
   try {
-    const headers = {"Content-Type": "application/json"};
-    if (PROF.aiApiKey) headers["Authorization"] = "Bearer " + PROF.aiApiKey;
-    const res = await fetch(PROF.aiEndpoint, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        model: PROF.aiModel || "gpt-4o-mini",
-        temperature: 0.2,
-        messages: [
-          {role: "system", content: "You analyze short-term BTC binary prediction markets. Respond strictly in JSON with keys call, confidence, reason, and optional path (15 cumulative % moves)."},
-          {role: "user", content: buildAiPrompt(m, now)}
-        ]
-      })
-    });
-    if (!res.ok) throw new Error(window.__lpErr(res.status, "AI provider"));
-    const data = await res.json();
-    const raw = (data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || "";
-    const match = raw.match(/\{[\s\S]*\}/);
-    const parsed = match ? JSON.parse(match[0]) : null;
-    if (!parsed) throw new Error("Model did not return JSON");
-    applyAiResultToForecast(parsed, manual);
+    // Worker proxy first (same path as auto-poll); direct browser call only as fallback.
+    let workerFail = null;
+    if (!aiIsLocalEndpoint(PROF.aiEndpoint)) {
+      const w = await callAIViaWorker(m, now);
+      if (w && w.call) { applyAiResultToForecast(w, manual); return; }
+      if (w && (w.kind === "provider" || w.kind === "invalid")) throw new Error(w.err || "AI provider error");
+      workerFail = w || {status: 0, kind: "fallback"};
+    }
+    // Direct fallback: localhost Ollama/LM Studio, or Worker route unavailable.
+    try {
+      const headers = {"Content-Type": "application/json"};
+      if (PROF.aiApiKey) headers["Authorization"] = "Bearer " + PROF.aiApiKey;
+      const res = await fetch(PROF.aiEndpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          model: PROF.aiModel || "gpt-4o-mini",
+          temperature: 0.2,
+          messages: [
+            {role: "system", content: "You analyze short-term BTC binary prediction markets. Respond strictly in JSON with keys call, confidence, reason, and optional path (15 cumulative % moves)."},
+            {role: "user", content: buildAiPrompt(m, now)}
+          ]
+        })
+      });
+      if (!res.ok) {
+        const detail = (await res.text().catch(() => "")).slice(0, 160);
+        throw new Error("AI provider: " + window.__lpErr(res.status) + (detail ? " — " + detail : ""));
+      }
+      const data = await res.json();
+      const raw = (data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || "";
+      const match = raw.match(/\{[\s\S]*\}/);
+      const parsed = match ? JSON.parse(match[0]) : null;
+      if (!parsed) throw new Error("Model did not return JSON");
+      applyAiResultToForecast(parsed, manual);
+    } catch (e) {
+      throw new Error(aiDirectFailMessage(workerFail, e && e.message ? e.message : ""));
+    }
   } catch (e) {
-    const msg = e && e.message ? e.message : "";
-    AI.err = /Failed to fetch|NetworkError|CORS/i.test(msg) ? "Network or CORS blocked. Use local Ollama/LM Studio or an HTTPS proxy." : (msg || "Request failed");
+    AI.err = (e && e.message) || "Request failed";
     if (manual) toast("AI API error: " + AI.err);
   } finally {
     AI.busy = false; renderAI();
   }
 }
-// Client helper: POST to the Worker's /api/ai-call (used when tab is backgrounded; Worker cron also calls this)
+// Client helper: POST to the Worker's /api/ai-call (manual Ask AI and auto-poll both use this).
+// Success returns the parsed call; failure returns {err, status, kind} — see aiWorkerErrorKind.
 async function callAIViaWorker(m, now) {
   const endpoint = PROF.aiEndpoint || "";
   if (!endpoint) return null;
@@ -4016,8 +4064,9 @@ async function callAIViaWorker(m, now) {
   const apiKey = PROF.aiApiKey || "";
   const snap = buildAiPrompt(m, now);
   const token = (localStorage.getItem("btc15_rec_token") || "").trim();
+  let res;
   try {
-    const res = await fetch("/api/ai-call", {
+    res = await fetch("/api/ai-call", {
       method: "POST",
       headers: {"Content-Type": "application/json", "Authorization": "Bearer " + token},
       body: JSON.stringify({
@@ -4030,20 +4079,26 @@ async function callAIViaWorker(m, now) {
         ]
       })
     });
-    if (!res.ok) {
-      const txt = await res.text();
-      return {err: res.status === 0 ? "Network error — couldn't reach server" : window.__lpErr(res.status, "AI proxy") + (txt ? " — " + txt.slice(0,120) : "")};
-    }
-    const data = await res.json();
-    // Normalize path if the worker returned it under a different key or as strings.
-    if (data && !data.path) {
-      const p = parseAiPath(data);
-      if (p) data.path = p;
-    }
-    return data;
   } catch (e) {
-    return {err: e && e.message ? e.message : "Unknown error"};
+    return {err: "Couldn't reach the Worker AI proxy", status: 0, kind: "fallback"};
   }
+  let data = null;
+  try { data = await res.json(); } catch (_) {}
+  if (!res.ok || (data && data.err)) {
+    const kind = aiWorkerErrorKind(res.status, data);
+    const detail = data && data.err ? String(data.err).slice(0, 220) : "";
+    const err = kind === "provider" ? (detail || window.__lpErr(res.status, "AI provider"))
+      : kind === "invalid" ? (detail || window.__lpErr(res.status, "AI request"))
+      : aiWorkerFailNote({status: res.status});
+    return {err, status: res.status, kind};
+  }
+  if (!data) return {err: "Worker AI proxy sent a non-JSON reply — old worker.js? Deploy the latest worker.js.", status: res.status, kind: "fallback"};
+  // Normalize path if the worker returned it under a different key or as strings.
+  if (!data.path) {
+    const p = parseAiPath(data);
+    if (p) data.path = p;
+  }
+  return data;
 }
 
 // Push the AI config to the Worker so its cron can poll while the tab is closed.

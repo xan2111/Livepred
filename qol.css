@@ -93,3 +93,44 @@ html[data-theme="light"] .nav-mobile,html[data-theme="light"] .topbar{background
 .fc-val{font-size:17px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .fc-sub{font-size:11px;opacity:.7}
 .fc-tile.good .fc-val{color:#2ecc71}.fc-tile.bad .fc-val{color:#ff5c5c}
+
+/* ===== v44 responsive fix: Fit must not squeeze the chart or clip cards =====
+   Side panel is capped as a viewport fraction (aspect presets included), the
+   layout stacks chart-above-modules below 1100px, and fit cards use natural
+   height instead of nested max-height scrolling. */
+:root{--side-w:min(430px,40vw)}
+body[data-aspect="phone"]{--side-w:min(340px,40vw)}
+body[data-aspect="tablet"]{--side-w:min(380px,40vw)}
+body[data-aspect="16-9"]{--side-w:min(400px,40vw)}
+body[data-aspect="4-3"]{--side-w:min(350px,40vw)}
+body[data-aspect="ultrawide"]{--side-w:min(480px,42vw)}
+body[data-aspect="chart-focus"]{--side-w:min(320px,36vw)}
+body[data-aspect="modules-focus"]{--side-w:min(520px,42vw)}
+#view-trade .col{min-width:0}
+#sidePanel{min-width:0;max-width:100%}
+body.fit-mods #sidePanel>.card{max-height:none!important;overflow:visible!important}
+body.fit-mods #sidePanel .fc-grid{grid-template-columns:repeat(auto-fit,minmax(min(104px,100%),1fr))}
+body.fit-mods #sidePanel .kpi-grid,body.fit-mods #sidePanel .kpi-grid.cols-6{grid-template-columns:repeat(auto-fit,minmax(min(120px,100%),1fr))}
+body.fit-mods #sidePanel .baltiles{grid-template-columns:repeat(auto-fit,minmax(min(96px,100%),1fr))}
+body.fit-mods #sidePanel .best,body.fit-mods #sidePanel .qa-row{flex-wrap:wrap}
+body.fit-mods #sidePanel .btn-pri,body.fit-mods #sidePanel .btn-sec,body.fit-mods #sidePanel .btn2{max-width:100%;white-space:normal}
+body.fit-mods #sidePanel img,body.fit-mods #sidePanel iframe,body.fit-mods #sidePanel table{max-width:100%}
+@media(min-width:1100px){
+ #view-trade #app{grid-template-columns:minmax(0,1fr) var(--side-w)!important}
+ body.mods-off #view-trade #app{grid-template-columns:minmax(0,1fr)!important}
+}
+@media(max-width:1099.98px){
+ #view-trade #app{display:block!important}
+ #view-trade .col:last-child{position:static!important;width:auto!important;max-height:none!important;overflow:visible!important;transform:none!important;padding:10px}
+ body.fit-mods #sidePanel{grid-template-columns:1fr!important;max-height:none!important;overflow:visible!important}
+ body.fit-mods #sidePanel>.card{width:100%}
+ #chart{height:clamp(280px,45dvh,480px)!important;min-height:260px!important}
+}
+@media(min-width:700px) and (max-width:1099.98px){
+ body.fit-mods #sidePanel{grid-template-columns:1fr 1fr!important}
+ body.fit-mods #sidePanel>#modDock,body.fit-mods #sidePanel>#forecasterCard,body.fit-mods #sidePanel>#settingsCard,body.fit-mods #sidePanel>#callCard,body.fit-mods #sidePanel>#autoCard{grid-column:1/-1}
+}
+@media(max-width:699.98px){
+ body.fit-mods #sidePanel{grid-template-columns:1fr!important;padding:8px}
+ #chart{height:clamp(260px,42dvh,420px)!important}
+}

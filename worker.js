@@ -445,37 +445,17 @@ export default {
     }
     if (u.pathname === "/api/ai-call" && req.method === "POST") {
       const b = await req.json().catch(() => ({}));
-      const endpoint = b.endpoint || "";
-      const model = b.model || "gpt-4o-mini";
-      const apiKey = b.apiKey || "";
-      const messages = b.messages || [];
-      if (!endpoint) return j({err: "No endpoint configured"});
+      if (!b.endpoint) return j({err: "No AI endpoint configured — set it in Configure."}, 400);
       try {
-        const headers = {"Content-Type": "application/json"};
-        if (apiKey) headers["Authorization"] = "Bearer " + apiKey;
-        const res = await fetch(endpoint, {
-          method: "POST",
-          headers,
-          body: JSON.stringify({
-            model,
-            temperature: 0.2,
-            messages
-          })
-        });
-        if (!res.ok) throw new Error("HTTP " + res.status);
-        const data = await res.json();
-        const raw = (data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || "";
-        const match = raw.match(/\{[\s\S]*\}/);
-        const parsed = match ? JSON.parse(match[0]) : null;
-        if (!parsed) throw new Error("Model did not return JSON");
-        const call = ["UP", "DOWN", "WAIT"].includes(String(parsed.call || "").toUpperCase()) ? String(parsed.call).toUpperCase() : "WAIT";
-        const path = parseAiPathWorker(parsed);
-        const out = {call, confidence: clamp(parseInt(parsed.confidence, 10) || 50, 0, 100), reason: String(parsed.reason || "").slice(0, 250), at: nowS()};
-        if (path) out.path = path;
-        return j(out);
+        // Delegate to runAiCall: SSRF endpoint check, message caps, 20s timeout, provider error detail.
+        const out = await runAiCall(env, b.endpoint, b.model || "gpt-4o-mini", b.apiKey || "", b.messages || []);
+        return j(Object.assign(out, {at: nowS()}));
       } catch (e) {
-        const msg = e && e.message ? e.message : "Request failed";
-        return j({err: /Failed to fetch|NetworkError|CORS/i.test(msg) ? "Network or CORS blocked. Use local Ollama/LM Studio or an HTTPS proxy." : msg});
+        const msg = e && e.message ? e.message : "AI call failed";
+        if (/public HTTPS/.test(msg)) return j({err: "AI endpoint must be a public HTTPS URL (localhost Ollama/LM Studio is called directly by the browser, not via the Worker)."}, 400);
+        if (/abort/i.test(msg)) return j({err: "AI provider timed out after 20s — try again.", provider: true}, 502);
+        // Provider HTTP errors and unparseable replies: surface detail, client must not retry direct.
+        return j({err: "AI provider: " + msg.slice(0, 220), provider: true}, 502);
       }
     }
     if (u.pathname === "/api/ticks") {
