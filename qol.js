@@ -96,7 +96,7 @@ function lpGuiTextPass(){
     if(!n)return;
     head.dataset.lpChip="1";
     const chip=document.createElement("span");
-    chip.className="chip"; chip.textContent=n+" settings";
+    chip.className="chip lp-set-count"; chip.textContent=" · "+n+(n===1?" setting":" settings");
     head.appendChild(chip);
   });
 }
@@ -104,7 +104,8 @@ window.__lpGuiTextPass=lpGuiTextPass;
 
 
 /* ---------- Modules: fit all on screen ---------- */
-const MODULES=[["callCard","Call"],["tellCard","Teller"],["coachCard","Coach"],["aiCard","AI"],["autoCard","Auto"],["forecasterCard","Forecast"],["localCard","Local"],["patCard","Patterns"],["eventsCard","Events"],["learnCard","Learning"],["boardCard","Board"],["whaleCard","Whales"],["settingsCard","Settings"]];
+const MODULES=[["callCard","Call"],["tellCard","Teller"],["coachCard","Coach"],["aiCard","AI"],["autoCard","Auto"],["forecasterCard","Forecast"],["localCard","Local"],["patCard","Patterns"],["eventsCard","Events"],["learnCard","Learning"],["settleCard","Settlement"],["ctxCard","Context"],["dnaCard","DNA"],["boardCard","Board"],["whaleCard","Whales"],["gfSystemCard","System"],["settingsCard","Settings"]];
+window.__lpQolModuleIds=MODULES.map(m=>m[0]); // v75: was __lpModuleIds — clobbered app.js function, healthData threw, readiness blanked
 function lpSplitViewport(w,h){return (w!=null?w:window.innerWidth)<640||(h!=null?h:window.innerHeight)<640;}
 function applyFit(){
   document.body.dataset.split=lpSplitViewport()?"1":"0";
@@ -147,8 +148,20 @@ function buildDock(){
     if(!e.detail||!e.detail.id)return;
     P.collapsed[e.detail.id]=!!e.detail.collapsed;save();applyFit();
   });
+  // v72: header tap-to-fold via delegation so dynamically inserted
+  // modules (gfSystemCard, future cards) work without re-binding.
+  if(!window.__lpQolHeaderDelegated){window.__lpQolHeaderDelegated=1;
+    document.addEventListener("click",e=>{
+      const head=e.target.closest&&e.target.closest("#sidePanel .card .sec-h");
+      if(!head||e.target.closest("button,input,select,a,label,details"))return;
+      const card=head.closest(".card");if(!card||!card.id||card.id==="settingsCard")return;
+      if(card.dataset.lpQolBound)return; // per-module binding below handles it
+      P.collapsed[card.id]=!P.collapsed[card.id];save();applyFit();
+      try{window.dispatchEvent(new CustomEvent("lp-module-collapsed",{detail:{id:card.id,collapsed:!!P.collapsed[card.id]}}));}catch(_){}
+    });}
   // Tap a module header to fold/unfold it (keyboard + screen-reader accessible)
   MODULES.forEach(([id])=>{const el=document.getElementById(id);if(!el)return;
+    el.dataset.lpQolBound="1";
     const head=el.querySelector(".sec-h")||el.querySelector("summary"); if(!head)return;
     if(id==="settingsCard")return; // native details toggle
     const bodyId=id+"-body";
@@ -249,12 +262,14 @@ function buildSettingsQoL(){
     if(!q){
       // Restore exactly: visibility, open state, and persisted setOpen.
       root.querySelectorAll(".qol-hide").forEach(el=>el.classList.remove("qol-hide"));
+      root.querySelectorAll(".lp-search-hit").forEach(el=>el.classList.remove("lp-search-hit"));
       if(preSearch){
         preSearch.open.forEach((wasOpen,el)=>{el.open=wasOpen;});
         try{ST.setOpen=preSearch.setOpen;saveST();}catch(e){}
         preSearch=null;
       }
       window.__lpSetSearching=false;
+      if(window.__lpSettingsCollapseSync)window.__lpSettingsCollapseSync();
       if(info)info.textContent="";
       return;
     }
@@ -269,6 +284,29 @@ function buildSettingsQoL(){
     const tree=units.map(u=>nodeOf(u,true));
     const plans=lpSettingsSearchPlan(tree,q);
     units.forEach((u,i)=>applyPlan(u,plans[i],true));
+    // v75: nested matches (Share live check inside Data feeds) must become
+    // visible — unhide ancestors, open sections, highlight, scroll to hit.
+    root.querySelectorAll(".lp-search-hit").forEach(el=>el.classList.remove("lp-search-hit"));
+    let firstHit=null;
+    root.querySelectorAll("*").forEach(el=>{
+      if(el.children.length||el.tagName==="SCRIPT"||el.tagName==="STYLE")return;
+      const txt=(el.textContent||"").trim();
+      if(!txt||txt.length>160||!txt.toLowerCase().includes(q))return;
+      let node=el;
+      while(node&&node!==root){
+        if(node.classList)node.classList.remove("qol-hide");
+        if(node.style&&node.style.display==="none")node.style.display="";
+        if(node.tagName==="DETAILS")node.open=true;
+        node=node.parentElement;
+      }
+      const host=el.closest("#lpLiveCheckBox")||el.closest(".srow,button,.fc-tile,div")||el;
+      host.classList.add("lp-search-hit");
+      if(!firstHit)firstHit=host;
+    });
+    if(firstHit&&firstHit.scrollIntoView){
+      try{firstHit.scrollIntoView({block:"center",behavior:"smooth"});}
+      catch(e){try{firstHit.scrollIntoView();}catch(e2){}}
+    }
     const total=plans.reduce((s,p)=>s+p.matchCount,0);
     if(info)info.textContent=total?total+" matching setting"+(total===1?"":"s")+" — clear search to restore your sections."
                                    :"No settings match “"+search.value.trim()+"”. Try a shorter word, or clear the search.";
@@ -477,12 +515,212 @@ function tabGuard(){
 // colors — exactly the 20:56 device screenshot. Init is invoked at the
 // END of this file, and each builder is isolated so one throw can't
 // kill the rest.
+
+/* ---------- v73 unified Settings section collapse ----------
+   Root cause of "sections all expanded and won't close": app.js
+   collapsibleSettings only converted static .set-g headers present at
+   its run; qol/updater/help builders prepend plain div sections AFTER
+   it, so Quick/Presets/Systems/Updater/Help never became collapsible.
+   This converts every top-level settings unit, syncs aria-expanded,
+   persists ST.setOpen, fresh defaults mostly closed except Data feeds,
+   and provides collapse-all/expand-all. Idempotent, one delegated
+   toggle listener, search snapshot/restore untouched. */
+function lpSetState(){
+  const a=window.__lpAppState||{};
+  if(a.ST){a.ST.setOpen=a.ST.setOpen||{};return{ST:a.ST,save:a.saveST||(()=>{})};}
+  return null;
+}
+function lpSetName(d){
+  if(d.dataset&&d.dataset.setName)return d.dataset.setName;
+  const s=d.querySelector(":scope > summary");
+  const nm=s&&s.querySelector(".set-name");
+  const raw=(nm?nm.textContent:(s?s.textContent:"")).replace(/\s*·\s*\d+ settings?/g,"").replace(/\d+ settings/g,"").replace(/›/g,"").replace(/^[^A-Za-z]+/,"").trim();
+  return raw||d.id||"Section";
+}
+const LP_SET_ICONS={"Quick settings":"⌕","Data feeds":"📡","Auto trader":"🤖",
+  "Risk guardrails":"🛡","Paper fills":"🧾","Signals":"📶",
+  "Forecast overhaul & systems":"🔮","Market context (shadow)":"🌐",
+  "Whale watch":"🐋","Modules":"🧩","Modules & colors":"🎨","Layout":"▦",
+  "Chart overlays":"📈","Chart style":"✏️","Chart colors":"🖍",
+  "Theme & UI colors":"🎭","Backdrop & performance":"🖼","Behaviour":"⚙️",
+  "Presets, save & backup":"💾","Recorder":"⏺","Historical windows":"🕘",
+  "Data":"🗄","Background trader (runs while app is closed)":"🌙",
+  "Kalshi Live API (real money)":"💵","App updates & files":"⬆️",
+  "Developer — Dev Link (Codespaces)":"⌨️","Help & Guides":"❓",
+  "Claude interface":"✦"};
+const LP_SET_ORDER=["Quick settings","Data feeds","Auto trader",
+  "Risk guardrails","Paper fills","Signals","Forecast overhaul & systems",
+  "Market context (shadow)","Whale watch","Modules","Modules & colors",
+  "Layout","Chart overlays","Chart style","Chart colors","Theme & UI colors",
+  "Backdrop & performance","Behaviour","Presets, save & backup","Recorder",
+  "Historical windows","Data","Background trader (runs while app is closed)",
+  "Kalshi Live API (real money)","App updates & files","Help & Guides"];
+window.__lpSettingsOrder=LP_SET_ORDER;
+function lpUnitName(el){
+  if(el.id==="qolSettings")return "Quick settings";
+  if(el.dataset&&el.dataset.setName)return el.dataset.setName;
+  const h=el.querySelector&&el.querySelector(":scope > summary .set-name, :scope > summary, :scope > .set-g");
+  return h?h.textContent.replace(/\s*·\s*\d+ settings?/g,"").replace(/^[^A-Za-z]+/,"").trim():"";
+}
+function lpSetIconPass(){
+  const root=$("#settingsCard .set"); if(!root)return;
+  root.querySelectorAll("details.set-cat").forEach(d=>{
+    const name=lpUnitName(d), icon=LP_SET_ICONS[name];
+    const sum=d.querySelector(":scope > summary");
+    if(!icon||!sum)return;
+    let ico=sum.querySelector(".set-ico");
+    if(!ico&&sum.insertBefore){
+      ico=document.createElement("span");
+      ico.className="set-ico"; ico.setAttribute("aria-hidden","true");
+      sum.insertBefore(ico,sum.firstChild);
+    }
+    if(ico&&ico.textContent!==icon)ico.textContent=icon;
+  });
+  root.querySelectorAll(":scope > div > .set-g, :scope > .set-g").forEach(h=>{
+    const name=h.textContent.replace(/\s*·\s*\d+ settings?/g,"").replace(/^[^A-Za-z]+/,"").trim();
+    const icon=LP_SET_ICONS[name];
+    if(icon&&h.dataset.lpIcon!==icon){
+      h.dataset.lpIcon=icon;
+      const chip=h.querySelector(".lp-set-count");
+      if(h.firstChild&&h.firstChild.nodeType===3)h.firstChild.textContent=icon+"  "+name;
+      else h.insertBefore(document.createTextNode(icon+"  "+name),h.firstChild);
+      if(chip)h.appendChild(chip);
+    }
+  });
+}
+function lpSettingsOrder(){
+  // v75: logical grouping order + icons (user: builder sections sat under
+  // Quick settings with no icons). Search stays pinned first.
+  const root=$("#settingsCard .set"); if(!root)return;
+  lpSetIconPass();
+  const rank=el=>{
+    const i=LP_SET_ORDER.indexOf(lpUnitName(el));
+    return i>=0?i:50;
+  };
+  const kids=[...root.children];
+  const sorted=[...kids].sort((a,b)=>rank(a)-rank(b));
+  if(sorted.some((el,i)=>el!==kids[i]))
+    sorted.forEach(el=>{if(el.remove)el.remove();root.appendChild(el);});
+}
+function lpSettingsCollapse(){
+  const root=$("#settingsCard .set"); if(!root)return false;
+  lpSettingsOrder();
+  const st=lpSetState(); const setOpen=st?st.ST.setOpen:{};
+  // One-time migration: search bug could persist every section open.
+  if(st&&!st.ST.setOpenMigrated){
+    const vals=Object.values(setOpen);
+    if(vals.length>=10&&vals.every(v=>v===true)){
+      Object.keys(setOpen).forEach(k=>setOpen[k]=(k==="Data feeds"));
+    }
+    st.ST.setOpenMigrated=true; st.save();
+  }
+  // Convert plain div units with a .set-g header into details.set-cat.
+  [...root.children].forEach(unit=>{
+    if(unit.tagName==="DETAILS"||unit.id==="qolSettings")return;
+    const head=unit.querySelector(":scope > .set-g");
+    if(!head)return;
+    const d=document.createElement("details");
+    d.className="set-cat"+(unit.className?" "+unit.className:"");
+    if(unit.id)d.id=unit.id;
+    const cleanName=head.textContent.replace(/\s*·\s*\d+ settings?/g,"")
+      .replace(/^[^A-Za-z]+/,"").trim();
+    d.dataset.setName=cleanName;
+    const s=document.createElement("summary");
+    s.innerHTML='<span class="set-name"></span><span class="set-chev" aria-hidden="true">›</span>';
+    s.querySelector(".set-name").textContent=cleanName;
+    d.appendChild(s);
+    [...unit.children].forEach(c=>{if(c!==head)d.appendChild(c);});
+    unit.replaceWith(d);
+  });
+  // Nested preset details (Modules & colors) also register.
+  const all=[...root.querySelectorAll("details.set-cat")];
+  all.forEach(d=>{
+    const name=lpSetName(d); d.dataset.setName=name;
+    const s=d.querySelector(":scope > summary");
+    if(s&&!s.querySelector(".set-chev")){
+      const chev=document.createElement("span");
+      chev.className="set-chev";chev.setAttribute("aria-hidden","true");
+      chev.textContent="›";s.appendChild(chev);
+    }
+    if(!(name in setOpen))d.open=(name==="Data feeds");
+    else if(!d.dataset.lpSetBound)d.open=!!setOpen[name];
+    if(s)s.setAttribute("aria-expanded",String(!!d.open));
+    d.dataset.lpSetBound="1";
+  });
+  // Quick settings: header toggles rows, search stays visible.
+  const quick=$("#qolSettings");
+  if(quick&&!quick.dataset.lpSetBound){
+    quick.dataset.lpSetBound="1";
+    const head=quick.querySelector(":scope > .set-g");
+    if(head){
+      head.setAttribute("role","button");head.setAttribute("tabindex","0");
+      const apply=()=>{
+        const open=setOpen["Quick settings"]!==false;
+        head.setAttribute("aria-expanded",String(open));
+        [...quick.children].forEach(c=>{
+          if(c===head||c.classList.contains("lp-searchbar")||
+             c.id==="lpSetSearchInfo"||c.id==="lpAdmin")return;
+          c.style.display=open?"":"none";
+        });
+      };
+      const tog=()=>{setOpen["Quick settings"]=setOpen["Quick settings"]===false;
+        if(st)st.save();apply();};
+      head.addEventListener("click",e=>{
+        if(e.target.closest("button,input,select,a,label"))return;tog();});
+      head.addEventListener("keydown",e=>{
+        if(e.key==="Enter"||e.key===" "){e.preventDefault();tog();}});
+      quick._lpApplyCollapse=apply;apply();
+    }
+    // Collapse-all / expand-all settings buttons.
+    const bar=document.createElement("div");bar.className="qol-bar";
+    bar.innerHTML='<button type="button" id="lpSetCollapseAll">Collapse all settings</button>'+
+      '<button type="button" id="lpSetExpandAll">Expand all settings</button>';
+    const info=$("#lpSetSearchInfo",quick);
+    if(info)info.after(bar);else quick.appendChild(bar);
+    const setAll=open=>{
+      root.querySelectorAll("details.set-cat").forEach(d=>{
+        d.open=open;setOpen[lpSetName(d)]=open;
+        const s=d.querySelector(":scope > summary");
+        if(s)s.setAttribute("aria-expanded",String(open));
+      });
+      setOpen["Quick settings"]=open;
+      if(st){st.ST.setOpenMigrated=true;st.save();}
+      if(quick._lpApplyCollapse)quick._lpApplyCollapse();
+    };
+    bar.querySelector("#lpSetCollapseAll").onclick=()=>setAll(false);
+    bar.querySelector("#lpSetExpandAll").onclick=()=>setAll(true);
+  }
+  lpSettingsOrder(); // v75: order/icons after builder divs became sections
+  if(!window.__lpSetToggleDelegated){
+    window.__lpSetToggleDelegated=1;
+    document.addEventListener("toggle",e=>{
+      const d=e.target;
+      if(!d||d.tagName!=="DETAILS"||!d.classList.contains("set-cat"))return;
+      if(!d.closest||!d.closest("#settingsCard"))return;
+      const s=d.querySelector(":scope > summary");
+      if(s)s.setAttribute("aria-expanded",String(!!d.open));
+      if(window.__lpSetSearching)return;
+      const st2=lpSetState(); if(!st2)return;
+      st2.ST.setOpen[lpSetName(d)]=!!d.open; st2.save();
+    },true);
+  }
+  return true;
+}
+window.__lpSettingsCollapse=lpSettingsCollapse;
+window.__lpSettingsCollapseSync=()=>{
+  $$("#settingsCard details.set-cat").forEach(d=>{
+    const s=d.querySelector(":scope > summary");
+    if(s)s.setAttribute("aria-expanded",String(!!d.open));
+  });
+};
+
 function init(){
   const builders=[["tabGuard",tabGuard],["buildDock",buildDock],
     ["buildSettingsQoL",buildSettingsQoL],
     ["buildSettingsOverhaul",()=>window.buildSettingsOverhaul&&window.buildSettingsOverhaul()],
     ["buildAdmin",buildAdmin],["buildPresetsColors",buildPresetsColors],
-    ["buildMedia",buildMedia],["applyFit",applyFit],["lpGuiTextPass",lpGuiTextPass]];
+    ["buildMedia",buildMedia],["applyFit",applyFit],["lpGuiTextPass",lpGuiTextPass],
+    ["lpSettingsCollapse",lpSettingsCollapse]];
   window.__lpQolInitErrors=window.__lpQolInitErrors||[];
   for(const [name,fn] of builders){
     try{fn();}catch(e){
@@ -492,9 +730,41 @@ function init(){
   }
 }
 window.__lpQolInit=init;
+// v73 fresh-state retry: builders/sections must appear even if app state
+// or DOM was not ready on first pass (updater/importer/help missing).
+window.__lpQolRetry=()=>{
+  let tries=0;
+  const iv=setInterval(()=>{
+    tries++;
+    const missing=!document.querySelector("#qolSettings")||
+      !document.querySelector("#lpImportSet")||
+      !document.querySelector("#lpUpdBox")||
+      !document.querySelector("#lpHelpBox");
+    if(missing&&tries<=60){try{init();}catch(e){}}
+    try{lpSettingsCollapse();}catch(e){}
+    if(!missing||tries>60)clearInterval(iv);
+  },500);
+};
 })();
 
 
+/* v72 root-cause fix: builders below used bare $/ST/saveST expecting
+   app.js top-level lexical globals. On the tablet (Capacitor WebView)
+   those did not resolve ("$ is not defined" x3, importSettings missing),
+   and the synthetic DOM test masked it by pre-defining const $. This
+   section is now self-contained: own $/$$ helpers, app state via the
+   explicit window.__lpAppState bridge app.js publishes. */
+(function(){
+"use strict";
+const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
+const __app=()=>window.__lpAppState||{};
+const ST=new Proxy({},{get:(_,k)=>{const a=__app();return a.ST?a.ST[k]:undefined;},
+  set:(_,k,v)=>{const a=__app();if(a.ST)a.ST[k]=v;return true;},
+  has:(_,k)=>{const a=__app();return !!(a.ST&&k in a.ST);}});
+const saveST=()=>{const a=__app();if(a.saveST)a.saveST();};
+const nowS=()=>Date.now()/1000;
+const autoJournalWrite=(m)=>{const a=__app();if(a.autoJournalWrite)a.autoJournalWrite(m);};
+Object.defineProperty(window,"__lpQolST",{get:()=>__app().ST||null});
 /* ---------- Settings overhaul: presets, validate+save, import/export ---------- */
 const LP_PRESETS={
  conservative:{label:"Conservative (safe default)",set:{autoMode:"signal",minEdge:6,autoMinPw:58,autoMax:2,maxOpenPos:2,activeTradeLimitOn:true,tradeCooldownOn:true,autoCooldown:60,autoMinLeft:120,autoDip:1,autoSL:8,autoTP:8,autoTrail:5,autoTrailSteps:2,dailyLossOn:true,dailyLossLimit:25,lossStreakN:2,lossStreakMin:20,kalshiMode:"optional"}},
@@ -601,7 +871,7 @@ function lpBacktest(){
   <div id="lpBtOut" class="tiny" style="white-space:pre-line;margin-top:6px"></div><div id="lpJournalTiles"></div>`;
   host.prepend(card);
   $("#lpBtRun").onclick=()=>{
-    const rows=(typeof WH2!=="undefined"?WH2.rows:[]).filter(w=>Array.isArray(w.path)&&w.path.filter(v=>v!=null).length>=12&&w.strike>0&&w.end>0);
+    const rows=((__app().WH2&&__app().WH2.rows)||[]).filter(w=>Array.isArray(w.path)&&w.path.filter(v=>v!=null).length>=12&&w.strike>0&&w.end>0);
     const stake=+ST.backtestStake||10, out=[];
     for(const [name,p] of Object.entries(LP_PRESETS)){
       const minEdge=(p.set.minEdge||4)/100, minPw=(p.set.autoMinPw||55)/100;
@@ -637,7 +907,7 @@ function lpSettleAlerts(){
   if(window.__lpSettleInit)return;window.__lpSettleInit=1;
   const samples=[];let lastSide=null,lastFc=null;
   setInterval(()=>{try{
-    if(typeof S==="undefined"||!S.price)return;
+    const S=__app().S; if(!S||!S.price)return;
     samples.push({t:Date.now(),p:S.price});while(samples.length&&Date.now()-samples[0].t>60000)samples.shift();
     const avg=samples.reduce((s,x)=>s+x.p,0)/Math.max(samples.length,1);
     let el=$("#lpSettleAvg");
@@ -650,7 +920,7 @@ function lpSettleAlerts(){
       const side=S.strike?(S.price>=S.strike?"UP":"DOWN"):null;
       if(ST.alertStrike&&lastSide&&side&&side!==lastSide)new Notification("Livepred: strike cross",{body:"Price crossed strike — now "+side});
       if(side)lastSide=side;
-      const fc=(typeof PRED!=="undefined"&&PRED&&PRED.candles&&PRED.candles[14])?(PRED.candles[14].c>=PRED.anchor?"UP":"DOWN"):null;
+      const PRED=__app().PRED?__app().PRED():null; const fc=(PRED&&PRED.candles&&PRED.candles[14])?(PRED.candles[14].c>=PRED.anchor?"UP":"DOWN"):null;
       if(ST.alertFlip&&lastFc&&fc&&fc!==lastFc)new Notification("Livepred: forecast flip",{body:"Forecast now "+fc});
       if(fc)lastFc=fc;
     }
@@ -668,6 +938,9 @@ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",
 /* v66: run QoL init only after every definition above has evaluated
    (LP_PRESETS const included), regardless of readyState. */
 window.buildSettingsOverhaul = buildSettingsOverhaul;
+const __lpQolBoot=()=>{if(window.__lpQolInit)window.__lpQolInit();
+  if(window.__lpQolRetry)window.__lpQolRetry();};
 if (document.readyState === "loading")
-  document.addEventListener("DOMContentLoaded", () => window.__lpQolInit && window.__lpQolInit());
-else if (window.__lpQolInit) window.__lpQolInit();
+  document.addEventListener("DOMContentLoaded", __lpQolBoot);
+else __lpQolBoot();
+})();

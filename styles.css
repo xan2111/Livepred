@@ -917,6 +917,7 @@ input.sw:checked::after { transform: translateX(18px); }
 }
 .tile span { display: block; font-size: 10px; color: var(--mut2); }
 .tile b { font-size: 12px; font-weight: 700; }
+.tile small { display: block; margin-top: 2px; font-size: 10px; line-height: 1.35; color: var(--mut); }
 .tile .win { color: var(--up); }
 .tile .lose { color: var(--dn); }
 .cc-why { font-size: 11px; color: var(--mut); line-height: 1.35; }

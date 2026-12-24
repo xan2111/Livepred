@@ -31,7 +31,7 @@
    - Recorder foreground-service toggle + tick merge on resume. */
 (function () {
   "use strict";
-  var VERSION = "3.5";
+  var VERSION = "4.1";
   var BOOT_AT = Date.now();
   var WORKER_BASE = "https://livepred.gokublueslayerio.workers.dev";
   var KALSHI_BASE = "https://external-api.kalshi.com/trade-api/v2";
@@ -197,19 +197,50 @@
 
   // Same allowlist as the Worker/proxy: only public KXBTC15M market reads.
   function kalshiDirectUrl(apiUrl) {
-    var rest = String(apiUrl).slice("/api/kalshi".length); // "/markets?..." or "/markets/<ticker>"
+    var rest = String(apiUrl).slice("/api/kalshi".length);
     var q = rest.indexOf("?");
     var path = q >= 0 ? rest.slice(0, q) : rest;
     var params = new URLSearchParams(q >= 0 ? rest.slice(q + 1) : "");
-    if (path === "/markets") {
+    var intP = function (k) { var v = params.get(k);
+      return v != null && /^\d{1,12}$/.test(v) ? v : null; };
+    var cursor = params.get("cursor");
+    if (cursor != null && !/^[A-Za-z0-9._-]{1,200}$/.test(cursor)) return null;
+    var page = function (maxLimit) {
+      var limit = Math.max(1, Math.min(maxLimit,
+        parseInt(params.get("limit") || "2", 10) || 2));
+      var out = "&limit=" + limit;
+      if (cursor) out += "&cursor=" + encodeURIComponent(cursor);
+      ["min_close_ts", "max_close_ts", "min_ts", "max_ts"].forEach(function (k) {
+        var v = intP(k); if (v) out += "&" + k + "=" + v;
+      });
+      return out;
+    };
+    if (path === "/historical/cutoff") return KALSHI_BASE + "/historical/cutoff";
+    if (path === "/markets" || path === "/historical/markets") {
       var series = params.get("series_ticker") || "KXBTC15M";
+      if (series !== "KXBTC15M") return null;
+      if (path === "/historical/markets")
+        return KALSHI_BASE + "/historical/markets?series_ticker=KXBTC15M" + page(1000);
       var status = params.get("status") || "open";
-      if (series !== "KXBTC15M" || ["open", "closed", "settled"].indexOf(status) < 0) return null;
-      var limit = Math.max(1, Math.min(10, parseInt(params.get("limit") || "2", 10) || 2));
-      return KALSHI_BASE + "/markets?series_ticker=KXBTC15M&status=" + status + "&limit=" + limit;
+      if (["open", "closed", "settled"].indexOf(status) < 0) return null;
+      return KALSHI_BASE + "/markets?series_ticker=KXBTC15M&status=" + status +
+        page(status === "settled" ? 1000 : 10);
     }
     var m = path.match(/^\/markets\/(KXBTC15M-[A-Za-z0-9-]+)$/);
     if (m) return KALSHI_BASE + "/markets/" + encodeURIComponent(m[1]);
+    m = path.match(/^\/(?:series\/KXBTC15M\/markets|historical\/markets)\/(KXBTC15M-[A-Za-z0-9-]+)\/candlesticks$/);
+    if (m) {
+      var st = intP("start_ts"), en = intP("end_ts");
+      var per = params.get("period_interval") || "1";
+      if (!st || !en || ["1", "60", "1440"].indexOf(per) < 0) return null;
+      return KALSHI_BASE + path + "?start_ts=" + st + "&end_ts=" + en +
+        "&period_interval=" + per;
+    }
+    if (path === "/markets/trades" || path === "/historical/trades") {
+      var tk = params.get("ticker") || "";
+      if (!/^KXBTC15M-[A-Za-z0-9-]+$/.test(tk)) return null;
+      return KALSHI_BASE + path + "?ticker=" + encodeURIComponent(tk) + page(1000);
+    }
     return null;
   }
   state.kalshiDirectUrl = kalshiDirectUrl; // exposed for tests
@@ -286,7 +317,9 @@
       if (direct) {
         try {
           var r = await transport(direct, { method: "GET", headers: { "Accept": "application/json" } }, false);
-          if (r.status === 404 || r.status === 429 || r.status >= 500) throw new Error("Kalshi direct HTTP " + r.status);
+          var noFallback = url.indexOf("/historical/") >= 0 ||
+            url.indexOf("/candlesticks") >= 0 || url.indexOf("/trades") >= 0;
+          if (!noFallback && (r.status === 404 || r.status === 429 || r.status >= 500)) throw new Error("Kalshi direct HTTP " + r.status);
           if (state.route !== "direct") { state.route = "direct"; updateStatusLine(); }
           state.lastErr = "";
           return r;
@@ -316,6 +349,11 @@
         throw e;
       }
     }
+    if (/^https:\/\/api\.exchange\.coinbase\.com\//i.test(url) && method === "GET") {
+      // v75: Coinbase REST via native HTTP first — WebView fetch from
+      // https://localhost can fail while native recorder polls fine.
+      return transport(url, opts);
+    }
     if (/^https:\/\//i.test(url) && method !== "GET" &&
         url.indexOf(WORKER_BASE) !== 0 && url.indexOf("api.exchange.coinbase.com") < 0) {
       // AI provider / webhook POSTs: native HTTP avoids WebView CORS.
@@ -327,6 +365,7 @@
   // ---- Saved windows: durable on-device file (native plugin storage) ----
   var windowsSaveTimer = null, windowsSaving = false, windowsDirty = false;
   var windowsRestored = false, windowsRestoreTries = 0;
+  var windowsExplicitClear = false;
 
   function windowsStatusText() {
     var sync = state.windowsSync;
@@ -351,7 +390,7 @@
     updateStatusLine();
   }
 
-  function saveWindowsNow() {
+  function saveWindowsNow(force) {
     var rec = plugin("LivepredRecorder");
     if (!state.native || !rec || typeof rec.saveWindows !== "function" ||
         typeof window.__lpWindowsSnapshot !== "function") return Promise.resolve(null);
@@ -359,8 +398,24 @@
     var snap;
     try { snap = window.__lpWindowsSnapshot(); } catch (e) { return Promise.resolve(null); }
     if (!snap || !Array.isArray(snap.windows)) return Promise.resolve(null);
+    // v73 data-loss guard: a fresh/empty profile must never overwrite
+    // the device windows file before restore ran, and no save may shrink
+    // the device file (merge never deletes; explicit clear is separate).
+    if (!force && !windowsRestored && !windowsExplicitClear) {
+      windowsDirty = true;
+      state.windowsSaveBlocked = "waiting for device-file restore";
+      return Promise.resolve(null);
+    }
+    if (!force && !windowsExplicitClear && state.windowsSaved != null &&
+        snap.windows.length < state.windowsSaved) {
+      state.windowsSaveBlocked = "refused shrink " + state.windowsSaved +
+        " -> " + snap.windows.length + " windows (device file kept)";
+      updateWindowsLine();
+      return Promise.resolve(null);
+    }
+    state.windowsSaveBlocked = "";
     windowsSaving = true;
-    return callPlugin(rec, "saveWindows", { json: JSON.stringify(snap) }).then(function (res) {
+    return callPlugin(rec, "saveWindows", { json: JSON.stringify(snap), force: !!force }).then(function (res) {
       state.windowsSaved = res && res.count != null ? res.count : snap.windows.length;
       state.windowsSavedAt = res && res.savedAt ? res.savedAt : Date.now();
       updateWindowsLine();
@@ -386,7 +441,11 @@
   // app.js hooks: histSave() notifies on every saved-window change
   // (window close, merge, grading, backfill, import); memReset notifies clear.
   window.__lpNativeWindowsChanged = function () { scheduleWindowsSave(3000); };
+  // One-shot explicit-delete save (seed history delete): bypasses the
+  // shrink guard for this save only; guard stays armed afterwards.
+  window.__lpNativeWindowsForceSave = function () { return saveWindowsNow(true); };
   window.__lpNativeWindowsCleared = function () {
+    windowsExplicitClear = true;
     var rec = plugin("LivepredRecorder");
     state.windowsSaved = 0; state.windowsSavedAt = Date.now();
     updateWindowsLine();
@@ -394,6 +453,50 @@
       callPlugin(rec, "clearWindows").catch(function () {});
     }
   };
+
+  // v73: fresh profile (uninstall/clear-storage/install-over gone wrong)
+  // must never silently start empty when a device file exists. After an
+  // auto-restore that added windows, say what came back and what did not
+  // (settings/trades/AI keys are NOT in the device file) + import prompt.
+  function freshRestorePrompt(added, total, aiCount) {
+    try {
+      var msg = "Restored " + added + " saved windows" +
+        (aiCount ? " + " + aiCount + " AI memory calls" : "") +
+        " from the on-device file (" + total + " total). Settings, " +
+        "paper trades/wallets and API keys are not in that file — " +
+        "import your settings/workspace backup (or a Downloads " +
+        "livepred-saved-windows file) to get those back.";
+      state.freshRestore = {added: added, total: total, ai: aiCount || 0,
+        at: Date.now(), msg: msg};
+      try { localStorage.setItem("lp_fresh_restore", JSON.stringify(state.freshRestore)); } catch (e) {}
+      if (typeof toast === "function") toast(msg);
+      if (document.body && !document.querySelector("#lpFreshRestore")) {
+        var bar = el("div", null, "");
+        bar.id = "lpFreshRestore";
+        bar.style.cssText = "position:fixed;left:12px;right:12px;bottom:76px;" +
+          "z-index:9999;background:#132033;color:#e8f1ff;border:1px solid #2b4a73;" +
+          "border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.45;" +
+          "box-shadow:0 8px 30px rgba(0,0,0,.45)";
+        var txt = el("div", null, msg);
+        var row = el("div", null, "");
+        row.style.cssText = "display:flex;gap:8px;margin-top:10px;flex-wrap:wrap";
+        var imp = el("button", "btn-sec", "Import backup file");
+        imp.addEventListener("click", function () {
+          var f = document.querySelector("#lpUpdFile, #lpImportFile") ||
+            document.querySelector('input[type="file"][accept*="json"]');
+          if (f) f.click();
+          else if (typeof toast === "function")
+            toast("Settings > App updates & files > Import Livepred file");
+        });
+        var ok = el("button", "btn-sec", "Got it");
+        ok.addEventListener("click", function () { bar.remove(); });
+        row.appendChild(imp); row.appendChild(ok);
+        bar.appendChild(txt); bar.appendChild(row);
+        document.body.appendChild(bar);
+      }
+    } catch (e) {}
+  }
+  state.freshRestorePrompt = freshRestorePrompt;
 
   function restoreWindows() {
     if (windowsRestored) return Promise.resolve(null);
@@ -404,12 +507,15 @@
       if (++windowsRestoreTries <= 15) later(restoreWindows, 2000);
       return Promise.resolve(null);
     }
+    var localBefore = 0;
+    try { localBefore = window.__lpWindowsSnapshot().windows.length; } catch (e) {}
     return callPlugin(rec, "loadWindows").then(function (res) {
-      var rows = [];
+      var rows = [], aiCount = 0;
       try {
         var parsed = res && res.json ? JSON.parse(res.json) : null;
         rows = Array.isArray(parsed) ? parsed : ((parsed && parsed.windows) || []);
         if (parsed && Array.isArray(parsed.aiMemory) && typeof window.__lpAiMemoryImport === "function") {
+          aiCount = parsed.aiMemory.length;
           window.__lpAiMemoryImport(parsed.aiMemory);
         }
         if (parsed && Array.isArray(parsed.underdogCandidates) && typeof window.__lpUnderdogRestore === "function") {
@@ -427,9 +533,18 @@
         state.windowsSavedAt = res.savedAt || state.windowsSavedAt;
       }
       if (!rows.length) {
+        // Device file claims windows but none parsed: do NOT seed/overwrite.
+        if (res && res.count > 0) {
+          state.windowsSaveBlocked = "device file has " + res.count +
+            " windows but none parsed — file kept, not overwritten";
+          if (++windowsRestoreTries <= 15) later(restoreWindows, 2000);
+          updateWindowsLine();
+          return null;
+        }
         windowsRestored = true;
         updateWindowsLine();
-        scheduleWindowsSave(1000); // seed the device file from local windows
+        // Seed only when local actually has windows; never write empty.
+        if (localBefore > 0) scheduleWindowsSave(1000);
         return null;
       }
       var out = window.__lpWindowsRestore(rows);
@@ -440,6 +555,10 @@
       windowsRestored = true;
       state.windowsRestored = out;
       updateWindowsLine();
+      if (out.added > 0 && localBefore === 0)
+        freshRestorePrompt(out.added, localBefore + out.added, aiCount);
+      else if (out.added > 0 && typeof toast === "function")
+        toast("Restored " + out.added + " saved windows from device file");
       scheduleWindowsSave(1000); // persist the merged union back to device
       return out;
     }).catch(function () {
@@ -490,6 +609,16 @@
         }
       } catch (e) { rows = []; }
       if (rows.length) mergeOut = window.__lpWindowsRestore(rows);
+      // v73: never save local snapshot over a device file we could not
+      // merge (fresh empty profile / IndexedDB not ready / parse fail).
+      if (deviceCount > 0 && (!rows.length || !mergeOut)) {
+        state.windowsSaveBlocked = "sync kept device file (" + deviceCount +
+          " windows) — merge not ready, local save skipped";
+        windowsRestored = false;
+        later(restoreWindows, 2000);
+        throw new Error(state.windowsSaveBlocked);
+      }
+      if (!windowsRestored && rows.length) windowsRestored = true;
       return saveWindowsNow();
     }).then(function () {
       var snap = window.__lpWindowsSnapshot();
@@ -620,6 +749,41 @@
   }
 
   var refreshTimer = null;
+  // v75: native recorder tick bootstrap/fallback. The foreground service
+  // polls Coinbase+Kalshi natively every ~20s even when WebView WS/REST
+  // are dead — hand its last tick to app.js, labeled native-recorder.
+  var lastNativeTickAt = 0;
+  function pushNativeTick(st) {
+    try {
+      if (!st || !(+st.lastPrice > 0) || !st.lastAt) return false;
+      if (+st.lastAt === lastNativeTickAt) return false;
+      lastNativeTickAt = +st.lastAt;
+      if (typeof window.__lpNativeTick !== "function") return false;
+      return window.__lpNativeTick({
+        t: +st.lastAt, p: +st.lastPrice,
+        strike: +st.lastStrike || null,
+        ya: +st.lastYesAsk || null, yb: +st.lastYesBid || null,
+        na: +st.lastNoAsk || null, nb: +st.lastNoBid || null,
+        close: +st.lastClose || null, source: "native-recorder"});
+    } catch (e) { return false; }
+  }
+  state.pushNativeTick = pushNativeTick;
+  var nativeTickTimer = null;
+  function startNativeTickPoll() {
+    if (nativeTickTimer) return;
+    var pollTick = function () {
+      if (document.hidden || !state.native) return;
+      var rec = plugin("LivepredRecorder");
+      if (!rec || !bridgeOk()) return;
+      callPlugin(rec, "getState").then(function (st) {
+        state.recorder = st; pushNativeTick(st);
+      }).catch(function () {});
+    };
+    pollTick();
+    nativeTickTimer = every(pollTick, 5000);
+  }
+  state.startNativeTickPoll = startNativeTickPoll;
+
   function refreshToggle() {
     var toggle = document.querySelector("#lpNativeToggle");
     var status = document.querySelector("#lpNativeStatus");
@@ -643,6 +807,8 @@
     callPlugin(rec, "getState").then(function (st) {
       state.recorderResponds = true;
       state.recorder = st;
+      pushNativeTick(st);
+      if (st && st.device) window.__lpNativeDevice = st.device;
       state.recorderOn = !!(st && st.enabled);
       if (st && st.windowsCount != null && state.windowsSaved == null) {
         state.windowsSaved = st.windowsCount;
@@ -690,8 +856,9 @@
         (rec.lastStopReason ? " (last stop: " + rec.lastStopReason + ")" : " (screen-off/app suspended?)"), "ensureRecorder");
     if (rec.pendingTicks > 90)
       add("unmerged", "warn", rec.pendingTicks + " recorder ticks unmerged (merge already attempted)", "merge");
-    if (d.syncMismatch)
-      add("sync-mismatch", "warn", "Windows sync mismatch: " + d.syncMismatch, "sync");
+    if (d.syncMismatch && (d.syncMismatchCycles || 0) >= 2)
+      add("sync-mismatch", "warn", "Windows sync mismatch persists (" +
+        d.syncMismatchCycles + " cycles): " + d.syncMismatch, "sync");
     if (!cb.price || (cb.lastTickAgeS != null && cb.lastTickAgeS > 30))
       add("coinbase-stale", cb.price ? "warn" : "critical",
         "Coinbase feed " + (cb.price ? "stale " + cb.lastTickAgeS + "s" : "has no price"), "reconnect");
@@ -710,7 +877,10 @@
       add("chart-range-span", "warn", "Chart range " + ch.range + "m showing only " + Math.round(ch.span / 60) + "m span (zoomed in — tap Now to reset)");
     if (ch.lastPtDevPct != null && ch.lastPtDevPct > 0.001)
       add("chart-last-point", "warn", "Chart last point " + (ch.lastPtDevPct * 100).toFixed(2) + "% from live price (label detached)");
-    if (lm.enabled && lm.ready && !lm.hasPrediction && (d.appAgeS == null || d.appAgeS > 60))
+    if (lm.enabled && lm.ready === false && (d.appAgeS == null || d.appAgeS > 15))
+      add("local-model-data-missing", "warn",
+        "Local model data missing — local-model-data.js did not load (reinstall/update app; shadow only)");
+    else if (lm.enabled && lm.ready && !lm.hasPrediction && (d.appAgeS == null || d.appAgeS > 60))
       add("local-model-idle", "warn", "Local model loaded but not predicting");
     if (ai.configured && ai.err) add("ai-error", "warn", "AI last error: " + String(ai.err).slice(0, 90));
     if (au.mirrorReal && !au.kill)
@@ -816,7 +986,21 @@
         pre = new Promise(function (res) { setTimeout(res, 1500); })
           .then(function () { return mergeTicks().catch(function () { return null; }); }); }
     } catch (e) {}
-    return pre.then(function () { return runWatchdogInner(now); });
+    // v72: reconcile device/app window counts BEFORE judging — a 1-window
+    // gap is normally just the newest save not yet synced. Only a
+    // mismatch surviving sync for >=2 watchdog cycles warns.
+    var pre2 = pre.then(function () {
+      try {
+        var app0 = typeof window.__lpHealthData === "function"
+          ? window.__lpHealthData() : {};
+        var mismatch = state.native && state.windowsSaved != null &&
+          app0.windows && app0.windows.count != null &&
+          state.windowsSaved !== app0.windows.count;
+        if (mismatch) return syncWindowsNow(false).catch(function () { return null; });
+      } catch (e) {}
+      return null;
+    });
+    return pre2.then(function () { return runWatchdogInner(now); });
   }
   function runWatchdogInner(now) {
     var app = {};
@@ -825,8 +1009,7 @@
     var syncMismatch = null;
     try {
       if (state.windowsSaved != null && app.windows && app.windows.count != null &&
-          Math.abs(state.windowsSaved - app.windows.count) > 0 && state.windowsSync && state.windowsSync.at &&
-          now - state.windowsSync.at / 1000 > 360)
+          state.windowsSaved !== app.windows.count)
         syncMismatch = "device " + state.windowsSaved + " vs app " + app.windows.count;
     } catch (e) {}
     // Simulated-fill dedupe: only warn when a NEW simulated fill appears,
@@ -840,8 +1023,15 @@
         JSON.stringify({latest: latest, at: now}));
       app.fills = fl0;
     } catch (e) {}
+    var syncCycles = 0;
+    try {
+      syncCycles = syncMismatch
+        ? (+localStorage.getItem("lp_wd_sync_cycles") || 0) + 1 : 0;
+      localStorage.setItem("lp_wd_sync_cycles", String(syncCycles));
+    } catch (e) {}
     var issues = wdEvaluate({
       app: app, appAgeS: (Date.now() - BOOT_AT) / 1000, syncMismatch: syncMismatch,
+      syncMismatchCycles: syncCycles,
       native: {isNative: state.native, bridgeOk: bridgeOk()},
       recorder: {responds: state.recorderResponds, enabled: rec.enabled, running: rec.running,
         lastTickAgeS: rec.lastAt ? Math.max(0, now - rec.lastAt) : null,
@@ -907,6 +1097,19 @@
         " " + x.id + ": " + x.msg + (x.count > 1 ? " (x" + x.count + ")" : ""));
     });
     if (!wdLog.length) lines.push("(none)");
+    var app2 = {};
+    try { app2 = (typeof window.__lpHealthData === "function" &&
+      window.__lpHealthData()) || {}; } catch (e) {
+      lines.push("", "Health assembly ERROR: " + ((e && e.message) || e));
+    }
+    lines.push("", "Boot / sections / restore / feed",
+      "- Boot log: " + (window.__lpBootLog || []).map(function (x) {
+        return x.step + (x.err ? " ERROR " + x.err : ""); }).join(" | "),
+      "- Sections: " + JSON.stringify(app2.sections || {}),
+      "- Restore: " + JSON.stringify(app2.restore || {}),
+      "- Feed: " + JSON.stringify(app2.feed || {}),
+      "- Price source: " + ((app2.coinbase || {}).source || "none") +
+        " · Kalshi source: " + ((app2.kalshi || {}).src || "none"));
     return wdScrub(lines.join("\n"));
   }
   state.bugReportText = bugReportText;
@@ -1018,17 +1221,27 @@
       add("coinbase", "Coinbase live feed", "pass",
         "WS live · last tick " + cb.lastTickAgeS + "s ago · " +
         (cb.candles ? cb.candles + " candles" : "candles warming up"));
+    } else if (cb.price && cb.source === "native-recorder" &&
+               cb.lastTickAgeS != null && cb.lastTickAgeS <= 90) {
+      add("coinbase", "Coinbase live feed", "warn",
+        "price via native recorder (WS/REST down in WebView) · tick " +
+        cb.lastTickAgeS + "s ago" + (cb.err ? " · " + cb.err : ""),
+        "App is usable on recorder ticks; WS keeps retrying");
     } else if (cb.price) {
       add("coinbase", "Coinbase live feed", "warn",
-        "price present but WS " + (cb.wsOk ? "stale" : "down") +
-        (cb.lastTickAgeS != null ? " · last tick " + cb.lastTickAgeS + "s ago" : ""),
+        "price present via " + (cb.source || "coinbase") + " but WS " +
+        (cb.wsOk ? "stale" : "down") +
+        (cb.lastTickAgeS != null ? " · last tick " + cb.lastTickAgeS + "s ago" : "") +
+        (cb.err ? " · " + cb.err : ""),
         "Check WiFi; feed reconnects automatically");
     } else if (warming) {
       add("coinbase", "Coinbase live feed", "warn",
         "warming up (" + Math.round(d.appAgeS) + "s since launch, no price yet)",
         "Give it a few seconds, then Run checks again");
     } else {
-      add("coinbase", "Coinbase live feed", "fail", "no live price",
+      add("coinbase", "Coinbase live feed", "fail",
+        "no live price" + (cb.err ? " — " + cb.err : "") +
+        (app.feed ? " · feed " + JSON.stringify(app.feed.coinbase || {}) : ""),
         "Check WiFi connection", true);
     }
 
@@ -1038,11 +1251,13 @@
       add("kalshi", "Kalshi quotes", "warn", "support feed off · strike " +
         (ka.strike ? "$" + Math.round(ka.strike).toLocaleString() : "missing"),
         "Optional — enable in Data feeds for real strikes/quotes");
-    } else if (ka.ok && ka.ageS != null && ka.ageS <= 60 && ka.strike) {
-      add("kalshi", "Kalshi quotes", "pass",
-        route + " · quote " + ka.ageS + "s old · strike $" + Math.round(ka.strike).toLocaleString());
+    } else if (ka.ok && ka.ageS != null && ka.ageS <= 90 && ka.strike) {
+      add("kalshi", "Kalshi quotes", ka.src === "native-recorder" ? "warn" : "pass",
+        (ka.src === "native-recorder" ? "via native recorder" : route) +
+        " · quote " + ka.ageS + "s old · strike $" + Math.round(ka.strike).toLocaleString() +
+        (ka.ya != null ? " · YES ask " + ka.ya + "¢" : ""));
     } else {
-      var kerr = ka.err || "no fresh quote";
+      var kerr = ka.errRaw || ka.err || "no fresh quote";
       if (/429|rate limit/i.test(kerr) && nat.route === "direct")
         kerr = "Kalshi rate limited (429) on the direct device route — not the Cloudflare limit; backing off";
       add("kalshi", "Kalshi quotes", "warn",
@@ -1120,7 +1335,14 @@
         "Tap Test AI (spends one AI call) or wait for auto-poll");
     }
 
-    if (d.windowsRoundTrip === true) {
+    if (state.windowsSaved > 0 && (win.count || 0) < state.windowsSaved &&
+        !windowsRestored) {
+      add("windows", "Saved windows on device", "warn",
+        state.windowsSaved + " windows on device file · " + (win.count || 0) +
+        " in app — restore/merge pending, device file kept (not overwritten)",
+        "Wait a few seconds / reopen app; if it persists, Import the Downloads windows backup");
+      restoreWindows();
+    } else if (d.windowsRoundTrip === true) {
       add("windows", "Saved windows on device", "pass",
         (win.count || 0) + " windows · device-file save/load verified" +
         (d.windowsSyncText ? " · " + d.windowsSyncText : "") +
@@ -1161,7 +1383,7 @@
     if (au.mirrorReal) {
       add("auto", "Auto trader / money mode", "fail",
         "REAL MONEY mirror armed · auto " + (au.on ? au.mode : "off") +
-        " · AI gate " + au.aiGate + (au.kill ? " · kill switch ON" : " · kill switch off"),
+        " · AI gate " + (au.aiGate || "off") + (au.kill ? " · kill switch ON" : " · kill switch off"),
         "Do not leave real money unattended overnight — switch to PAPER", true);
     } else {
       var modeLabel = {signal: "Signal picks", scalp: "scalp (quick exits — not Signal picks)",
@@ -1169,7 +1391,7 @@
         free: "paper free-fire"}[au.mode] || au.mode;
       add("auto", "Auto trader / money mode", "pass",
         "PAPER · auto " + (au.on ? "on (" + modeLabel + ")" : "off") +
-        " · AI gate " + au.aiGate +
+        " · AI gate " + (au.aiGate || "off") +
         (lossLeft != null ? " · daily loss limit $" + (+au.dailyLossLimit).toFixed(2) +
           " · today " + ((au.todayPnl || 0) >= 0 ? "+" : "-") + "$" +
           Math.abs(au.todayPnl || 0).toFixed(2) + " · room $" + lossLeft.toFixed(2)
@@ -1230,16 +1452,19 @@
       " · checks every tick/quote, exits on Kalshi bid − slip/fees",
       ex.preset === "off" ? "Open bets ride to settlement — pick a preset on the Auto module" : "");
     var rk = app.risk || {};
+    var rkWarn = (rk.warnings || []).map(function (x) { return x.text; });
     add("risk-caps", "Risk caps",
-      rk.dailyLossOn ? "pass" : "warn",
-      "max " + (rk.maxWin != null ? rk.maxWin : "?") + "/window · max open " +
-      (rk.maxOpen != null ? rk.maxOpen : "?") +
+      rkWarn.length ? "warn" : "pass",
+      "max " + (rk.maxWin != null ? rk.maxWin : 6) + "/window · max open " +
+      (rk.maxOpen ? rk.maxOpen : "no cap set") +
       (rk.stakePct != null ? " · stake " + rk.stakePct + "%" : "") +
       (rk.balance != null ? " · paper balance $" + (+rk.balance).toFixed(2) : "") +
       (rk.dailyLossOn ? " · daily loss limit $" + (+rk.dailyLossLimit).toFixed(2) +
         " · today " + ((rk.todayPnl || 0) >= 0 ? "+" : "-") + "$" +
         Math.abs(rk.todayPnl || 0).toFixed(2) : " · daily loss limit OFF"),
-      rk.dailyLossOn ? "" : "Turn on the daily loss limit before real money");
+      rkWarn.length ? "⚠ " + rkWarn.join(" · ") +
+        " — Settings → Safe paper preset (max 3/3, daily loss $2) or set your own caps; nothing auto-changed"
+        : "");
     var ge = app.graphEvents || null, ud = au.underdog || {};
     add("learning-systems", "Learning / events / underdog",
       ge && ge.err ? "warn" : "pass",
@@ -1250,8 +1475,8 @@
       " · shadow systems cannot trade until gate + your toggle");
     var stl = app.settle || null;
     add("settlement-timing", "Settlement timing analyzer",
-      stl ? "pass" : "warn",
-      stl ? ("shadow only · candidates " + (stl.candidates || 0) +
+      stl && !stl.err ? "pass" : "warn",
+      stl && stl.err ? ("status error: " + stl.err) : stl ? ("shadow only · candidates " + (stl.candidates || 0) +
         " · graded " + (stl.graded || 0) + " (real-quote " + (stl.realGraded || 0) +
         "/100 gate, proxy " + (stl.proxyGraded || 0) + ")" +
         (stl.live ? " · live " + stl.live.side + " lock " +
@@ -1260,11 +1485,11 @@
         (stl.lastSnapAgeS != null ? " · last snapshot " + stl.lastSnapAgeS + "s ago" : "") +
         " · Coinbase proxy average, not BRTI; never trades")
         : "analyzer status unavailable",
-      stl ? "" : "Open the app in the last 90s of a window to record snapshots");
+      stl && !stl.err ? "" : "Open the app in the last 90s of a window to record snapshots");
     var ctx = app.ctx || null;
     add("market-context", "Market context recorder",
-      ctx ? "pass" : "warn",
-      ctx ? ("shadow only · tags " + ((ctx.live && ctx.live.tags) || []).join(", ") +
+      ctx && !ctx.err ? "pass" : "warn",
+      ctx && ctx.err ? ("status error: " + ctx.err) : ctx ? ("shadow only · tags " + ((ctx.live && ctx.live.tags) || []).join(", ") +
         " · snapshots this window " + (ctx.snapsThisWindow || 0) +
         " · windows with context " + (ctx.windowsWithCtx || 0) +
         " · graded events " + (ctx.gradedEvents || 0) +
@@ -1274,18 +1499,39 @@
         (ctx.newsAgeS != null ? " cached " + Math.round(ctx.newsAgeS / 60) + "m ago via " + (ctx.newsRoute || "fetch") : " not fetched yet") +
         " · public data only, likely-driver inference, never trades")
         : "context status unavailable",
-      ctx ? "" : "Open Market Context module; check source toggles in Settings");
+      ctx && !ctx.err ? "" : "Open Market Context module; check source toggles in Settings");
     var dna = app.dna || null;
     add("candle-dna", "Candle DNA matcher",
-      dna ? "pass" : "warn",
-      dna ? ("shadow only · templates " + (dna.templates || 0) +
+      dna && !dna.err ? "pass" : "warn",
+      dna && dna.err ? ("status error: " + dna.err) : dna ? ("shadow only · templates " + (dna.templates || 0) +
         " · forecast stability " + (dna.stability != null ? dna.stability + "%" : "—") +
         " · predicted UP " + (dna.predUp != null ? dna.predUp + "%" : "—") +
         " · graded " + (dna.graded || 0) + "/100 gate" +
         (dna.hitPct != null ? " · hit " + dna.hitPct + "%" : "") +
         " · never trades")
         : "DNA status unavailable",
-      dna ? "" : "Open Candle DNA module in Learning");
+      dna && !dna.err ? "" : "Open Candle DNA module in Learning");
+    var dev = app.device || {};
+    add("device-screen", "Device / screen",
+      dev.w ? "pass" : "warn",
+      (dev.model ? (dev.manufacturer || "") + " " + dev.model +
+        " · Android " + (dev.androidRelease || "?") + " · " : "") +
+      (dev.w ? dev.w + "x" + dev.h + " @" + (dev.dpr || 1) + "x · " +
+        (dev.orientation || "") +
+        (dev.multiWindow || dev.split ? " · split-screen" : "") +
+        (dev.refreshRate ? " · " + dev.refreshRate + "Hz" : "") +
+        (dev.batteryLevel >= 0 || dev.battery != null
+          ? " · battery " + (dev.batteryLevel >= 0 ? dev.batteryLevel : dev.battery) +
+            "%" + (dev.charging ? " charging" : " not charging") : "") +
+        (dev.network ? " · " + dev.network : "") +
+        (dev.storageFreeMb != null
+          ? " · storage free " + Math.round(dev.storageFreeMb / 1024) + "GB" : "") +
+        (dev.ramTotalMb ? " · RAM " + Math.round(dev.ramTotalMb / 1024) + "GB" : "") +
+        (dev.webViewVersion ? " · WebView " + dev.webViewVersion : "") +
+        (dev.guiPlan ? " · layout " + dev.guiPlan.chosen + " -> " +
+          dev.guiPlan.resolved + " (" + dev.guiPlan.why + ")" : "")
+        : "screen size unavailable"),
+      dev.w ? "" : "Open the app in the foreground and re-run");
     var secs2 = app.sections || {};
     add("updater-importer", "App updates & importer",
       secs2.updater && secs2.importSettings ? "pass" : "warn",
@@ -1616,36 +1862,40 @@
       wrap.appendChild(copyBtn);
       // Live Check (v71): temporary scrubbed diagnostic link the user
       // explicitly shares. Needs worker.js with /api/live-check deployed.
+      var lcBox = el("div", "fc-tile");
+      lcBox.id = "lpLiveCheckBox";
+      lcBox.style.cssText = "display:block;text-align:left;margin:8px 0;padding:10px";
+      wrap.appendChild(lcBox);
       var lcHead = el("div", "qp-head");
-      var lcSpan = el("span", null, "Share live check");
+      var lcSpan = el("span", null, "📡 Share live check");
       lcSpan.appendChild(el("small", null,
         "Creates a temporary link (30 min) with a scrubbed diagnostic snapshot — readiness, recorder, auto, open bets, DNA/context/settlement status, errors. No keys or secrets. Send the link to Muse to check the tablet. Revoke anytime."));
       lcHead.appendChild(lcSpan);
-      wrap.appendChild(lcHead);
+      lcBox.appendChild(lcHead);
       var lcStatus = el("div", "tiny", "Live check: not sharing.");
       lcStatus.id = "lpLiveCheckStatus";
-      wrap.appendChild(lcStatus);
+      lcBox.appendChild(lcStatus);
       var lcAutoLabel = el("label", "tiny");
       var lcAuto = document.createElement("input");
       lcAuto.type = "checkbox"; lcAuto.checked = true; lcAuto.id = "lpLiveCheckAuto";
       lcAutoLabel.appendChild(lcAuto);
       lcAutoLabel.appendChild(document.createTextNode(" Auto-refresh snapshot every 45s while sharing"));
-      wrap.appendChild(lcAutoLabel);
+      lcBox.appendChild(lcAutoLabel);
       var lcStart = el("button", "btn-sec", "Share live check");
       lcStart.type = "button"; lcStart.id = "lpLiveCheckStart";
       lcStart.addEventListener("click", function () { startLiveCheck(lcStatus, lcAuto); });
-      wrap.appendChild(lcStart);
+      lcBox.appendChild(lcStart);
       var lcCopy = el("button", "btn-sec", "Copy live check link");
       lcCopy.type = "button"; lcCopy.id = "lpLiveCheckCopy"; lcCopy.hidden = true;
       lcCopy.addEventListener("click", function () {
         if (!liveCheck.url) return;
         try { navigator.clipboard.writeText(liveCheck.url); lcCopy.textContent = "Copied ✓"; } catch (e) {}
       });
-      wrap.appendChild(lcCopy);
+      lcBox.appendChild(lcCopy);
       var lcStop = el("button", "btn-sec", "Stop + revoke link");
       lcStop.type = "button"; lcStop.id = "lpLiveCheckStop"; lcStop.hidden = true;
       lcStop.addEventListener("click", function () { stopLiveCheck(lcStatus); });
-      wrap.appendChild(lcStop);
+      lcBox.appendChild(lcStop);
       liveCheck.ui = {status: lcStatus, copy: lcCopy, stop: lcStop, start: lcStart};
       var wdHead = el("div", "qp-head");
       var wdSpan = el("span", null, "App Watchdog");
@@ -1945,10 +2195,11 @@
     step("toggle", ensureToggle);
     step("windows-restore", function () { restoreWindows().then(function () { syncWindowsNow(false); }); });
     step("merge", function () { ensureRecorderRunning(); mergeTicks(); });
+    step("native-tick", startNativeTickPoll);
     step("app-plugin", function () {
       var app = plugin("App");
       if (app && app.addListener && bridgeOk()) {
-        app.addListener("resume", function () { ensureToggle(); ensureRecorderRunning(); refreshToggle(); mergeTicks().then(function () { syncWindowsNow(false); }); runWatchdog(true); });
+        app.addListener("resume", function () { ensureToggle(); ensureRecorderRunning(); refreshToggle(); startNativeTickPoll(); mergeTicks().then(function () { syncWindowsNow(false); }); runWatchdog(true); });
         app.addListener("pause", function () { syncWindowsNow(false); });
         app.addListener("backButton", function () {
           var openModal = document.querySelector(".modal-bg.open");

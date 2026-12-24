@@ -268,7 +268,7 @@
     var warming = feats._nCandles < 15;
     var vec = featureVector(feats, m);
     var raw = evalEnsemble(m.direction, vec);
-    if (raw == null || !isFinite(raw)) return {status: "missing"};
+    if (raw == null || !isFinite(raw)) return {status: "error"};
     var pUp = calibrate(m.calibration, raw);
     var price = +st.price, qf = {};
     ["q10", "q50", "q90"].forEach(function (k) {
@@ -373,7 +373,15 @@
     return true;
   }
 
+  function liveRows(rows) {
+    // v73 defense-in-depth: history/sandbox grades never count toward
+    // the local-model live gate, even if fed in directly.
+    return (rows || []).filter(function (g) { return g &&
+      g._src !== "kalshi-history" && g.source !== "kalshi-history" &&
+      g._src !== "manual-sandbox" && g.source !== "manual-sandbox"; });
+  }
   function stats(rows) {
+    rows = liveRows(rows);
     function acc(key) {
       var v = rows.map(function (g) { return g[key]; })
         .filter(function (x) { return x != null; });
@@ -401,7 +409,7 @@
       capPct = lst && lst.blendCapPct != null ? lst.blendCapPct : 25;
     }
     var cap = clampCapPct(capPct) / 100;
-    rows = (rows || store.graded).slice(-100);
+    rows = liveRows(rows || store.graded).slice(-100);
     var s = stats(rows);
     var passed = rows.length >= 100 && s.dir.acc != null &&
       s.model.n >= 100 && s.dir.acc > s.model.acc &&
@@ -422,7 +430,9 @@
   }
   function current() {
     var nowMs = Date.now();
-    if (cached && nowMs - cachedAt < 5000) return cached;
+    if (cached && nowMs - cachedAt < 5000 &&
+        !(cached.status === "missing" && modelReady(modelData())))
+      return cached;
     var st = liveState();
     if (!st) return null;
     if (st.enabled === false) {
@@ -467,8 +477,15 @@
       ? " · gate passed (still shadow, not wired to trades)"
       : " · gate " + Math.min(g.n, 100) +
         "/100 (blend locked at 0 until it beats model + quote)";
-    if (!pred || pred.status === "missing")
-      return "Local model data missing · shadow" + last + gateTxt;
+    if (!pred)
+      return "Local model: waiting for live price/strike · shadow" +
+        last + gateTxt;
+    if (pred.status === "missing")
+      return "Local model data missing — model file did not load · shadow" +
+        last + gateTxt;
+    if (pred.status === "error")
+      return "Local model error — prediction failed, see Watchdog · shadow" +
+        last + gateTxt;
     if (pred.status === "disabled")
       return "Local model: off (Settings) · shadow";
     if (pred.status === "candles")
@@ -571,9 +588,16 @@
       return '<div class="empty">Local model is off — flip the switch ' +
         "above to turn it on. Shadow only: never affects trades.</div>" +
         accHtml + gateHtml;
-    if (!pred || pred.status === "missing")
+    if (!pred)
+      return '<div class="empty">Waiting for live price/strike…</div>' +
+        accHtml + gateHtml;
+    if (pred.status === "missing")
       return '<div class="empty">Local model data missing — model file ' +
-        "did not load. Shadow only.</div>" + accHtml + gateHtml;
+        "did not load. Reinstall/update the app; shadow only.</div>" +
+        accHtml + gateHtml;
+    if (pred.status === "error")
+      return '<div class="empty">Local model error — prediction failed. ' +
+        "Check Watchdog; shadow only.</div>" + accHtml + gateHtml;
     if (pred.status !== "ok")
       return '<div class="empty">Waiting for live price/strike…</div>' +
         accHtml + gateHtml;

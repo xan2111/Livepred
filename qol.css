@@ -145,7 +145,7 @@ body.fit-mods #sidePanel img,body.fit-mods #sidePanel iframe,body.fit-mods #side
 #view-settings #settingsCard .set{max-height:none;overflow:visible}
 #settingsCard .set{display:flex;flex-direction:column;gap:10px;margin-top:12px;min-width:0}
 #settingsCard .set>*{min-width:0;max-width:100%}
-#qolSettings{order:1}#lpSetOverhaul{order:2}#lpSystems{order:3}#qolPresets{order:4}
+#settingsCard .set>*{order:5}#qolSettings{order:1}#lpSetOverhaul{order:2}#lpSystems{order:3}#qolPresets{order:4}#lpUpdBox{order:6}#lpHelpBox{order:7}
 #settingsCard .set>details.set-cat{order:5}
 #qolSettings,#lpSetOverhaul,#lpSystems,#qolPresets,#settingsCard details.set-cat{
   background:var(--card2);border:1px solid var(--line);border-radius:18px;
@@ -405,3 +405,145 @@ body[data-split="1"][data-layout="graph"] #view-trade .col:first-child{position:
 .dna-swap-stab small{color:var(--mut);font-size:10px;letter-spacing:.12em}
 body[data-split="1"] .dna-seg{height:36px}
 body[data-split="1"] .dna-stab b{font-size:26px}
+
+/* v72 Dynamic GUI: density/form/reduced-animation from device plan */
+body[data-gui-density="compact"] .card{padding:10px}
+body[data-gui-density="compact"] .sec-h{margin-bottom:4px}
+body[data-gui-density="compact"] .sec-t{font-size:14px}
+body[data-gui-density="roomy"] .card{padding:16px}
+body.lp-short-h .sec-s{display:none}
+body[data-gui-form="large"] #sidePanel{min-width:520px}
+body[data-gui-form="split"] .gf-openbets{position:sticky;bottom:0;z-index:5}
+.lp-reduced-anim *,body.lp-reduced-anim *{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
+
+/* DNA Sandbox editor: big tap targets, scanner style */
+.dna-sb-strip { gap: 4px; }
+.dna-sb-seg { min-width: 44px; min-height: 44px; flex: 1 1 0; cursor: pointer;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--card);
+  color: var(--tx); display: flex; flex-direction: column;
+  align-items: center; justify-content: center; }
+.dna-sb-sel { outline: 2px solid var(--accent); outline-offset: 1px; }
+.dna-sb-arm { outline: 2px dashed #ffd166; outline-offset: 1px; }
+@media (prefers-reduced-motion: reduce) {
+  .dna-scanline { animation: none !important; }
+}
+
+/* v75 settings search/count + DNA sandbox drag/editor */
+.lp-set-count { margin-left: 6px; opacity: .75; font-weight: 400; }
+.lp-search-hit { outline: 2px solid var(--accent, #ffd166); outline-offset: 2px;
+  border-radius: 8px; }
+.dna-sb-strip { gap: 6px; flex-wrap: wrap; }
+.dna-sb-seg { min-width: 56px; min-height: 64px; touch-action: none;
+  font-size: 15px; }
+.dna-sb-seg .dna-seg-mark { font-size: 20px; }
+.dna-sb-sheet { display: grid; grid-template-columns: repeat(auto-fit,minmax(150px,1fr));
+  gap: 10px; margin: 8px 0; padding: 10px; border: 1px solid var(--line);
+  border-radius: 12px; }
+.dna-sb-ctl > span { display: block; font-size: 12px; opacity: .8; margin-bottom: 4px; }
+.dna-sb-segctl { display: flex; flex-wrap: wrap; gap: 4px; }
+.dna-sb-segctl button { min-height: 44px; padding: 8px 12px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--card); color: var(--tx); }
+.dna-sb-segctl button.on { background: var(--accent); color: #111; font-weight: 700; }
+.dna-sb-big { min-height: 48px; padding: 10px 16px; font-weight: 700; }
+.dna-sb-ghost { position: fixed; z-index: 9999; width: 56px; height: 64px;
+  pointer-events: none; opacity: .9; box-shadow: 0 8px 24px rgba(0,0,0,.45);
+  border-top: 3px solid #ffd166; }
+.dna-sb-drop { outline: 3px solid #ffd166; outline-offset: 2px; }
+.dna-sb-dragging { opacity: .4; }
+@media (prefers-reduced-motion: reduce) {
+  .dna-sb-ghost, .dna-sb-seg { transition: none !important; animation: none !important; }
+}
+
+
+/* v76 DNA Clone Scanner — original terminal styling, no game assets */
+.dna-clone{display:grid;grid-template-columns:minmax(0,1fr) 190px;gap:10px;
+  background:#03130a;border:1px solid #14532d;border-radius:12px;padding:10px;
+  color:#d1fae5;margin:8px 0}
+.dna-clone-main{display:grid;grid-template-columns:minmax(0,1fr) 26px minmax(0,1fr);
+  gap:4px;min-width:0}
+.dna-clone-head{background:#16a34a;color:#02120a;font-weight:800;letter-spacing:.12em;
+  font-size:11px;text-align:center;padding:4px 2px;border-radius:4px;margin-bottom:4px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dna-clone-head-blank{background:transparent;color:transparent}
+.dna-clone-strips,.dna-clone-arrows{display:flex;flex-direction:column;gap:3px;
+  max-height:560px;overflow-y:auto;scrollbar-width:thin}
+.dna-clone-strip{display:flex;align-items:center;gap:8px;min-height:34px;width:100%;
+  border:1px solid #166534;border-radius:4px;background:#052e16;color:#bbf7d0;
+  padding:3px 8px;text-align:left;overflow:hidden}
+button.dna-clone-strip{cursor:pointer;touch-action:none;font:inherit}
+.dna-clone-selected{border:2px solid #fff;background:#ecfdf5;color:#052e16;
+  box-shadow:0 0 0 1px #22c55e}
+.dna-clone-selrow{outline:1px dashed rgba(255,255,255,.35);outline-offset:1px}
+.dna-clone-row{display:flex;align-items:stretch;gap:3px}
+.dna-clone-row .dna-clone-strip{flex:1;min-width:0}
+.dna-clone-cycle{flex:0 0 30px;min-height:34px;border:1px solid #22c55e;
+  border-radius:4px;background:#052e16;color:#fff;font-size:20px;cursor:pointer}
+.dna-clone-cycle-off{border-color:transparent;background:transparent;cursor:default}
+.dna-clone-pix{display:flex;align-items:flex-end;gap:1px;height:22px;flex:1;min-width:60px}
+.dna-clone-pix i{display:block;flex:1;background:#22ff88;border-radius:1px;min-height:3px}
+.dna-clone-selected .dna-clone-pix i{background:#052e16}
+.dna-clone-lab{font-size:11px;white-space:nowrap;opacity:.92}
+.dna-clone-arrow{min-height:34px;display:flex;align-items:center;justify-content:center;
+  font-size:16px;color:#4ade80}
+.dna-clone-arrow.dna-clone-partial{color:#facc15}
+.dna-clone-arrow.dna-clone-mismatch{color:#f87171}
+.dna-clone-arrow.dna-clone-missing,.dna-clone-arrow.dna-clone-forecast{color:#365314}
+.dna-clone-panel{border:1px solid #166534;border-radius:8px;padding:10px;
+  background:#052e16;align-self:start}
+.dna-clone-match{background:#22c55e;color:#02120a;font-weight:800;letter-spacing:.1em;
+  text-align:center;padding:6px;border-radius:4px}
+.dna-clone-pct{font-size:44px;font-weight:800;text-align:center;line-height:1.1;color:#fff}
+.dna-clone-stat{border-top:1px solid #166534;padding:6px 0;display:flex;
+  flex-direction:column}
+.dna-clone-stat span{font-size:11px;opacity:.8}.dna-clone-stat b{font-size:16px}
+.dna-clone-stat small{opacity:.75}
+@media (max-width:900px){.dna-clone{grid-template-columns:1fr}
+  .dna-clone-panel{order:2}.dna-clone-pct{font-size:34px}}
+@media (max-width:560px){.dna-clone-lab{display:none}
+  .dna-clone-cycle{flex-basis:26px}.dna-clone-strip{min-height:32px}
+  .dna-clone-arrow{min-height:32px}}
+body[data-split="1"] .dna-clone{grid-template-columns:1fr}
+body[data-split="1"] .dna-clone-strips,body[data-split="1"] .dna-clone-arrows{max-height:420px}
+@media (prefers-reduced-motion: reduce){
+  .dna-clone *, .dna-clone{animation:none!important;transition:none!important}}
+
+
+/* v77 Dynamic GUI scale-to-fit + container-aware modules.
+   Module cards are containers: scanner/modules respond to the space
+   they actually get (split-screen column), not just viewport width. */
+:root{--lp-gui-scale:1}
+html,body{overflow-x:hidden;max-width:100%}
+img,canvas,video,svg{max-width:100%}
+#sidePanel .card{container-type:inline-size;min-width:0;overflow:hidden}
+.card,.set-cat,.qp-box{min-width:0;box-sizing:border-box}
+.tiles>*{min-width:0}
+.dna-clone{max-width:100%;box-sizing:border-box;overflow:hidden;
+  font-size:calc(13px * var(--lp-gui-scale))}
+.dna-clone-main{min-width:0}
+.dna-clone-strip{min-height:max(40px,calc(40px * var(--lp-gui-scale)))}
+.dna-clone-cycle{flex-basis:max(40px,calc(40px * var(--lp-gui-scale)));
+  min-height:max(40px,calc(40px * var(--lp-gui-scale)))}
+.dna-clone-arrow{min-height:max(40px,calc(40px * var(--lp-gui-scale)))}
+.dna-clone-pix{min-width:0}
+.dna-clone-lab{overflow:hidden;text-overflow:ellipsis;max-width:38%}
+.dna-clone-pct{font-size:calc(44px * var(--lp-gui-scale))}
+.dna-clone-strips,.dna-clone-arrows{
+  max-height:min(560px,calc(100vh - 260px))}
+@container (max-width:760px){
+  .dna-clone{grid-template-columns:1fr}
+  .dna-clone-panel{order:2}
+  .dna-clone-pct{font-size:calc(34px * var(--lp-gui-scale))}
+}
+@container (max-width:480px){
+  .dna-clone-lab{display:none}
+  .dna-clone-main{grid-template-columns:minmax(0,1fr) 20px minmax(0,1fr)}
+  .dna-clone-head{letter-spacing:.04em}
+}
+body[data-aspect="ultrawide"] .dna-clone-strips,
+body[data-aspect="ultrawide"] .dna-clone-arrows{max-height:calc(100vh - 300px)}
+body[data-aspect="tall"] .dna-clone{grid-template-columns:1fr}
+body[data-aspect="tall"] .dna-clone-panel{order:2}
+body[data-split="1"] .dna-clone{grid-template-columns:1fr}
+@media (max-width:640px){
+  .dna-clone-strip,.dna-clone-cycle,.dna-clone-arrow{min-height:40px}
+}

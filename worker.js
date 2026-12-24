@@ -82,20 +82,58 @@ async function kalshiProxy(req, u) {
   if (req.method !== "GET") return new Response("Method not allowed", {status: 405});
   const rest = u.pathname.slice("/api/kalshi".length);
   let upstream = null;
-  if (rest === "/markets") {
+  const KB = "https://external-api.kalshi.com/trade-api/v2";
+  const intP = (k) => { const v = u.searchParams.get(k);
+    return v != null && /^\d{1,12}$/.test(v) ? v : null; };
+  const cursor = u.searchParams.get("cursor");
+  if (cursor != null && !/^[A-Za-z0-9._-]{1,200}$/.test(cursor))
+    return new Response("Bad request", {status: 400});
+  const page = (maxLimit) => {
+    const limit = Math.min(maxLimit, Math.max(1,
+      parseInt(u.searchParams.get("limit") || "10", 10) || 10));
+    let out = "&limit=" + limit;
+    if (cursor) out += "&cursor=" + encodeURIComponent(cursor);
+    for (const k of ["min_close_ts", "max_close_ts", "min_ts", "max_ts"]) {
+      const v = intP(k); if (v) out += "&" + k + "=" + v;
+    }
+    return out;
+  };
+  if (rest === "/historical/cutoff") {
+    upstream = KB + "/historical/cutoff";
+  } else if (rest === "/markets" || rest === "/historical/markets") {
     const series = u.searchParams.get("series_ticker") || "KXBTC15M";
-    const status = u.searchParams.get("status") || "open";
-    const limit = Math.min(10, Math.max(1, parseInt(u.searchParams.get("limit") || "10", 10) || 10));
-    if (series !== "KXBTC15M" || !["open", "closed", "settled"].includes(status)) return new Response("Bad request", {status: 400});
-    upstream = "https://external-api.kalshi.com/trade-api/v2/markets?series_ticker=" + encodeURIComponent(series) + "&status=" + encodeURIComponent(status) + "&limit=" + limit;
+    if (series !== "KXBTC15M") return new Response("Bad request", {status: 400});
+    if (rest === "/historical/markets") {
+      upstream = KB + "/historical/markets?series_ticker=KXBTC15M" + page(1000);
+    } else {
+      const status = u.searchParams.get("status") || "open";
+      if (!["open", "closed", "settled"].includes(status))
+        return new Response("Bad request", {status: 400});
+      upstream = KB + "/markets?series_ticker=KXBTC15M&status=" + status +
+        page(status === "settled" ? 1000 : 10);
+    }
+  } else if (/^\/(?:series\/KXBTC15M\/markets|historical\/markets)\/KXBTC15M-[A-Za-z0-9-]+\/candlesticks$/.test(rest)) {
+    const st = intP("start_ts"), en = intP("end_ts");
+    const per = u.searchParams.get("period_interval") || "1";
+    if (!st || !en || !["1", "60", "1440"].includes(per))
+      return new Response("Bad request", {status: 400});
+    upstream = KB + rest + "?start_ts=" + st + "&end_ts=" + en +
+      "&period_interval=" + per;
+  } else if (rest === "/markets/trades" || rest === "/historical/trades") {
+    const tk = u.searchParams.get("ticker") || "";
+    if (!/^KXBTC15M-[A-Za-z0-9-]+$/.test(tk))
+      return new Response("Bad request", {status: 400});
+    upstream = KB + rest + "?ticker=" + encodeURIComponent(tk) + page(1000);
   } else {
     const m = rest.match(/^\/markets\/(KXBTC15M-[A-Za-z0-9-]+)$/);
     if (!m) return new Response("Not found", {status: 404});
-    upstream = "https://external-api.kalshi.com/trade-api/v2/markets/" + encodeURIComponent(m[1]);
+    upstream = KB + "/markets/" + encodeURIComponent(m[1]);
   }
-  const reply = (body, status) => new Response(body, {status, headers: {"Content-Type": "application/json", "Cache-Control": "public, max-age=10, s-maxage=10, stale-while-revalidate=20"}});
+  const histCache = rest.startsWith("/historical/") || rest.includes("/candlesticks");
+  const cacheMs = histCache ? 3600000 : 10000;
+  const reply = (body, status) => new Response(body, {status, headers: {"Content-Type": "application/json", "Cache-Control": histCache ? "public, max-age=3600, s-maxage=3600" : "public, max-age=10, s-maxage=10, stale-while-revalidate=20"}});
   const hit = kCache.get(upstream), age = hit ? Date.now() - hit.at : Infinity;
-  if (age < 10000) return reply(hit.body, 200);
+  if (age < cacheMs) return reply(hit.body, 200);
   const r = await fetch(upstream, {headers: {"Accept": "application/json", "User-Agent": "btc15-paper-trader"}});
   const body = await r.text();
   if (r.ok) { if (kCache.size > 50) kCache.clear(); kCache.set(upstream, {body, at: Date.now()}); }

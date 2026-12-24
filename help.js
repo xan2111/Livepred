@@ -35,6 +35,9 @@
     {id: "recorder", cat: "Data", title: "Recorder, overnight & saved windows",
      body: "Background recording keeps saving BTC + Kalshi ticks with the screen off; ticks merge into saved windows that train grading, learning, graph events and the local model. Keep the tablet plugged in, battery Unrestricted, WiFi on. Windows sync to a device file automatically and survive updates. Retention defaults to keep all with no auto-delete; System Readiness estimates payload MB and MB/1000 windows — export a backup as it grows.",
      steps: ["Settings → Data feeds: Background recording ON", "Run full diagnostic — recorder must say running, ticks fresh", "Plug in, screen off, sleep", "Morning summary shows windows recorded + any gaps"]},
+    {id: "historical", cat: "Data", title: "Historical backfill (Kalshi history)",
+     body: "Settings → Historical windows downloads settled KXBTC15M windows from Kalshi's public live + historical tiers (no key): strike, settlement average, result, volume and 1-minute YES bid/ask candles, plus the Coinbase BTC price path. Rows are labeled kalshi-history everywhere. Anti-leakage: they feed DNA templates/training only, never count toward the local gate, settlement real gate, DNA live gate, AI accuracy or forecast trust, templates must close before the live window opens, and the newest 20% is an untouched holdout. Historical edge can overfit and decay — it is not proof of live edge. Context/news/order-book depth do not exist for old windows and are marked unavailable, never invented.",
+     steps: ["Settings → Historical windows → Import seed pack (bundled): 35,077 settled windows already in the app, partial (no quote path), labeled kalshi-history; Delete seed history removes seed-only rows, recorded windows stay", "Pick 7/30/90 days or all available to spoon-feed candlestick quote paths that enrich seed rows", "Check the size/request estimate, tap Download / resume (cancel keeps progress)", "Tiles split tablet-recorded vs kalshi-history counts", "Export history CSV/JSON for training (split column marks train/holdout)", "Proven/live influence still needs real-time recorded proof + your toggle"]},
     {id: "local", cat: "Models", title: "Local model",
      body: "A model trained on 12 months of BTC 1-minute candles. It shows direction + end price with an uncertainty band (wide early, tight late — that is honest). It stays in shadow, with zero influence on trades, until it beats the main model and the Kalshi quote over its latest 100 graded windows.",
      steps: ["Local Model module shows direction, band, gate n/100", "Sensitivity only changes display; grading is raw", "Calibration fine-tuning starts around 50 graded windows"]},
@@ -104,6 +107,10 @@
   var API_KEY = "lp_claude_api_v1", HIST_KEY = "lp_claude_hist_v1";
   var apiCfg = {preset: "anthropic", endpoint: "", model: "", key: "", enabled: false};
   try { Object.assign(apiCfg, JSON.parse(localStorage.getItem(API_KEY) || "{}")); } catch (e) {}
+  ["preset","endpoint","model","key"].forEach(function (k) {
+    if (typeof apiCfg[k] !== "string") apiCfg[k] = k === "preset" ? "anthropic" : "";
+  });
+  apiCfg.enabled = !!apiCfg.enabled;
   var hist = [];
   try { hist = JSON.parse(localStorage.getItem(HIST_KEY) || "[]"); } catch (e) {}
   function saveCfg() { try { localStorage.setItem(API_KEY, JSON.stringify(apiCfg)); } catch (e) {} }
@@ -229,7 +236,8 @@
   }
   function buildUI() {
     var set = document.querySelector("#settingsCard .set");
-    if (!set || document.getElementById("lpHelpBox")) return !!set;
+    if (!set) return false;
+    if (document.getElementById("lpHelpBox")) return true;
     var box = document.createElement("div");
     box.id = "lpHelpBox";
     box.innerHTML =
@@ -281,9 +289,16 @@
       claudeStatus("Prompt copied — paste it into Claude Code in your Codespace.");
     };
     renderGuides(""); renderHist();
-    return true;
+    try { if (window.__lpBoot) window.__lpBoot("help section built"); } catch (e) {}
+    return !!document.getElementById("lpHelpBox");
   }
+  window.__lpHelpBuild = buildUI;
   function init() {
+    try { buildUI(); } catch (e) {
+      window.__lpHelpInitErrors = window.__lpHelpInitErrors || [];
+      window.__lpHelpInitErrors.push("help buildUI: " + ((e && e.message) || e));
+      try { if (window.__lpBoot) window.__lpBoot("help section", e); } catch (e2) {}
+    }
     var tries = 0;
     var iv = setInterval(function () {
       tries++;

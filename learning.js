@@ -167,10 +167,24 @@
     var state;
     if (graded < 30) state = "Learning";
     else if (graded < 100) state = "Watching";
-    else if (edge > 0 && ciLo != null && ciLo > 0.5) state = "Proven";
+    else if (edge > 0 && ciLo != null && ciLo > 0.5) {
+      // Anti-leakage: historical backfill can reach Watching only.
+      // Proven (live influence) needs 100 real-time recorded graded.
+      // v73: history-only (gradedLive 0/undefined, gradedHist>0) must
+      // never reach Proven — simulation caught gradedLive undefined
+      // being treated as eligible when no live events existed.
+      var liveN = s.gradedLive != null ? s.gradedLive : 0;
+      state = ((s.gradedHist || 0) > 0 ? liveN >= 100
+        : (s.gradedLive == null || liveN >= 100))
+        ? "Proven" : "Watching";
+    }
     else state = "Rejected";
     return {type: s.type, label: s.label || s.type, state: state,
-      graded: graded, edge: isFinite(edge) ? edge : null, best: best,
+      graded: graded, gradedLive: s.gradedLive != null ? s.gradedLive : 0,
+      gradedHist: s.gradedHist || 0,
+      histCapped: state === "Watching" && graded >= 100 &&
+        (s.gradedHist || 0) > 0 &&
+        (s.gradedLive == null || s.gradedLive < 100), edge: isFinite(edge) ? edge : null, best: best,
       holdPct: s.holdPct != null ? s.holdPct : null,
       ciLo: ciLo != null ? +ciLo.toFixed(3) : null,
       fadeSide: s.fadeSide || null};

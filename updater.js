@@ -231,6 +231,11 @@
   var PREF_KEY = "lp_updater_v1";
   var prefs = {autoCheck: true, manifestUrl: "", lastCheck: 0, lastStatus: ""};
   try { Object.assign(prefs, JSON.parse(localStorage.getItem(PREF_KEY) || "{}")); } catch (e) {}
+  // v75: sanitize persisted shapes — malformed prefs must never kill buildUI.
+  if (typeof prefs.manifestUrl !== "string") prefs.manifestUrl = "";
+  if (typeof prefs.lastStatus !== "string") prefs.lastStatus = "";
+  prefs.autoCheck = prefs.autoCheck !== false;
+  prefs.lastCheck = +prefs.lastCheck || 0;
   function savePrefs() { try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch (e) {} }
   function toast(msg) { if (window.__lpToast) window.__lpToast(msg); }
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
@@ -503,7 +508,8 @@
 
   function buildUI() {
     var set = document.querySelector("#settingsCard .set");
-    if (!set || document.getElementById("lpUpdBox")) return !!set;
+    if (!set) return false;
+    if (document.getElementById("lpUpdBox")) return true;
     var box = document.createElement("div");
     box.id = "lpUpdBox";
     box.innerHTML =
@@ -580,8 +586,10 @@
     box.querySelector("#lpDevCheck").onclick = devRunChecks;
     devRender();
     renderStatus();
-    return true;
+    try { if (window.__lpBoot) window.__lpBoot("updater section built"); } catch (e) {}
+    return !!document.getElementById("lpUpdBox");
   }
+  window.__lpUpdBuildUI = buildUI;
 
   function maybeAutoCheck() {
     if (!prefs.autoCheck) return;
@@ -590,6 +598,11 @@
   }
 
   function init() {
+    try { buildUI(); } catch (e) {
+      window.__lpUpdInitErrors = window.__lpUpdInitErrors || [];
+      window.__lpUpdInitErrors.push("updater buildUI: " + ((e && e.message) || e));
+      try { if (window.__lpBoot) window.__lpBoot("updater section", e); } catch (e2) {}
+    }
     var tries = 0;
     var iv = setInterval(function () {
       tries++;
@@ -656,6 +669,9 @@
   var DEV_KEY = "lp_devlink_v1";
   var dev = {url: "", token: "", connected: false, lastSync: 0, lastStatus: ""};
   try { Object.assign(dev, JSON.parse(localStorage.getItem(DEV_KEY) || "{}")); } catch (e) {}
+  if (typeof dev.url !== "string") dev.url = "";
+  if (typeof dev.token !== "string") dev.token = "";
+  if (typeof dev.lastStatus !== "string") dev.lastStatus = "";
   dev.connected = false; // never auto-connect on launch; explicit tap only
   var devTimer = null;
   function devSave() { try { localStorage.setItem(DEV_KEY, JSON.stringify(

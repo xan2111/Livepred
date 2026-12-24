@@ -1,20 +1,18 @@
 {
   "app": "Livepred",
   "package": "app.livepred",
-  "versionName": "3.5",
-  "versionCode": 26,
-  "webCache": "20261223ab",
+  "versionName": "4.1",
+  "versionCode": 32,
+  "webCache": "20261224b",
   "apkUrl": "https://livepred.gokublueslayerio.workers.dev/livepred-android-debug.apk",
-  "sha256": "9961393fbb037f2c1e71fa24b920931e88a23e6cfcb7a10ad38f01c335442f4d",
-  "sizeBytes": 4036785,
+  "sha256": "4cae59c853c22f2c3cd5543c48129d8cbb9e4b1ebea47591f124b21c95ceed0f",
+  "sizeBytes": 4434113,
   "minAndroidSdk": 23,
   "mandatory": false,
-  "publishedAt": "2026-12-24T04:12:18.646698+00:00",
+  "publishedAt": "2026-12-24T05:34:20.817718Z",
   "changelog": [
-    "DNA shadow quote-unit fix: saved quote_up fraction normalized everywhere; pre-fix DNA shadow stats repaired/excluded plainly",
-    "Share live check: temporary 30-min scrubbed diagnostic link (Settings > Data feeds); needs v71 worker.js deployed to Cloudflare",
-    "GUI text pass: modules + settings default to tiles/chips/short hints; explanations behind What is this? expanders; danger warnings stay visible",
-    "Calibration hysteresis, settlement near-strike (<5bps) lock cap + stricter candidate edge, storage payload estimate + retention keep-all default",
-    "Shadow systems still never trade; no real money armed"
+    "Historical Seed Pack bundled: 35,077 settled KXBTC15M windows (Dec 2025-Dec 2026) compact columnar asset; Settings > Historical windows > Import seed pack (bundled), partial kalshi-history rows, dedupe/merge never overwrites recorded, storage estimate, Delete seed history, standalone seed file import; candlestick backfill spoon-feeds quote paths by range; anti-leakage gates/holdout unchanged",
+    "Dynamic GUI scale-to-fit: Settings Layout GUI scale Auto/Compact/Comfortable/Large + Fit to screen toggle; container-query modules/scanner stack in split/narrow columns, CLONE MATCH below, labels truncate, touch targets min 40px, aspect-aware ultrawide/tall layouts, no horizontal overflow",
+    "LP_BUILD version stamp corrected to v77/4.1"
   ]
 }

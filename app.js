@@ -1,6 +1,14 @@
 (() => {
 "use strict";
-const LP_BUILD = {web: "v71", cache: "20261223ab", android: "3.5", versionCode: 26};
+const LP_BUILD = {web: "v77", cache: "20261224b", android: "4.1", versionCode: 32};
+// v74 boot log: every init step timestamped; watchdog banner if boot stalls.
+window.__lpBootLog = [];
+window.__lpBoot = function (step, err) {
+  try { window.__lpBootLog.push({t: Date.now(), step: String(step),
+    err: err ? String(err && err.message || err) : null}); } catch (e) {}
+};
+window.__lpBoot("app.js start");
+const LP_BOOT_AT = Date.now();
 window.__lpBuild = LP_BUILD;
 // Back off when an API answers 429 (rate limited) instead of hammering it
 (function () {
@@ -73,8 +81,10 @@ window.__lpBuild = LP_BUILD;
   window.fetch = async function (input, opts) {
     const url = String((input && input.url) || input);
     const method = ((opts && opts.method) || (input && input.method) || "GET").toUpperCase();
-    if (url.startsWith("/api/kalshi/") && method === "GET") {
-      try { if (typeof ST !== "undefined" && ST.leaderPoll !== false && window.__lpIsLeader && !window.__lpIsLeader()) { window.__lpLast429 = {route: "local-leader-throttle", at: Date.now(), url}; return new Response(JSON.stringify({error:"non-leader tab: model quotes", route:"local-leader-throttle"}), {status:429, headers:{"Content-Type":"application/json","X-LP-Route":"local-leader-throttle"}}); } } catch(e) {}
+    const isBackfill = !!(opts && opts.headers &&
+      (opts.headers["x-lp-backfill"] || opts.headers["X-LP-Backfill"]));
+    if (url.startsWith("/api/kalshi/") && method === "GET" && !isBackfill) {
+      try { if (typeof ST !== "undefined" && ST.leaderPoll !== false && window.__lpIsLeader && !window.__lpIsLeader() && !(window.__lpNative && window.__lpNative.native && !document.hidden)) { window.__lpLast429 = {route: "local-leader-throttle", at: Date.now(), url}; return new Response(JSON.stringify({error:"non-leader tab: model quotes", route:"local-leader-throttle"}), {status:429, headers:{"Content-Type":"application/json","X-LP-Route":"local-leader-throttle"}}); } } catch(e) {}
       const t = Date.now(); sent = sent.filter((x) => t - x < 60000);
       if (sent.length >= 40) { window.__lpLast429 = {route: "local-rate-throttle", at: Date.now(), url}; return new Response(JSON.stringify({error:"slowed down", route:"local-rate-throttle"}), {status: 429, headers:{"Content-Type":"application/json","X-LP-Route":"local-rate-throttle"}}); }
       sent.push(t);
@@ -98,14 +108,14 @@ window.__lpBuild = LP_BUILD;
     if (url.startsWith("/api/")) {
       // Quota hold covers POSTs too (AI call/config, bg, recording) so a hit limit
       // isn't hammered by retries; the kill switch always goes through.
-      const exempt = url.startsWith("/api/klive/kill");
+      const exempt = url.startsWith("/api/klive/kill") || isBackfill;
       if (!exempt && window.__lpQuotaUntil && Date.now() < window.__lpQuotaUntil) { window.__lpLast429 = {route: "worker-quota-hold", at: Date.now(), url}; return new Response(JSON.stringify({error:"Cloudflare limit — running local-only, retrying later", route:"worker-quota-hold"}), {status:429, headers:{"Content-Type":"application/json","X-LP-Route":"worker-quota-hold"}}); }
       // In the Android app the native bridge decides direct-vs-Worker and
       // counts only real Worker sends; counting here double-counted direct
       // Kalshi quotes as Cloudflare requests (v66 bug).
       if (!(window.__lpNative && window.__lpNative.native)) countReq(url);
       const r0 = await real(input, opts);
-      if (r0.status === 429 && !exempt) { window.__lpLast429 = {route: (window.__lpNative && window.__lpNative.native && url.startsWith("/api/kalshi/")) ? "direct-kalshi-or-worker-fallback" : (qpRoute.mode === "fallback" ? "proxy-fallback-worker" : "worker"), at: Date.now(), url};
+      if (r0.status === 429 && !exempt && !isBackfill) { window.__lpLast429 = {route: (window.__lpNative && window.__lpNative.native && url.startsWith("/api/kalshi/")) ? "direct-kalshi-or-worker-fallback" : (qpRoute.mode === "fallback" ? "proxy-fallback-worker" : "worker"), at: Date.now(), url};
         // Exponential quota hold (5m doubling, cap 60m); toast once per
         // day max — after that, silent tile/health warning only.
         window.__lpQuotaFails = (window.__lpQuotaFails || 0) + 1;
@@ -239,11 +249,13 @@ function lpChartWindow(range, open, close, now, ghost, zoom, pan) {
   let b0, b1, maxSpan = Infinity, minSpan = 120;
   if (range === 5) { b0 = now - 300; b1 = now + 25; maxSpan = 660; minSpan = 120; }
   else if (range === 15) { b0 = open - 60; b1 = close + Math.max(25, ghost || 0); maxSpan = 1920; minSpan = 240; }
-  else { // 60/180/360/720/1440/2880: span the SELECTED range ending at now
-    // (v58 bug: 1h ended at close+ghost ~20m future, and uncapped zoom-in
-    // shrank it to ~8m, so "1 hour" showed 5:56-6:04 with the live label
-    // detached from the line end).
-    b0 = now - range * 60; b1 = now + 60; minSpan = range * 15; // zoom-in floor: >=1/4 of range
+  else { // 60/180/360/720/1440/2880: span the SELECTED range ending at now.
+    // v72 long-range bug: zoom-out was uncapped (zMin 0.25) so 24h could
+    // span 96h with the axis ending an hour in the future and old sparse
+    // segments clustered at the right. Long ranges can never zoom out
+    // past the selected range, and the right edge never passes now+30s.
+    b0 = now - range * 60; b1 = now + 30; maxSpan = range * 60 + 30;
+    minSpan = range * 15; // zoom-in floor: >=1/4 of range
   }
   const base = b1 - b0;
   const zMin = isFinite(maxSpan) ? base / maxSpan : 0.25;
@@ -253,7 +265,9 @@ function lpChartWindow(range, open, close, now, ghost, zoom, pan) {
   // pan = seconds right edge sits left of base right edge; clamp view inside
   // [b0-60, b1+60] for capped ranges so old history can't creep back in.
   let panEff = pan || 0;
-  panEff = Math.max(-60, Math.min(base - span + 60, panEff));
+  // Long ranges: pan only inside the selected range (never into future).
+  const panLo = range > 15 ? 0 : -60;
+  panEff = Math.max(panLo, Math.min(base - span + (range > 15 ? 0 : 60), panEff));
   const t1 = b1 - panEff, t0 = t1 - span;
   return {t0, t1, span, base, zoom: z, pan: panEff, b0, b1};
 }
@@ -263,7 +277,9 @@ function lpChartWindow(range, open, close, now, ghost, zoom, pan) {
 // jumps: saved paths + candle closes + ticks were concatenated with
 // duplicate/near-duplicate timestamps at different levels, then connected
 // (or half-connected) across suspension gaps.
-function lpChartSegments(pts) {
+function lpChartSegments(pts, opts) {
+  const gapSec = (opts && opts.gapSec) || 90;
+  const jumpLim = (opts && opts.jumpLim) || 0.0035;
   const byT = new Map();
   for (const q of (pts || [])) {
     if (!q || !isFinite(+q[0]) || !(+q[1] > 0)) continue;
@@ -277,9 +293,9 @@ function lpChartSegments(pts) {
     const prev = seg[seg.length - 1];
     if (prev) {
       const dt = q[0] - prev[0], jump = Math.abs(Math.log(q[1] / prev[1]));
-      if (dt > 90 || jump > 0.0035) {
+      if (dt > gapSec || jump > jumpLim) {
         breaks.push({from: prev[0], to: q[0], dt, jumpPct: (q[1] / prev[1] - 1) * 100,
-                     kind: dt > 90 ? "gap" : "jump"});
+                     kind: dt > gapSec ? "gap" : "jump"});
         if (seg.length) segments.push(seg);
         seg = [];
       }
@@ -288,6 +304,46 @@ function lpChartSegments(pts) {
   }
   if (seg.length) segments.push(seg);
   return {segments, breaks, points: sorted.map(q => [q[0], q[1]])};
+}
+// Long-range chart policy (v72): beyond 1h the chart is price + strike
+// steps + sparse graded outcome dots ONLY. Forecast/dynamic candles, DNA,
+// context, graph-event and learning overlays belong to current+next
+// window; old saved windows missing ctx/dna/settle/dynamic fields are
+// unavailable data, never simulated or clustered at the right edge.
+function lpChartLongRange(range) { return range > 60; }
+function lpChartOverlayAllowed(range) { return range <= 60; }
+// Downsample stitched points to a bounded count for long ranges: one
+// point per time bucket (last/highest-priority wins), endpoints exact.
+function lpDownsamplePts(pts, maxPts) {
+  const list = (pts || []).filter(q => q && isFinite(+q[0]) && +q[1] > 0)
+    .slice().sort((a, b) => a[0] - b[0]);
+  if (list.length <= (maxPts || 900)) return list;
+  const t0 = list[0][0], t1 = list[list.length - 1][0];
+  const bucket = Math.max(1, (t1 - t0) / (maxPts || 900));
+  const out = [];
+  for (const q of list) {
+    const last = out[out.length - 1];
+    if (last && q[0] - last[0] < bucket && q[0] !== t1) {
+      if ((q[2] || 0) >= (last[2] || 0)) out[out.length - 1] = q;
+    } else out.push(q);
+  }
+  if (out[out.length - 1][0] !== t1) out.push(list[list.length - 1]);
+  return out;
+}
+// Sparse outcome markers for long ranges: only windows with a real
+// strike + end/settle_avg; missing fields are skipped, never invented.
+function lpOutcomeMarkers(rows, t0, t1, maxShow) {
+  const vis = (rows || []).filter(w => w && +w.close >= t0 && +w.close <= t1 &&
+    +w.strike > 0 && (+w.settle_avg > 0 || +w.end > 0))
+    .slice().sort((a, b) => a.close - b.close);
+  const cap = maxShow || 96;
+  const step = Math.max(1, Math.ceil(vis.length / cap));
+  const out = [];
+  for (let i = 0; i < vis.length; i += step) {
+    const w = vis[i], end = +w.settle_avg > 0 ? +w.settle_avg : +w.end;
+    out.push({t: +w.close, end, strike: +w.strike, up: end >= +w.strike});
+  }
+  return out;
 }
 /* lp-curves-pure:start */
 // Chart curves (v62): price/forecast curves ONLY — no EMA/SMA/VWAP/SR
@@ -924,7 +980,11 @@ function lpSettleAgg(rs) {
     thin: n < 20};
 }
 function lpSettleStats(cands) {
-  const rows = (cands || []).filter(c => c && c.graded && c.pnlC != null);
+  // v73 defense-in-depth: history/sandbox rows never count toward the
+  // real settlement gate, even if a caller feeds them in directly.
+  const rows = (cands || []).filter(c => c && c.graded && c.pnlC != null &&
+    c._src !== "kalshi-history" && c.source !== "kalshi-history" &&
+    c._src !== "manual-sandbox" && c.source !== "manual-sandbox");
   const live = rows.filter(c => c.state === "live");
   const byLeft = {"60-45": [45, 60], "45-30": [30, 45], "30-15": [15, 30], "15-0": [0, 15]};
   const byDist = {"<2bps": [0, 2], "2-5bps": [2, 5], "5-10bps": [5, 10], "10+bps": [10, 1e9]};
@@ -1391,13 +1451,16 @@ function lpDnaPrefix(live, other, elapsed) {
   return {stability: cnt ? Math.round(sum / cnt) : null, compared: cnt, segs, layers};
 }
 // templates: [{close, dna, up, endVsStrikeBps, quoteUp}]
-function lpDnaMatch(live, templates, elapsed, topN) {
+function lpDnaMatch(live, templates, elapsed, topN, beforeOpen) {
   const scored = [];
   for (const t of (templates || [])) {
     if (!t || !t.dna) continue;
+    // Anti-leakage: templates must close before the live window opens.
+    if (beforeOpen != null && !(+t.close < +beforeOpen)) continue;
     const r = lpDnaPrefix(live, t.dna, elapsed);
     if (r.compared < Math.min(3, elapsed || 3)) continue;
-    scored.push({close: t.close, stability: r.stability, up: t.up,
+    scored.push({close: t.close, source: t.source || "tablet-recorded",
+      stability: r.stability, up: t.up,
       endVsStrikeBps: t.endVsStrikeBps, quoteUp: t.quoteUp, dna: t.dna});
   }
   scored.sort((a, b) => b.stability - a.stability);
@@ -1419,7 +1482,11 @@ function lpDnaMatch(live, templates, elapsed, topN) {
       endHi = ends[Math.min(ends.length - 1, Math.floor(ends.length * 0.75))];
     }
   }
+  const srcCount = (list) => list.reduce((a, t) => {
+    const k = t.source === "kalshi-history" ? "hist" : "recorded";
+    a[k]++; return a; }, {hist: 0, recorded: 0});
   return {top, scanned: scored.length, predUp, endBps, endLoBps: endLo,
+    sources: srcCount(scored), topSources: srcCount(top),
     endHiBps: endHi, thin: top.length < 20};
 }
 // Swap search: for mismatched forecast segments, try candidate segments
@@ -1489,7 +1556,11 @@ function lpDnaGrade(snap, row) {
       : snap.stability >= 45 ? "45-59" : "<45"};
 }
 function lpDnaStats(graded) {
-  const rows = (graded || []).filter(Boolean);
+  // v73 defense-in-depth: kalshi-history / manual-sandbox grades never
+  // count toward DNA headline stats or its live gate.
+  const rows = (graded || []).filter(g => g &&
+    g._src !== "kalshi-history" && g.source !== "kalshi-history" &&
+    g._src !== "manual-sandbox" && g.source !== "manual-sandbox");
   const byBucket = {}, byLeft = {};
   let hits = 0, errSum = 0, errN = 0, shadowSum = 0, shadowN = 0;
   for (const g of rows) {
@@ -1508,6 +1579,140 @@ function lpDnaStats(graded) {
     avgEndErrBps: errN ? +(errSum / errN).toFixed(1) : null,
     shadowAvgC: shadowN ? +(shadowSum / shadowN).toFixed(2) : null, shadowN,
     byBucket: fin(byBucket), byLeft: fin(byLeft), thin: rows.length < 100};
+}
+// DNA Sandbox (v72): manual what-if segment editor. SANDBOX shadow only:
+// never trades, never grades as a real prediction, excluded from the DNA
+// gate/headline stats. Saved scenarios grade separately as manual-sandbox.
+function lpDnaSandboxSeg(i, dir, bodySize, wickSize, strikePos, tags) {
+  const body = dir === 0 ? 0 : dir * (bodySize === "large" ? 10
+    : bodySize === "medium" ? 5 : 2);
+  const wick = wickSize === "large" ? 6 : 1;
+  return {i, dir, bodyBps: body, upWickBps: wick, loWickBps: wick,
+    rangeBps: Math.abs(body) + wick * 2,
+    vsStrikeBps: strikePos === "above" ? 8 : strikePos === "below" ? -8 : 0,
+    tags: Array.isArray(tags) ? tags.slice(0, 6) : [], sandbox: true};
+}
+function lpDnaSandboxClassify(seg) {
+  if (!seg) return {dir: 1, bodySize: "medium", wickSize: "small",
+    strikePos: "near", tags: []};
+  const a = Math.abs(seg.bodyBps || 0);
+  const w = Math.max(seg.upWickBps || 0, seg.loWickBps || 0);
+  return {dir: seg.dir || 0,
+    bodySize: a >= 8 ? "large" : a >= 3 ? "medium" : "small",
+    wickSize: w >= 4 ? "large" : "small",
+    strikePos: seg.vsStrikeBps == null ? "near"
+      : seg.vsStrikeBps >= 4 ? "above" : seg.vsStrikeBps <= -4 ? "below" : "near",
+    tags: (seg.tags || []).slice()};
+}
+function lpDnaSandboxEdit(segs, i, patch) {
+  const out = (segs || []).slice();
+  while (out.length < 15) out.push(null);
+  const cur = lpDnaSandboxClassify(out[i]);
+  const next = Object.assign({}, cur, patch || {});
+  out[i] = lpDnaSandboxSeg(i, next.dir, next.bodySize, next.wickSize,
+    next.strikePos, next.tags);
+  return out;
+}
+function lpDnaSandboxSwap(segs, a, b) {
+  const out = (segs || []).slice();
+  while (out.length < 15) out.push(null);
+  const tmp = out[a]; out[a] = out[b]; out[b] = tmp;
+  out.forEach((s, i) => { if (s) s.i = i; });
+  return out;
+}
+function lpDnaSandboxMove(segs, from, to) {
+  const out = (segs || []).slice();
+  while (out.length < 15) out.push(null);
+  const [seg] = out.splice(from, 1);
+  out.splice(Math.max(0, Math.min(14, to)), 0, seg);
+  out.forEach((s, i) => { if (s) s.i = i; });
+  return out;
+}
+function lpDnaSandboxRandom(rng) {
+  const r = rng || Math.random;
+  const pick = (arr) => arr[Math.floor(r() * arr.length)];
+  return Array.from({length: 15}, (_, i) => lpDnaSandboxSeg(i,
+    pick([1, 1, -1, -1, 0]), pick(["small", "medium", "large"]),
+    pick(["small", "large"]), pick(["above", "below", "near"]), []));
+}
+function lpDnaSandboxEval(segs, actual, preserved, dynamic, templates,
+                         elapsed, beforeOpen) {
+  const filled = (segs || []).reduce((m, s, i) => s ? i + 1 : m, 0);
+  const match = lpDnaMatch(segs, templates || [],
+    Math.max(1, filled), 25, beforeOpen);
+  const vsActual = lpDnaPrefix(segs, actual || [], elapsed);
+  const vsPreserved = lpDnaPrefix(segs, preserved || [], 15);
+  const vsDynamic = lpDnaPrefix(segs, dynamic || [], 15);
+  let swapGain = null;
+  try {
+    const sw = lpDnaSwap(segs, preserved || [], templates || [],
+      Math.max(1, elapsed || filled));
+    if (sw.suggestions && sw.suggestions.length)
+      swapGain = sw.suggestions[0].after - sw.suggestions[0].before;
+  } catch (e) {}
+  return {filled, match, vsActual, vsPreserved, vsDynamic, swapGain,
+    predUp: match.predUp, endBps: match.endBps,
+    endLoBps: match.endLoBps, endHiBps: match.endHiBps,
+    layers: vsActual.layers, sandbox: true};
+}
+function lpDnaSandboxGrade(scenario, row) {
+  if (!scenario || !row || scenario.predUp == null) return null;
+  const end = +row.settle_avg > 0 ? +row.settle_avg : +row.end;
+  if (!(end > 0) || !(+row.strike > 0)) return null;
+  const up = end >= +row.strike;
+  return {name: scenario.name, open: scenario.open, at: scenario.at,
+    predUp: scenario.predUp, up, hit: (scenario.predUp >= 50) === up,
+    label: "manual-sandbox"};
+}
+
+// DNA Clone Scanner (v76): GTA-fingerprint-style component strips with
+// original styling. Pure helpers: variant cycling, pixel pattern, clone
+// match. Shadow only — sandbox never trades or counts toward DNA gate.
+const LP_DNA_CLONE_VARIANTS = [
+  null,
+  [1,"small","small"],[1,"medium","small"],[1,"large","small"],
+  [1,"medium","large"],[0,"small","small"],[-1,"small","small"],
+  [-1,"medium","small"],[-1,"large","small"],[-1,"medium","large"],
+  [1,"large","large"],[-1,"large","large"]];
+function lpDnaCloneCycle(seg, delta, i) {
+  const cur = lpDnaSandboxClassify(seg);
+  let idx = !seg ? 0 : LP_DNA_CLONE_VARIANTS.findIndex(v => v &&
+    v[0] === cur.dir && v[1] === cur.bodySize && v[2] === cur.wickSize);
+  if (idx < 0) idx = 0;
+  const n = LP_DNA_CLONE_VARIANTS.length;
+  const next = LP_DNA_CLONE_VARIANTS[((idx + (delta || 1)) % n + n) % n];
+  if (!next) return null;
+  return lpDnaSandboxSeg(i == null ? (seg && seg.i || 0) : i,
+    next[0], next[1], next[2], cur.strikePos, cur.tags);
+}
+function lpDnaClonePattern(seg) {
+  // 18 pixel columns: slope = direction, amplitude = body, spikes =
+  // wick, baseline offset = strike position, end dots = context tags.
+  const cols = 18, bars = [];
+  if (!seg) return {cols, bars: new Array(cols).fill(0), dir: 0, empty: true};
+  const amp = Math.min(4, 1 + Math.abs(seg.bodyBps || 0) / 3);
+  const wick = Math.min(2, Math.max(seg.upWickBps || 0,
+    seg.loWickBps || 0) / 3);
+  const base = seg.vsStrikeBps == null ? 2
+    : seg.vsStrikeBps >= 4 ? 3 : seg.vsStrikeBps <= -4 ? 1 : 2;
+  for (let x = 0; x < cols; x++) {
+    const t = x / (cols - 1);
+    let v = base + (seg.dir || 0) * (t - 0.5) * amp;
+    if (x === 3 || x === cols - 4) v += wick;       // wick spikes
+    if ((seg.tags || []).length && x >= cols - 2) v = 4; // context dots
+    bars.push(Math.max(0, Math.min(4, Math.round(v))));
+  }
+  return {cols, bars, dir: seg.dir || 0, empty: false,
+    label: lpDnaSegLabel(seg)};
+}
+function lpDnaCloneMatch(actual, sandbox, elapsed) {
+  const r = lpDnaPrefix(sandbox || [], actual || [], elapsed);
+  const states = r.segs.map(s => s.state);
+  return {clonePct: r.stability, compared: r.compared, segs: r.segs,
+    states, layers: r.layers,
+    matched: states.filter(s => s === "matched").length,
+    partial: states.filter(s => s === "partial").length,
+    mismatch: states.filter(s => s === "mismatch").length};
 }
 /* lp-dna-pure:end */
 
@@ -2155,10 +2360,16 @@ function lpGraphEventStats(events) {
   for (const e of (events || [])) {
     if (!e || !e.type) continue;
     const s = by[e.type] || (by[e.type] = {type: e.type, n: 0, graded: 0, holds: 0,
-      holdN: 0, magSum: 0, fadeSum: 0, followSum: 0, shadowN: 0});
+      holdN: 0, magSum: 0, fadeSum: 0, followSum: 0, shadowN: 0,
+      gradedLive: 0, gradedHist: 0, gradedSandbox: 0});
+    if (e._src === "manual-sandbox" || e.source === "manual-sandbox") {
+      s.gradedSandbox += e.graded ? 1 : 0; continue; // never headline/gate
+    }
     s.n++; s.magSum += e.magBps || 0;
     if (e.graded) {
       s.graded++;
+      if (e._src === "kalshi-history" || e.source === "kalshi-history") s.gradedHist++;
+      else s.gradedLive++;
       if (e.reversalHold != null) { s.holdN++; if (e.reversalHold) s.holds++; }
       if (e.shadow) { s.shadowN++; s.fadeSum += e.shadow.fadePnl; s.followSum += e.shadow.followPnl; }
     }
@@ -2256,7 +2467,7 @@ const ST = Object.assign({kalshiMode: "optional", quoteProxyUrl: "", quoteProxyM
   crosshair: true, winShade: true, ocMarks: true, uiCustom: false,
   candleUp: "#2ee59d", candleDn: "#ff5a5f", winShadeColor: "#8593a3", crosshairColor: "#ffffff",
   bgColor: "", cardColor: "", txtColor: "", mutColor: "", borderColor: "", sideColor: "", btnUpColor: "", btnDnColor: "",
-  reduceMotion: false, fcTrustGate: true, fcTrustMin: 50, fcEnsemble: true, alertsOn: false, alertStrike: true, alertFlip: true, reqBudgetOn: true, leaderPoll: true, settleAvg: true, backtestStake: 10, showCone: true, showSaw: true, showPred: true, patBlend: true, tilt: 0.5, localModel: true, localModelExplicit: false, localModelOverlay: true, localModelOverlayExplicit: false, localModelSensitivity: 1, localModelBlendCap: 25, localModelMinConf: 60, perfRange: "30d", realisticFills: true, slipC: 1, allowSimulatedFills: false, alwaysPaperTrade: false, alwaysPaperExplicit: false, exitPreset: "balanced", settleMinEdge: 5, ctxFlow: true, ctxBook: true, ctxKalshi: true, ctxCross: true, ctxNews: true, ctxNewsUrl: "", layoutMode: "balanced", gfSlide: "trade", windowRetention: "keep-all", exitPresetExplicit: false, exitManageManual: false, alwaysPaperDeadlineLeft: 120, lowBatteryNotify: true, cloudRecSync: false, cloudRecSyncExplicit: false, kDemo: false, kLinkBal: false}, (() => { try { return JSON.parse(localStorage.getItem(SKEY)) || {}; } catch (e) { return {}; } })());
+  reduceMotion: false, fcTrustGate: true, fcTrustMin: 50, fcEnsemble: true, alertsOn: false, alertStrike: true, alertFlip: true, reqBudgetOn: true, leaderPoll: true, settleAvg: true, backtestStake: 10, showCone: true, showSaw: true, showPred: true, patBlend: true, tilt: 0.5, localModel: true, localModelExplicit: false, localModelOverlay: true, localModelOverlayExplicit: false, localModelSensitivity: 1, localModelBlendCap: 25, localModelMinConf: 60, perfRange: "30d", realisticFills: true, slipC: 1, allowSimulatedFills: false, alwaysPaperTrade: false, alwaysPaperExplicit: false, exitPreset: "balanced", settleMinEdge: 5, ctxFlow: true, ctxBook: true, ctxKalshi: true, ctxCross: true, ctxNews: true, ctxNewsUrl: "", layoutMode: "balanced", guiScale: "auto", guiFit: true, gfSlide: "trade", windowRetention: "keep-all", exitPresetExplicit: false, exitManageManual: false, alwaysPaperDeadlineLeft: 120, lowBatteryNotify: true, cloudRecSync: false, cloudRecSyncExplicit: false, kDemo: false, kLinkBal: false}, (() => { try { return JSON.parse(localStorage.getItem(SKEY)) || {}; } catch (e) { return {}; } })());
 if (!["optional", "required", "off"].includes(ST.kalshiMode)) ST.kalshiMode = "optional";
 if (!["off", "confirm", "veto", "required"].includes(ST.autoAiMode)) ST.autoAiMode = "off";
 if (!["conservative", "balanced", "reactive"].includes(ST.dynSensitivity)) ST.dynSensitivity = "balanced";
@@ -2267,6 +2478,13 @@ if (ST.quoteProxyMode === "supabase" && !ST.quoteProxyUrlSupabase) ST.quoteProxy
 if (ST.quoteProxyMode === "home" && !ST.quoteProxyUrlHome) ST.quoteProxyUrlHome = ST.quoteProxyUrl || "";
 let curView = (() => { try { return localStorage.getItem(VKEY) || "home"; } catch (e) { return "home"; } })();
 function saveST() { try { localStorage.setItem(SKEY, JSON.stringify(ST)); } catch (e) { warnStorage(e); } }
+// v72: explicit bridge so qol.js builders never depend on bare lexical
+// globals ($/ST/...) resolving across script tags in the WebView.
+window.__lpAppState = {get ST(){ return ST; }, saveST,
+  get S(){ return typeof S !== "undefined" ? S : null; },
+  get WH2(){ return typeof WH2 !== "undefined" ? WH2 : null; },
+  PRED: () => (typeof PRED !== "undefined" ? PRED : null),
+  autoJournalWrite: (m) => { try { if (typeof autoJournalWrite === "function") autoJournalWrite(m); } catch(e){} }};
 // v53 default-on migration: a persisted false with no explicit-set marker came
 // from an uninitialized control/import, not a user choice -> restore default ON.
 // Only a toggle the user actually flipped (marker true) can keep these off.
@@ -2276,6 +2494,17 @@ function saveST() { try { localStorage.setItem(SKEY, JSON.stringify(ST)); } catc
    ["aiBlendPath","aiBlendPathExplicit"]].forEach(([k, m]) => {
     if (!ST[m] && ST[k] === false) { ST[k] = true; changed = true; }
   });
+  // v75: explicit marker alone is not proof the user turned it off —
+  // settings imports and uninitialized controls set it too (device v3.8:
+  // local model "turned off" after reset, tile dead). Only a real toggle
+  // stamps localModelUserOffAt; without that stamp, default ON once.
+  if (ST.localModel === false && !ST.localModelUserOffAt &&
+      !ST.localModelDefaultOnV2) {
+    ST.localModel = true; ST.localModelExplicit = false;
+    ST.localModelDefaultOnV2 = true; changed = true;
+  }
+  if (ST.localModelOverlay === false && !ST.localModelUserOffAt &&
+      !ST.localModelDefaultOnV2) { ST.localModelOverlay = true; changed = true; }
   if (changed) saveST();
 })();
 // v66 cloud-recorder migration: in the Android app, a persisted
@@ -2403,6 +2632,9 @@ async function loadKalshi(force) {
   if (kalshiOff()) { K.ok = false; K.err = "Off"; return; }
   if (kalshiBusy) return;
   kalshiBusy = true;
+  FEED.kalshi.attempts++; FEED.kalshi.lastAt = Math.round(nowS());
+  FEED.kalshi.route = (window.__lpNative && window.__lpNative.native)
+    ? "direct-or-worker-fallback" : "worker";
   try {
     const r = await fetch(KAPI + "/markets?series_ticker=KXBTC15M&status=open&limit=2");
     if (!r.ok) {
@@ -2422,14 +2654,24 @@ async function loadKalshi(force) {
       ybs: parseFloat(m.yes_bid_size_fp), yas: parseFloat(m.yes_ask_size_fp), nbs: parseFloat(m.no_bid_size_fp), nas: parseFloat(m.no_ask_size_fp)}))
       .filter((m) => m.close > now && m.open <= now + 1).sort((a, b) => a.close - b.close);
     if (!ms.length) { K.ok = false; K.err = "No open KXBTC15M market"; return; }
-    K.m = ms[0]; K.at = now; K.ok = true; K.err = "";
+    K.m = ms[0]; K.at = now; K.ok = true; K.err = ""; K.src = "kalshi";
+    FEED.kalshi.lastOkAt = Math.round(now); FEED.kalshi.lastErr = "";
     window.__lpKalshi429 = 0;
     try { exitTickCheck(); } catch (e) {}
     if (S.close != null && Math.abs(K.m.close - S.close) < 5 && K.m.strike > 0) applyStrike(K.m.strike, "kalshi");
-  } catch (e) { K.ok = false;
-    if (e && e.status === 429) window.__lpKalshi429 =
-      Math.min(60000, Math.max(15000, (window.__lpKalshi429 || 0) * 2));
-    K.errRaw = e && e.message ? e.message : "Kalshi request blocked"; K.err = (e && e.route) ? e.message : window.__lpErrMsg(e, "Kalshi feed unreachable, retrying"); logErr("kalshi-feed", e, {route: e && e.route}); }
+  } catch (e) {
+    // v75: a fresh native-recorder quote survives a failed direct/Worker
+    // poll — error is recorded, quote stays usable and labeled.
+    K.ok = !!(K.m && K.src === "native-recorder" && nowS() - K.at < 90);
+    if (e && e.status === 429 && !/^local-/.test(e.route || ""))
+      window.__lpKalshi429 =
+        Math.min(60000, Math.max(15000, (window.__lpKalshi429 || 0) * 2));
+    else if (e && e.status === 429)
+      window.__lpKalshi429 = 0; // local throttle: retry next tick, no server backoff
+    K.errRaw = e && e.message ? e.message : "Kalshi request blocked"; K.err = (e && e.route) ? e.message : window.__lpErrMsg(e, "Kalshi feed unreachable, retrying");
+    FEED.kalshi.lastErr = K.errRaw.slice(0, 160);
+    if (e && e.route) FEED.kalshi.route = e.route;
+    logErr("kalshi-feed", e, {route: e && e.route}); }
   finally { kalshiBusy = false; }
 }
 const kFresh = (now) => K.ok && K.m && now - K.at < 30 && S.close != null && Math.abs(K.m.close - S.close) < 5;
@@ -2471,9 +2713,9 @@ async function backfill() {
   for (const x of all) if (!out.length || x[0] - out[out.length - 1][0] >= 0.9) out.push(x);
   S.ticks = out.slice(-3000); dirty = true;
 }
-function onPrice(p) {
+function onPrice(p, atSec) {
   if (!isFinite(p)) return;
-  const t = nowS();
+  const t = atSec && atSec <= nowS() + 5 ? atSec : nowS();
   // Suspension discontinuity: first tick after a long gap far from the
   // last price. Mark the gap (chart breaks the line + labels it) and
   // force candle/forecast/strike refresh instead of a vertical jump
@@ -2492,6 +2734,67 @@ function onPrice(p) {
   if (S.ticks.length > 3000) S.ticks.splice(0, S.ticks.length - 3000);
 }
 
+// ---------- feed state machine (v75) ----------
+// Every route records attempts/last error/last ok so diagnostics name the
+// exact failing leg instead of "no live price". Native recorder ticks are
+// the bootstrap/fallback when WebView WS+REST both fail (device v3.8:
+// native ticking every 20s while GUI sat on Connecting).
+const FEED = {
+  coinbase: {ws: {state: "idle", attempts: 0, lastErr: "", lastAt: 0, lastOkAt: 0},
+             rest: {state: "idle", attempts: 0, lastErr: "", lastAt: 0, lastOkAt: 0},
+             native: {state: "idle", attempts: 0, lastErr: "", lastAt: 0, lastOkAt: 0}},
+  kalshi: {route: "", attempts: 0, lastErr: "", lastAt: 0, lastOkAt: 0}};
+window.__lpFeedState = FEED;
+function feedMark(route, ok, err) {
+  try {
+    const f = route === "kalshi" ? FEED.kalshi : FEED.coinbase[route];
+    if (!f) return;
+    f.attempts++; f.lastAt = Math.round(nowS());
+    if (ok) { f.state = "live"; f.lastOkAt = f.lastAt; f.lastErr = ""; }
+    else { f.state = "error"; f.lastErr = String(err && err.message || err || "failed").slice(0, 160); }
+  } catch (e) {}
+}
+let lpFirstPriceLogged = false;
+function noteFirstPrice(source) {
+  if (lpFirstPriceLogged) return; lpFirstPriceLogged = true;
+  try { window.__lpBoot("first price via " + source); } catch (e) {}
+}
+// Native recorder tick bootstrap: real Coinbase price + Kalshi strike/quote
+// polled natively every ~20s. Labeled native-recorder everywhere; WS/REST
+// ticks take over the moment they land (fresher).
+window.__lpNativeTick = function (tick) {
+  try {
+    if (!tick || !(+tick.p > 0)) return false;
+    const t = +tick.t || nowS(), age = nowS() - t;
+    if (age > 120 || age < -30) { feedMark("native", false, "native tick stale " + Math.round(age) + "s"); return false; }
+    feedMark("native", true);
+    const wsFresh = S.wsOk && nowS() - S.lastTickAt < 15 && S.priceSource !== "native-recorder";
+    if (!wsFresh) {
+      S.priceSource = "native-recorder";
+      onPrice(+tick.p, t);
+      noteFirstPrice("native-recorder");
+    }
+    const close = +tick.close || (Math.floor(t / 900) + 1) * 900;
+    if (S.close == null) { try { roll(nowS()); } catch (e) {} }
+    if (+tick.strike > 0 && S.close != null && Math.abs(close - S.close) < 5 &&
+        S.strikeSrc !== "kalshi")
+      applyStrike(+tick.strike, "native-recorder");
+    if (+tick.ya > 0 && S.close != null && Math.abs(close - S.close) < 5 &&
+        (!K.ok || nowS() - K.at > 30 || K.src === "native-recorder")) {
+      K.m = {t: "native-recorder", ticker: "native-recorder", close,
+        strike: +tick.strike || S.strike,
+        yb: +tick.yb || null, ya: +tick.ya || null,
+        nb: +tick.nb || null, na: +tick.na || null,
+        ybs: null, yas: null, nbs: null, nas: null};
+      K.at = t; K.ok = true; K.err = ""; K.src = "native-recorder";
+      FEED.kalshi.route = "native-recorder";
+      try { exitTickCheck(); } catch (e) {}
+    }
+    dirty = true;
+    return true;
+  } catch (e) { feedMark("native", false, e); return false; }
+};
+
 // ---------- live feed: WebSocket with REST fallback ----------
 let ws = null, wsTimer = null, wsRetry = 0;
 function connect() {
@@ -2499,7 +2802,9 @@ function connect() {
   const old = ws; ws = null;
   if (old) { old.onopen = old.onmessage = old.onclose = old.onerror = null; try { old.close(); } catch (e) {} }
   let sock;
-  try { sock = new WebSocket("wss://ws-feed.exchange.coinbase.com"); } catch (e) { return scheduleReconnect(); }
+  FEED.coinbase.ws.attempts++; FEED.coinbase.ws.lastAt = Math.round(nowS());
+  FEED.coinbase.ws.state = "connecting";
+  try { sock = new WebSocket("wss://ws-feed.exchange.coinbase.com"); } catch (e) { feedMark("ws", false, e); return scheduleReconnect(); }
   ws = sock;
   sock.onopen = () => {
     if (ws !== sock) return;
@@ -2508,11 +2813,14 @@ function connect() {
   };
   sock.onmessage = (ev) => {
     if (ws !== sock) return;
-    try { const m = JSON.parse(ev.data); if (m.type === "ticker" && m.price) { S.wsOk = true; S.cbErr = ""; DBG.wsErr = ""; onPrice(parseFloat(m.price)); } else if (m.type === "match") onMatch(m); else if (m.type === "error") { DBG.wsErr = m.message || "Coinbase WS error"; logErr("coinbase-ws", DBG.wsErr); } } catch (e) { logErr("coinbase-ws-message", e); }
+    try { const m = JSON.parse(ev.data); if (m.type === "ticker" && m.price) { S.wsOk = true; S.cbErr = ""; DBG.wsErr = ""; S.priceSource = "coinbase-ws"; feedMark("ws", true); onPrice(parseFloat(m.price)); noteFirstPrice("coinbase-ws"); } else if (m.type === "match") onMatch(m); else if (m.type === "error") { DBG.wsErr = m.message || "Coinbase WS error"; feedMark("ws", false, DBG.wsErr); logErr("coinbase-ws", DBG.wsErr); } } catch (e) { logErr("coinbase-ws-message", e); }
   };
-  sock.onclose = sock.onerror = () => {
+  sock.onclose = sock.onerror = (ev) => {
     if (ws !== sock) return;
-    S.wsOk = false; ws = null; scheduleReconnect();
+    S.wsOk = false; ws = null;
+    feedMark("ws", false, "websocket closed/error" + (ev && ev.code ? " code " + ev.code : "") + " (origin " + location.origin + ")");
+    if (!S.price) { try { window.__lpBoot("coinbase ws failed", FEED.coinbase.ws.lastErr); } catch (e) {} }
+    scheduleReconnect();
   };
 }
 function scheduleReconnect() {
@@ -2523,10 +2831,11 @@ async function poll() {
   if (S.wsOk && nowS() - S.lastTickAt < 5) return;
   try {
     const r = await fetch("https://api.exchange.coinbase.com/products/BTC-USD/ticker");
-    if (!r.ok) throw new Error(window.__lpErr(r.status));
+    if (!r.ok) throw new Error(window.__lpErr(r.status, "Coinbase ticker"));
     const j = await r.json();
-    if (j.price) { onPrice(parseFloat(j.price)); S.cbErr = ""; }
-  } catch (e) { S.cbErr = e && e.message ? e.message : "Coinbase request blocked"; }
+    if (j.price) { S.priceSource = "coinbase-rest"; feedMark("rest", true); onPrice(parseFloat(j.price)); noteFirstPrice("coinbase-rest"); S.cbErr = ""; }
+    else throw new Error("Coinbase ticker returned no price");
+  } catch (e) { S.cbErr = e && e.message ? e.message : "Coinbase request blocked"; feedMark("rest", false, S.cbErr); }
 }
 const HIST = new Map();
 async function loadHistCandle(close) {
@@ -2592,11 +2901,37 @@ async function loadCandles() {
 
 // ---------- windows, model, settlement ----------
 const HDB = {db: null};
-(function () { try { const r = indexedDB.open("btc15_hist", 1); r.onupgradeneeded = () => r.result.createObjectStore("windows", {keyPath: "close"}); r.onsuccess = () => { HDB.db = r.result; loadHist(); }; } catch (e) {} })();
+(function () { try { const r = indexedDB.open("btc15_hist", 1);
+  r.onupgradeneeded = () => { try { r.result.createObjectStore("windows", {keyPath: "close"}); } catch (e) {} };
+  r.onsuccess = () => { HDB.db = r.result; loadHist();
+    // Persist any device-file rows restored before IDB was ready.
+    try { const tx = HDB.db.transaction("windows", "readwrite"), st = tx.objectStore("windows");
+      (WH2.rows || []).forEach(w => { try { st.put(w); } catch (e) {} }); } catch (e) {} };
+  r.onerror = r.onblocked = () => { logErr("hist-idb", "IndexedDB unavailable/blocked — device-file restore still merges in memory"); };
+} catch (e) { logErr("hist-idb", e); } })();
 function histSave(row) { try { if (HDB.db) HDB.db.transaction("windows", "readwrite").objectStore("windows").put(row); WH2.rows = WH2.rows.filter((x) => x.close !== row.close); WH2.rows.push(row); histRecompute(); histStatus(); if (window.__lpNativeWindowsChanged) window.__lpNativeWindowsChanged(); } catch (e) {} }
 // saved windows feed the model: blended volatility plus a small prior from past outcomes
 const WH2 = {rows: [], by: new Map(), n: 0, sig: null, pUp: 0.5, pAfterUp: null, pAfterDn: null};
-function loadHist() { try { const rq = HDB.db.transaction("windows").objectStore("windows").getAll(); rq.onsuccess = () => { WH2.rows = rq.result || []; histRecompute(); histStatus(); try { scheduleGraphEventBackfill(); } catch (e) {} }; } catch (e) {} }
+function loadHist() { try { const rq = HDB.db.transaction("windows").objectStore("windows").getAll();
+  rq.onsuccess = () => {
+    // v73 race fix: getAll snapshot must MERGE with rows already restored
+    // from the device file, never clobber them (fresh profile: device 370,
+    // app showed 0 because empty IDB result overwrote restored rows).
+    const byClose = new Map();
+    for (const w of (rq.result || [])) if (w && +w.close > 0) byClose.set(+w.close, w);
+    for (const w of (WH2.rows || [])) {
+      if (!w || !(+w.close > 0)) continue;
+      const cur = byClose.get(+w.close);
+      if (!cur || (typeof windowCompleteness === "function" &&
+          windowCompleteness(w) > windowCompleteness(cur))) byClose.set(+w.close, w);
+    }
+    WH2.rows = [...byClose.values()].sort((a, b) => a.close - b.close);
+    histRecompute(); histStatus();
+    try { scheduleGraphEventBackfill(); } catch (e) {}
+    try { if (window.__lpNativeWindowsChanged) window.__lpNativeWindowsChanged(); } catch (e) {}
+  };
+  rq.onerror = () => logErr("hist-idb", "IndexedDB read failed — keeping in-memory windows");
+} catch (e) {} }
 function histRecompute() {
   const rs = WH2.rows.filter((x) => x.strike > 0 && x.end > 0 && x.strikeSrc !== "live").sort((a, b) => a.close - b.close).slice(-2000);
   WH2.n = rs.length; WH2.by = new Map(rs.map((x) => [x.close, x])); WH2.sig = null; WH2.pAfterUp = WH2.pAfterDn = null; WH2.pUp = 0.5;
@@ -4164,7 +4499,9 @@ function scheduleGraphEventBackfill() {
 }
 function geAllSavedEvents() {
   const out = [];
-  for (const w of (WH2.rows || [])) if (Array.isArray(w.events)) out.push(...w.events);
+  for (const w of (WH2.rows || [])) if (Array.isArray(w.events))
+    for (const e of w.events) out.push(Object.assign({}, e,
+      {_src: w.source || "tablet-recorded"}));
   return out;
 }
 function renderGraphEvents(now) {
@@ -5475,14 +5812,21 @@ window.__lpDynCandles = {stats: dynCandleStats,
 // ---------- Candle DNA matcher runtime (v70, shadow only) ----------
 const DNA_KEY = "btc15_dna_v1";
 let DNA = {snaps: [], graded: [], live: null, lastRun: 0, lastRender: 0,
-  lastBucket: null, templatesAt: 0, templates: [], err: ""};
+  lastBucket: null, templatesAt: 0, templates: [], err: "",
+  sandbox: {on: false, segs: null, sel: 0, swapArm: null, name: ""},
+  scenarios: [], sbGraded: []};
 try {
   const d = JSON.parse(localStorage.getItem(DNA_KEY) || "null");
-  if (d && Array.isArray(d.snaps)) { DNA.snaps = d.snaps.slice(-320); DNA.graded = (d.graded || []).slice(-640); }
+  if (d && Array.isArray(d.snaps)) { DNA.snaps = d.snaps.slice(-320);
+    DNA.graded = (d.graded || []).slice(-640);
+    DNA.scenarios = (d.scenarios || []).slice(-50);
+    DNA.sbGraded = (d.sbGraded || []).slice(-200); }
 } catch (e) {}
 function dnaSave() {
   try { localStorage.setItem(DNA_KEY, JSON.stringify(
-    {snaps: DNA.snaps.slice(-320), graded: DNA.graded.slice(-640)})); } catch (e) {}
+    {snaps: DNA.snaps.slice(-320), graded: DNA.graded.slice(-640),
+     scenarios: DNA.scenarios.slice(-50),
+     sbGraded: DNA.sbGraded.slice(-200)})); } catch (e) {}
 }
 function dnaTemplates(now) {
   if (now - DNA.templatesAt < 120 && DNA.templates.length) return DNA.templates;
@@ -5498,7 +5842,8 @@ function dnaTemplates(now) {
     return {close: +w.close, dna: lpDnaFromPath(w.path, +w.strike, tags),
       up: end >= +w.strike,
       endVsStrikeBps: end > 0 ? +((end / +w.strike - 1) * 10000).toFixed(1) : null,
-      quoteUp: lpQuoteUpFrac(w.quote_up)};
+      quoteUp: lpQuoteUpFrac(w.quote_up),
+      source: w.source || "tablet-recorded"};
   });
   return DNA.templates;
 }
@@ -5541,7 +5886,7 @@ function dnaLiveDna(now) {
 function dnaCompute(now) {
   const {actual, forecast, dynamic, elapsed} = dnaLiveDna(now);
   const templates = dnaTemplates(now);
-  const match = lpDnaMatch(actual, templates, Math.max(1, elapsed), 25);
+  const match = lpDnaMatch(actual, templates, Math.max(1, elapsed), 25, S.open);
   const vsForecast = lpDnaPrefix(actual, forecast, elapsed);
   const vsDynamic = lpDnaPrefix(actual, dynamic, elapsed);
   const swap = lpDnaSwap(actual, forecast, match.top.length ? match.top : templates, elapsed);
@@ -5586,6 +5931,13 @@ function dnaGradeAll() {
     if (g) { DNA.graded.push(g); snap.graded = true; changed = true; }
   }
   DNA.graded = DNA.graded.slice(-640);
+  for (const sc of DNA.scenarios) {
+    if (sc.graded || sc.open == null || sc.open >= S.open) continue;
+    const row = (WH2.rows || []).find(w => +w.close === sc.open + 900);
+    const g = row ? lpDnaSandboxGrade(sc, row) : null;
+    if (g) { DNA.sbGraded.push(g); sc.graded = true; changed = true; }
+  }
+  DNA.sbGraded = DNA.sbGraded.slice(-200);
   if (changed) dnaSave();
 }
 function dnaTrack(m, now) {
@@ -5643,6 +5995,12 @@ window.__lpDnaRestore = function (data) {
     const k = g.open + ":" + g.left;
     if (!gseen.has(k)) { DNA.graded.push(g); gseen.add(k); n++; }
   }
+  const scSeen = new Set(DNA.scenarios.map(x => x.name + ":" + x.at));
+  for (const sc of (data.scenarios || [])) {
+    const k = sc.name + ":" + sc.at;
+    if (!scSeen.has(k)) { DNA.scenarios.push(sc); scSeen.add(k); n++; }
+  }
+  DNA.sbGraded = DNA.sbGraded.concat(data.sbGraded || []).slice(-200);
   DNA.snaps = DNA.snaps.slice(-320); DNA.graded = DNA.graded.slice(-640);
   try { if (dnaRepairGraded()) n++; } catch (e) {}
   if (n) dnaSave();
@@ -5650,8 +6008,371 @@ window.__lpDnaRestore = function (data) {
 };
 window.__lpDna = {status: dnaStatus, live: () => DNA.live,
   stats: () => lpDnaStats(DNA.graded)};
+function dnaSandboxEvalNow() {
+  const sb = DNA.sandbox, live = DNA.live;
+  if (!sb.segs || !live) return null;
+  return lpDnaSandboxEval(sb.segs, live.actual, live.forecast,
+    live.dynamic, dnaTemplates(nowS()), live.elapsed, S.open);
+}
+function dnaSandboxHtml(live) {
+  const sb = DNA.sandbox;
+  let h = '<div class="dna-sandbox"><div class="tiny" style="margin-top:10px">' +
+    '<b>DNA Clone Scanner</b> <span class="chip">SANDBOX · shadow</span> ' +
+    '<button type="button" class="btn2" data-sb="toggle">' +
+    (sb.on ? "Close scanner" : "Open clone scanner") + '</button></div>';
+  if (!sb.on) {
+    return h + '<div class="tiny">Change segments around and see stability, ' +
+      'template matches and predicted completion live. Never trades or ' +
+      'counts toward the DNA gate.</div></div>';
+  }
+  if (!sb.segs) sb.segs = (live.actual || []).map(s => s ? Object.assign({}, s) : null);
+  while (sb.segs.length < 15) sb.segs.push(null);
+  const ev = dnaSandboxEvalNow();
+  const clone = lpDnaCloneMatch(live.actual || [], sb.segs, live.elapsed);
+  const pix = (seg) => {
+    const p = lpDnaClonePattern(seg);
+    return '<span class="dna-clone-pix" aria-hidden="true">' +
+      p.bars.map(v => '<i style="height:' + (3 + v * 4) + 'px"></i>').join("") +
+      '</span>';
+  };
+  const stripLabel = (s, i, score) =>
+    '<span class="dna-clone-lab">#' + (i + 1) + ' ' +
+    escapeHtml(s ? lpDnaSegLabel(s) : "empty") +
+    (score != null ? ' · ' + score + '%' : '') + '</span>';
+  const actualStrip = (s, i) =>
+    '<div class="dna-clone-strip dna-clone-actual' +
+    (sb.sel === i ? " dna-clone-selrow" : "") + '">' + pix(s) +
+    stripLabel(s, i, clone.segs[i] ? clone.segs[i].score : null) + '</div>';
+  const sbStrip = (s, i) => {
+    const sel = sb.sel === i;
+    return '<div class="dna-clone-row' + (sel ? " dna-clone-selrow" : "") + '">' +
+      (sel ? '<button type="button" class="dna-clone-cycle" data-sb-cycle="-1" ' +
+        'aria-label="previous variant for segment ' + (i + 1) + '">‹</button>'
+        : '<span class="dna-clone-cycle dna-clone-cycle-off"></span>') +
+      '<button type="button" draggable="true" data-sb-seg="' + i +
+      '" class="dna-clone-strip dna-clone-sb' +
+      (sel ? " dna-clone-selected" : "") +
+      (sb.swapArm === i ? " dna-sb-arm" : "") +
+      '" aria-label="sandbox segment ' + (i + 1) + ' ' +
+      escapeHtml(s ? lpDnaSegLabel(s) : "empty") +
+      '. Tap to edit, drag to reorder">' + pix(s) +
+      stripLabel(s, i, null) + '</button>' +
+      (sel ? '<button type="button" class="dna-clone-cycle" data-sb-cycle="1" ' +
+        'aria-label="next variant for segment ' + (i + 1) + '">›</button>'
+        : '<span class="dna-clone-cycle dna-clone-cycle-off"></span>') +
+      '</div>';
+  };
+  const arrow = (i) => {
+    const st = clone.states[i] || "missing";
+    const sym = st === "matched" ? "➜" : st === "partial" ? "➔"
+      : st === "mismatch" ? "✕" : "·";
+    return '<div class="dna-clone-arrow dna-clone-' + st +
+      (sb.sel === i ? " dna-clone-selrow" : "") +
+      '" title="segment ' + (i + 1) + ' ' + st + '">' + sym + '</div>';
+  };
+  const idx15 = Array.from({length: 15}, (_, i) => i);
+  h += '<div class="dna-clone" id="dnaCloneScanner">' +
+    '<div class="dna-clone-main">' +
+    '<div class="dna-clone-col"><div class="dna-clone-head">COMPONENTS · ACTUAL</div>' +
+    '<div class="dna-clone-strips">' +
+    idx15.map(i => actualStrip((live.actual || [])[i], i)).join("") +
+    '</div></div>' +
+    '<div class="dna-clone-arrows" aria-hidden="true">' +
+    '<div class="dna-clone-head dna-clone-head-blank">·</div>' +
+    idx15.map(arrow).join("") + '</div>' +
+    '<div class="dna-clone-col"><div class="dna-clone-head">COMPONENTS · SANDBOX</div>' +
+    '<div class="dna-clone-strips">' +
+    idx15.map(i => sbStrip(sb.segs[i], i)).join("") +
+    '</div></div></div>' +
+    '<aside class="dna-clone-panel"><div class="dna-clone-match">' +
+    (clone.clonePct != null && clone.clonePct >= 65 ? "✓ " : "") +
+    'CLONE MATCH</div>' +
+    '<div class="dna-clone-pct">' +
+    (clone.clonePct != null ? clone.clonePct + '%' : '—') + '</div>' +
+    '<div class="tiny">' + clone.matched + ' matched · ' + clone.partial +
+    ' partial · ' + clone.mismatch + ' mismatch · ' + clone.compared +
+    ' compared</div>' +
+    (ev ? '<div class="dna-clone-stat"><span>Predicted</span><b>' +
+      (ev.predUp != null ? 'UP ' + ev.predUp + '%' : '—') + '</b><small>' +
+      (ev.endBps != null && S.strike > 0
+        ? 'end ~' + fmt$(S.strike * (1 + ev.endBps / 10000), 0) : 'needs templates') +
+      '</small></div>' +
+      '<div class="dna-clone-stat"><span>Vs preserved / dynamic</span><b>' +
+      (ev.vsPreserved.stability != null ? ev.vsPreserved.stability + '%' : '—') +
+      ' / ' + (ev.vsDynamic.stability != null ? ev.vsDynamic.stability + '%' : '—') +
+      '</b></div>' +
+      '<div class="dna-clone-stat"><span>Best swap</span><b>' +
+      (ev.swapGain != null ? '+' + ev.swapGain + '% stability' : '—') +
+      '</b></div>' +
+      '<div class="dna-clone-stat"><span>Templates</span><b>' +
+      ev.match.top.length + ' of ' + ev.match.scanned + '</b><small>' +
+      ev.match.sources.recorded + ' recorded · ' + ev.match.sources.hist +
+      ' kalshi-history</small></div>' : '') +
+    '<div class="tiny">‹ › cycles the selected strip variant · drag strips ' +
+    'to reorder · tap a strip to edit below. Shadow only.</div>' +
+    '</aside></div>';
+  const cur = lpDnaSandboxClassify(sb.segs[sb.sel]);
+  const segCtl = (label, action, val, opts) =>
+    '<div class="dna-sb-ctl"><span>' + label + '</span>' +
+    '<div class="dna-sb-segctl" role="group" aria-label="' + label + '">' +
+    opts.map(([v, t]) => '<button type="button" data-sb-set="' + action +
+      '" data-sb-val="' + v + '"' +
+      (String(val) === String(v) ? ' class="on" aria-pressed="true"' : "") +
+      '>' + t + '</button>').join("") + '</div></div>';
+  h += '<div class="tiny"><b>Segment ' + (sb.sel + 1) + '</b> · ' +
+    escapeHtml(sb.segs[sb.sel] ? lpDnaSegLabel(sb.segs[sb.sel]) : "empty") +
+    (sb.swapArm != null ? ' · tap another segment to swap with #' +
+      (sb.swapArm + 1) : "") + '</div>' +
+    '<div class="tiny">Drag segments to reorder (touch, pen or mouse) · tap a segment to edit it below.</div>' +
+    '<div class="dna-sb-sheet" id="dnaSbSheet">' +
+    segCtl("Direction", "dir", cur.dir, [[1, "Up"], [-1, "Down"], [0, "Flat"]]) +
+    segCtl("Body", "bodySize", cur.bodySize,
+      [["small", "Small"], ["medium", "Medium"], ["large", "Large"]]) +
+    segCtl("Wick", "wickSize", cur.wickSize,
+      [["small", "Small"], ["large", "Large"]]) +
+    segCtl("Strike", "strikePos", cur.strikePos,
+      [["above", "Above"], ["near", "Near"], ["below", "Below"]]) +
+    segCtl("Context", "tag", (cur.tags || [])[0] || "",
+      [["", "None"], ["aggressive-buying", "Aggr. buying"],
+       ["aggressive-selling", "Aggr. selling"], ["thin-book", "Thin book"],
+       ["news", "News"]]) + '</div>' +
+    '<div style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0">' +
+    '<button type="button" class="btn2 dna-sb-big" data-sb="undo"' +
+    ((sb.undo || []).length ? "" : " disabled") + '>↩ Undo</button>' +
+    '<button type="button" class="btn2 dna-sb-big" data-sb="redo"' +
+    ((sb.redo || []).length ? "" : " disabled") + '>↪ Redo</button>' +
+    '<button type="button" class="btn2" data-sb="swap">Swap with…</button>' +
+    '<button type="button" class="btn2" data-sb="left">◀ Move</button>' +
+    '<button type="button" class="btn2" data-sb="right">Move ▶</button>' +
+    '<button type="button" class="btn2 dna-sb-big" data-sb="copyActual">Copy actual</button>' +
+    '<button type="button" class="btn2" data-sb="copyPreserved">Copy preserved</button>' +
+    '<button type="button" class="btn2" data-sb="copyDynamic">Copy dynamic</button>' +
+    '<button type="button" class="btn2 dna-sb-big" data-sb="random">Randomize</button>' +
+    '<button type="button" class="btn2" data-sb="clearFuture">Clear future</button>' +
+    '<button type="button" class="btn2 dna-sb-big" data-sb="reset">Reset</button></div>';
+  if (ev) {
+    const pct = (v) => v == null ? "—" : v + "%";
+    h += '<div class="tiles">' +
+      '<div class="tile"><span>Vs actual so far</span><b>' +
+        pct(ev.vsActual.stability) + '</b><small>' + ev.vsActual.compared +
+        ' segments compared</small></div>' +
+      '<div class="tile"><span>Vs preserved / dynamic</span><b>' +
+        pct(ev.vsPreserved.stability) + ' / ' + pct(ev.vsDynamic.stability) +
+        '</b><small>full 15 segments</small></div>' +
+      '<div class="tile"><span>Predicted completion</span><b>' +
+        (ev.predUp != null ? "UP " + ev.predUp + "%" : "—") +
+        '</b><small>' + (ev.endBps != null && S.strike > 0
+          ? "end ~" + fmt$(S.strike * (1 + ev.endBps / 10000), 0) +
+            " · range " + fmt$(S.strike * (1 + (ev.endLoBps || 0) / 10000), 0) +
+            "–" + fmt$(S.strike * (1 + (ev.endHiBps || 0) / 10000), 0)
+          : "needs templates") + '</small></div>' +
+      '<div class="tile"><span>Template matches</span><b>' +
+        ev.match.top.length + ' of ' + ev.match.scanned +
+        '</b><small>' + ev.match.sources.recorded + ' recorded · ' +
+        ev.match.sources.hist + ' kalshi-history</small></div></div>' +
+      '<div class="tiny">Layers vs actual: ' +
+        Object.keys(ev.layers).map(k => k + " " + ev.layers[k] + "%").join(" · ") +
+        (ev.swapGain != null ? ' · best swap +' + ev.swapGain +
+          '% stability' : "") + '</div>';
+  }
+  h += '<div style="display:flex;flex-wrap:wrap;gap:6px;margin:8px 0">' +
+    '<input id="sbName" class="field" placeholder="Scenario name" value="' +
+    escapeHtml(sb.name || "") + '" aria-label="Scenario name">' +
+    '<button type="button" class="btn2" data-sb="save">Save scenario</button></div>';
+  if (DNA.scenarios.length) {
+    h += '<div class="tiny"><b>Saved scenarios</b> (manual-sandbox, excluded ' +
+      'from DNA gate/stats)</div>' + DNA.scenarios.map((sc, i) => {
+        const g = DNA.sbGraded.find(x => x.name === sc.name && x.at === sc.at);
+        return '<div class="tiny">' + escapeHtml(sc.name) + ' · UP ' +
+          sc.predUp + '% · ' + new Date(sc.at).toLocaleString() +
+          (g ? ' · graded ' + (g.hit ? "hit ✓" : "miss ✗") +
+            ' (manual-sandbox)' : ' · grades at window close') +
+          ' <button type="button" class="btn2" data-sb-load="' + i +
+          '">Load</button> <button type="button" class="btn2" data-sb-del="' +
+          i + '">Delete</button></div>';
+      }).join("");
+  }
+  return h + '</div>';
+}
+function dnaSandboxPushHistory() {
+  const sb = DNA.sandbox;
+  sb.undo = sb.undo || []; sb.redo = [];
+  sb.undo.push(JSON.stringify(sb.segs || []));
+  if (sb.undo.length > 50) sb.undo.shift();
+}
+function dnaSandboxAction(action, arg) {
+  const sb = DNA.sandbox, live = DNA.live;
+  if (!sb.segs) sb.segs = new Array(15).fill(null);
+  if (action === "undo" || action === "redo") {
+    const from = action === "undo" ? (sb.undo || []) : (sb.redo || []);
+    const to = action === "undo" ? (sb.redo = sb.redo || []) : (sb.undo = sb.undo || []);
+    if (from.length) { to.push(JSON.stringify(sb.segs)); sb.segs = JSON.parse(from.pop()); }
+  } else if (action === "toggle") sb.on = !sb.on;
+  else if (["swap","save","del"].includes(action)) { /* no history */ }
+  else dnaSandboxPushHistory();
+  if (action === "toggle") {}
+  else if (action === "swap") sb.swapArm = sb.sel;
+  else if (action === "left" && sb.sel > 0) {
+    sb.segs = lpDnaSandboxMove(sb.segs, sb.sel, sb.sel - 1); sb.sel--;
+  } else if (action === "right" && sb.sel < 14) {
+    sb.segs = lpDnaSandboxMove(sb.segs, sb.sel, sb.sel + 1); sb.sel++;
+  } else if (action === "copyActual")
+    sb.segs = (live.actual || []).map(s => s ? Object.assign({}, s) : null);
+  else if (action === "copyPreserved")
+    sb.segs = (live.forecast || []).map(s => s ? Object.assign({}, s) : null);
+  else if (action === "copyDynamic")
+    sb.segs = (live.dynamic || []).map(s => s ? Object.assign({}, s) : null);
+  else if (action === "random") sb.segs = lpDnaSandboxRandom();
+  else if (action === "clearFuture")
+    sb.segs = sb.segs.map((s, i) => i >= (live.elapsed || 0) ? null : s);
+  else if (action === "reset")
+    sb.segs = (live.actual || []).map(s => s ? Object.assign({}, s) : null);
+  else if (action === "save") {
+    const nameEl = $("#sbName");
+    const name = ((nameEl && nameEl.value) || sb.name || "").trim() ||
+      "Scenario " + (DNA.scenarios.length + 1);
+    const ev = dnaSandboxEvalNow();
+    DNA.scenarios.push({name, at: Date.now(), open: S.open,
+      segs: sb.segs, predUp: ev ? ev.predUp : null,
+      endBps: ev ? ev.endBps : null, label: "manual-sandbox"});
+    DNA.scenarios = DNA.scenarios.slice(-50);
+    dnaSave(); toast("Sandbox scenario saved: " + name +
+      " (manual-sandbox, excluded from DNA gate)");
+  } else if (action === "load") {
+    const sc = DNA.scenarios[+arg];
+    if (sc) { sb.segs = (sc.segs || []).map(s => s ? Object.assign({}, s) : null);
+      sb.name = sc.name; sb.on = true; }
+  } else if (action === "del") {
+    DNA.scenarios.splice(+arg, 1); dnaSave();
+  }
+  DNA.lastRender = 0;
+  renderDna(nowS());
+}
+function dnaSandboxWire(body) {
+  if (!body || body.dataset.sbWired) return;
+  body.dataset.sbWired = "1";
+  body.addEventListener("click", (e) => {
+    const cyc = e.target.closest("[data-sb-cycle]");
+    if (cyc) {
+      const sb = DNA.sandbox;
+      dnaSandboxPushHistory();
+      sb.segs = sb.segs.slice();
+      sb.segs[sb.sel] = lpDnaCloneCycle(sb.segs[sb.sel],
+        +cyc.dataset.sbCycle, sb.sel);
+      DNA.lastRender = 0; renderDna(nowS()); return;
+    }
+    const seg = e.target.closest("[data-sb-seg]");
+    if (seg) {
+      const i = +seg.dataset.sbSeg, sb = DNA.sandbox;
+      if (sb.swapArm != null && sb.swapArm !== i) {
+        dnaSandboxPushHistory();
+        sb.segs = lpDnaSandboxSwap(sb.segs, sb.swapArm, i);
+        sb.swapArm = null; sb.sel = i;
+      } else { sb.sel = i; sb.editor = true; }
+      DNA.lastRender = 0; renderDna(nowS()); return;
+    }
+    const load = e.target.closest("[data-sb-load]");
+    if (load) return dnaSandboxAction("load", load.dataset.sbLoad);
+    const del = e.target.closest("[data-sb-del]");
+    if (del) return dnaSandboxAction("del", del.dataset.sbDel);
+    const setBtn = e.target.closest("[data-sb-set]");
+    if (setBtn) {
+      const sb2 = DNA.sandbox, k = setBtn.dataset.sbSet, v = setBtn.dataset.sbVal;
+      const patch = k === "dir" ? {dir: +v}
+        : k === "tag" ? {tags: v ? [v] : []} : {[k]: v};
+      dnaSandboxPushHistory();
+      sb2.segs = lpDnaSandboxEdit(sb2.segs, sb2.sel, patch);
+      DNA.lastRender = 0; renderDna(nowS()); return;
+    }
+    const btn = e.target.closest("[data-sb]");
+    if (btn) dnaSandboxAction(btn.dataset.sb);
+  });
+  body.addEventListener("change", (e) => {
+    const ctl = e.target.closest("[data-sb-ctl]");
+    if (!ctl) return;
+    const sb = DNA.sandbox, k = ctl.dataset.sbCtl;
+    const patch = k === "dir" ? {dir: +ctl.value}
+      : k === "tag" ? {tags: ctl.value ? [ctl.value] : []}
+      : {[k]: ctl.value};
+    dnaSandboxPushHistory();
+    sb.segs = lpDnaSandboxEdit(sb.segs, sb.sel, patch);
+    DNA.lastRender = 0; renderDna(nowS());
+  });
+  // v75 unified pointer drag (touch/pen/mouse): ghost + scan-line +
+  // drop-target highlight; tap (no drag) still selects/opens editor.
+  let sbDrag = null;
+  body.addEventListener("pointerdown", (e) => {
+    const seg = e.target.closest("[data-sb-seg]");
+    if (!seg) return;
+    sbDrag = {from: +seg.dataset.sbSeg, x: e.clientX, y: e.clientY,
+      active: false, ghost: null, over: null, pointerId: e.pointerId};
+  });
+  body.addEventListener("pointermove", (e) => {
+    if (!sbDrag || e.pointerId !== sbDrag.pointerId) return;
+    if (!sbDrag.active &&
+        Math.hypot(e.clientX - sbDrag.x, e.clientY - sbDrag.y) < 10) return;
+    if (!sbDrag.active) {
+      sbDrag.active = true;
+      const src = body.querySelector('[data-sb-seg="' + sbDrag.from + '"]');
+      if (src) {
+        sbDrag.ghost = src.cloneNode(true);
+        sbDrag.ghost.className += " dna-sb-ghost";
+        document.body.appendChild(sbDrag.ghost);
+        src.classList.add("dna-sb-dragging");
+      }
+    }
+    e.preventDefault();
+    if (sbDrag.ghost) {
+      sbDrag.ghost.style.left = (e.clientX - 28) + "px";
+      sbDrag.ghost.style.top = (e.clientY - 28) + "px";
+    }
+    const under = document.elementFromPoint(e.clientX, e.clientY);
+    const seg = under && under.closest ? under.closest("[data-sb-seg]") : null;
+    body.querySelectorAll(".dna-sb-drop").forEach(el =>
+      el.classList.remove("dna-sb-drop"));
+    sbDrag.over = seg ? +seg.dataset.sbSeg : null;
+    if (seg) seg.classList.add("dna-sb-drop");
+  });
+  const sbDragEnd = (e) => {
+    if (!sbDrag || e.pointerId !== sbDrag.pointerId) return;
+    const d = sbDrag; sbDrag = null;
+    if (d.ghost) d.ghost.remove();
+    body.querySelectorAll(".dna-sb-drop,.dna-sb-dragging").forEach(el =>
+      el.classList.remove("dna-sb-drop", "dna-sb-dragging"));
+    if (d.active && d.over != null && d.over !== d.from) {
+      dnaSandboxPushHistory();
+      DNA.sandbox.segs = lpDnaSandboxMove(DNA.sandbox.segs, d.from, d.over);
+      DNA.sandbox.sel = d.over;
+      DNA.lastRender = 0; renderDna(nowS());
+    }
+  };
+  body.addEventListener("pointerup", sbDragEnd);
+  body.addEventListener("pointercancel", sbDragEnd);
+  body.addEventListener("dragstart", (e) => {
+    const seg = e.target.closest("[data-sb-seg]");
+    if (seg && e.dataTransfer)
+      e.dataTransfer.setData("text/plain", seg.dataset.sbSeg);
+  });
+  body.addEventListener("dragover", (e) => {
+    if (e.target.closest("[data-sb-seg]")) e.preventDefault();
+  });
+  body.addEventListener("drop", (e) => {
+    const seg = e.target.closest("[data-sb-seg]");
+    if (!seg || !e.dataTransfer) return;
+    e.preventDefault();
+    const from = +e.dataTransfer.getData("text/plain");
+    if (isFinite(from)) {
+      dnaSandboxPushHistory();
+      DNA.sandbox.segs = lpDnaSandboxMove(DNA.sandbox.segs, from,
+        +seg.dataset.sbSeg);
+      DNA.sandbox.sel = +seg.dataset.sbSeg;
+      DNA.lastRender = 0; renderDna(nowS());
+    }
+  });
+}
 function renderDna(now) {
   const body = $("#dnaBody"); if (!body) return;
+  if (document.activeElement && document.activeElement.id === "sbName") return;
   if (now - DNA.lastRender < 4) return;
   DNA.lastRender = now;
   const live = DNA.live;
@@ -5697,14 +6418,19 @@ function renderDna(now) {
     escapeHtml(val) + '</b>' + (note ? '<small>' + escapeHtml(note) + '</small>' : "") + '</div>';
   h += '<div class="tiles">' +
     tile("Forecast stability", vf.stability != null ? vf.stability + "%" : "—",
-      vf.compared + " segments compared · dynamic " +
+      vf.compared + " segment" + (vf.compared === 1 ? "" : "s") +
+      " compared · dynamic " +
       (live.vsDynamic.stability != null ? live.vsDynamic.stability + "%" : "—")) +
     tile("Best template matches", m.top.length + " of " + m.scanned,
-      live.templates + " saved-window templates scanned" + (m.thin ? " · thin data" : "")) +
+      m.scanned + " of " + live.templates + " templates scanned" +
+      (m.sources ? " · " + m.sources.recorded + " recorded · " +
+        m.sources.hist + " kalshi-history" : "") +
+      (m.thin ? " · thin data" : "")) +
     tile("Predicted completion", m.predUp != null ? "UP " + m.predUp + "%" : "—",
-      live.predEnd ? "end ~" + fmt$(live.predEnd, 0) + " (range " +
+      live.predEnd ? "end ~" + fmt$(live.predEnd, 0) + " · range " +
         fmt$(S.strike * (1 + (m.endLoBps || 0) / 10000), 0) + "–" +
-        fmt$(S.strike * (1 + (m.endHiBps || 0) / 10000), 0) + ", n=" + m.top.length + ")" : "needs templates") +
+        fmt$(S.strike * (1 + (m.endHiBps || 0) / 10000), 0) +
+        " · n=" + m.top.length : "needs templates") +
     tile("Top match outcome", m.top.length
       ? Math.round(m.top.filter(t => t.up).length / m.top.length * 100) + "% closed UP" : "—",
       m.top.length ? "best stability " + m.top[0].stability + "%" : "") +
@@ -5771,11 +6497,13 @@ function renderDna(now) {
       'against saved-window segments to see which candle shape the graph is actually doing.</div>',
       'Details');
   if (DNA.err) h += '<div class="tiny" style="color:var(--dn)">DNA error: ' + escapeHtml(DNA.err) + '</div>';
+  try { h += dnaSandboxHtml(live); } catch (e) {}
   body.innerHTML = h;
+  dnaSandboxWire(body);
 }
 
 /* lp-layout-pure:start — Graph Focus layout option (v70) */
-const LP_LAYOUT_MODES = ["balanced", "modules", "graph"];
+const LP_LAYOUT_MODES = ["balanced", "auto", "modules", "graph"];
 const LP_GF_SLIDES = {
   trade: ["callCard", "tellCard", "coachCard", "whaleCard"],
   prediction: ["forecasterCard", "localCard", "aiCard"],
@@ -5791,6 +6519,53 @@ function lpGfSlideForCard(id) {
     if (LP_GF_SLIDES[name].includes(id)) return name;
   return null;
 }
+// v72 Dynamic GUI plan (pure): form factor + density + auto layout from
+// viewport/device signals. Auto only applies when the user selects it.
+function lpGuiPlan(o) {
+  o = o || {};
+  const w = +o.w || 0, h = +o.h || 0;
+  const landscape = w >= h;
+  const split = !!o.split || (w < 640 && landscape); // phone portrait is phone, not split
+  const shortH = h > 0 && h < 640;
+  let form = "phone", autoLayout = "balanced", reason = "phone-size viewport";
+  if (split) { form = "split"; autoLayout = "graph";
+    reason = "split/narrow: sticky graph + slides + open-bets strip"; }
+  else if (w >= 1600) { form = "large"; autoLayout = "graph";
+    reason = "large screen: graph + wider slides"; }
+  else if (w >= 1100 && landscape) { form = "tablet-landscape";
+    autoLayout = "graph"; reason = "tablet landscape: graph + slides side by side"; }
+  else if (w >= 768) { form = landscape ? "tablet-landscape" : "tablet-portrait";
+    autoLayout = "graph";
+    reason = landscape ? "tablet landscape: graph + slides"
+                       : "tablet portrait: sticky graph, slides below"; }
+  // v77 scale-to-fit: design canvas 1280x800. Auto shrinks GUI in
+  // split/narrow/short viewports, grows slightly on large screens.
+  // Fit off = chosen scale only. Scale never below 0.78 so touch
+  // targets (min 40px in CSS) stay usable.
+  const guiMode = ["auto","compact","comfortable","large"].includes(o.guiScale)
+    ? o.guiScale : "auto";
+  const fit = o.guiFit !== false;
+  let scale = guiMode === "compact" ? 0.85 : guiMode === "large" ? 1.12 : 1;
+  if (guiMode === "auto" && fit && w > 0 && h > 0)
+    scale = split ? Math.min(w / 820, (h / 800) * 1.12)
+      : w < h ? w / 1000
+      : Math.min(w / 1280, (h / 800) * 1.12);
+  else if (fit && w > 0 && w < 760)
+    scale = Math.min(scale, Math.max(0.78, w / 900));
+  scale = Math.round(Math.max(0.78, Math.min(1.15, scale)) * 100) / 100;
+  const aspect = w > 0 && h > 0 ? Math.round(w / h * 100) / 100 : null;
+  const aspectKind = aspect == null ? "unknown" : aspect >= 2.1 ? "ultrawide"
+    : aspect >= 1.3 ? "wide" : aspect >= 0.85 ? "square" : "tall";
+  const lowPower = !!o.powerSave || (o.battery != null && o.battery < 25 && !o.charging)
+    || (o.thermal != null && o.thermal >= 3)
+    || (o.refresh != null && o.refresh > 0 && o.refresh < 50);
+  return {form, landscape, split, shortH, scale, guiMode, fit, aspect, aspectKind,
+    density: split || shortH || w < 640 ? "compact" : w >= 1600 ? "roomy" : "normal",
+    chartH: split ? 300 : shortH ? 320 : landscape ? 460 : 400,
+    autoLayout, reason, reducedAnim: lowPower,
+    why: reason + (lowPower ? " · reduced animation (battery/thermal/refresh)" : "")};
+}
+if (typeof window !== "undefined") window.__lpGuiPlan = lpGuiPlan;
 /* lp-layout-pure:end */
 
 // ---------- Graph Focus layout (v70, option — default stays Balanced) ----------
@@ -5825,6 +6600,7 @@ function gfEnsureDom() {
       '<button type="button" class="btn-sec" data-go="settings">Settings / Readiness / Guides / Dev Link / Claude</button>' +
       '<button type="button" class="btn-sec" data-go="plugins">Plugins / Recorder</button></div>';
     side.appendChild(card);
+    if (window.__lpRegisterModule) window.__lpRegisterModule(card);
   }
   const view = $("#view-trade");
   if (view && !$("#gfOpenBets")) {
@@ -5844,9 +6620,77 @@ function gfEnsureDom() {
   }
   return true;
 }
+function lpDeviceInfo() {
+  const nat = window.__lpNativeDevice || {};
+  const vv = window.visualViewport;
+  const conn = navigator.connection || {};
+  const scr = window.screen || {};
+  const dw = Math.round((vv && vv.width) || window.innerWidth || scr.width || 0);
+  const dh = Math.round((vv && vv.height) || window.innerHeight || scr.height || 0);
+  return Object.assign({
+    w: dw, h: dh,
+    dpr: window.devicePixelRatio || 1,
+    orientation: window.innerWidth >= window.innerHeight ? "landscape" : "portrait",
+    split: window.innerWidth < 640,
+    cores: navigator.hardwareConcurrency || null,
+    deviceMemoryGb: navigator.deviceMemory || null,
+    network: conn.effectiveType || conn.type || null,
+    userAgent: navigator.userAgent,
+    battery: window.__lpBatteryPct != null ? window.__lpBatteryPct : null,
+    charging: window.__lpCharging != null ? window.__lpCharging : null,
+  }, nat, {w: dw || nat.screenW || 0, h: dh || nat.screenH || 0});
+}
+window.__lpDeviceInfo = lpDeviceInfo;
+if (navigator.getBattery) navigator.getBattery().then(b => {
+  const upd = () => { window.__lpBatteryPct = Math.round(b.level * 100);
+    window.__lpCharging = !!b.charging; };
+  upd(); b.addEventListener("levelchange", upd);
+  b.addEventListener("chargingchange", upd);
+}).catch(() => {});
+let lpGuiResizeT = null;
+function lpGuiOnResize() {
+  clearTimeout(lpGuiResizeT);
+  lpGuiResizeT = setTimeout(() => { try { applyLayout(); } catch (e) {} }, 150);
+}
+window.addEventListener("resize", lpGuiOnResize);
+window.addEventListener("orientationchange", lpGuiOnResize);
+if (window.visualViewport)
+  window.visualViewport.addEventListener("resize", lpGuiOnResize);
 function applyLayout() {
-  const mode = lpLayoutModeValid(ST.layoutMode);
-  ST.layoutMode = mode;
+  const chosen = lpLayoutModeValid(ST.layoutMode);
+  ST.layoutMode = chosen;
+  const dev = lpDeviceInfo();
+  const plan = lpGuiPlan({w: dev.w, h: dev.h, split: dev.multiWindow || dev.split,
+    battery: dev.battery != null ? dev.battery : dev.batteryLevel,
+    charging: dev.charging, powerSave: dev.powerSave,
+    thermal: dev.thermalStatus, refresh: dev.refreshRate,
+    guiScale: ST.guiScale, guiFit: ST.guiFit});
+  const mode = chosen === "auto" ? plan.autoLayout : chosen;
+  window.__lpGuiPlanNow = Object.assign({}, plan, {chosen, resolved: mode});
+  document.body.dataset.guiForm = plan.form;
+  document.body.dataset.guiDensity = plan.density;
+  document.body.classList.toggle("lp-reduced-anim", plan.reducedAnim);
+  document.body.classList.toggle("lp-short-h", plan.shortH);
+  document.documentElement.style.setProperty("--lp-chart-h", plan.chartH + "px");
+  document.documentElement.style.setProperty("--lp-gui-scale", String(plan.scale));
+  document.documentElement.style.fontSize = Math.round(16 * plan.scale * 10) / 10 + "px";
+  document.body.dataset.guiScale = plan.guiMode;
+  document.body.dataset.aspect = plan.aspectKind;
+  const dt = $("#lpDeviceTile");
+  if (dt) dt.textContent = "Device/screen: " +
+    (dev.model ? dev.manufacturer + " " + dev.model + " · Android " +
+      dev.androidRelease + " · " : "") +
+    dev.w + "×" + dev.h + " @" + (dev.dpr || 1) + "x · " + dev.orientation +
+    (dev.multiWindow || dev.split ? " · split-screen" : "") +
+    (dev.refreshRate ? " · " + dev.refreshRate + "Hz" : "") +
+    ((dev.batteryLevel != null && dev.batteryLevel >= 0) || dev.battery != null
+      ? " · battery " + (dev.batteryLevel >= 0 ? dev.batteryLevel : dev.battery) +
+        "%" + (dev.charging ? " charging" : "") : "") +
+    (dev.network ? " · " + dev.network : "") +
+    " · layout " + chosen + (chosen === "auto" ? " → " + mode : "") +
+    " · GUI scale " + plan.scale + " (" + plan.guiMode +
+    (plan.fit ? ", fit-to-screen" : "") + ", " + plan.aspectKind + ")" +
+    " (" + plan.why + ")";
   const slide = lpGfSlideValid(ST.gfSlide);
   ST.gfSlide = slide;
   document.body.dataset.layout = mode;
@@ -5859,18 +6703,23 @@ function applyLayout() {
     b.setAttribute("aria-selected", on ? "true" : "false");
   });
   document.querySelectorAll("#sidePanel > .card").forEach(card => {
+    if (window.__lpRegisterModule) window.__lpRegisterModule(card);
     const cardSlide = lpGfSlideForCard(card.id);
     card.dataset.gfSlide = cardSlide || "";
     card.classList.toggle("gf-hidden",
       mode === "graph" && cardSlide !== slide);
   });
   const sel = $("#s_layoutMode");
-  if (sel && sel.value !== mode) sel.value = mode;
-  try { window.dispatchEvent(new Event("resize")); } catch (e) {}
+  if (sel && sel.value !== chosen) sel.value = chosen;
+  const sig = mode + "|" + plan.form + "|" + plan.density + "|" + slide;
+  if (window.__lpGuiSig !== sig) {
+    window.__lpGuiSig = sig;
+    try { window.dispatchEvent(new Event("resize")); } catch (e) {}
+  }
 }
 window.__lpApplyLayout = applyLayout;
 function gfRender(m, now) {
-  if (lpLayoutModeValid(ST.layoutMode) !== "graph") return;
+  if (!window.__lpGuiPlanNow || window.__lpGuiPlanNow.resolved !== "graph") return;
   if (now - gfLastRender < 2) return;
   gfLastRender = now;
   if (!gfEnsureDom()) return;
@@ -6348,7 +7197,12 @@ function autoTrade(m, now) {
     if (c) { c.traded = true; udSave(); } }
 }
 function syncAutoUI() {
-  const t = $("#autoOn"); if (t && t.checked !== !!ST.auto) t.checked = !!ST.auto;
+  const t = $("#autoOn");
+  if (t) { if (t.checked !== !!ST.auto) t.checked = !!ST.auto;
+    t.setAttribute("aria-checked", !!ST.auto); }
+  const sub = $("#autoSub");
+  if (sub && !ST.auto && !/^Off/.test(sub.textContent || ""))
+    sub.textContent = "Off · turn on to paper-trade the signals";
   const d = $("#stAtDot"), x = $("#stAtTxt");
   if (d) d.className = "st-dot " + (ST.auto ? "ok" : "");
   if (x) x.textContent = ST.auto ? "Active" : "Off";
@@ -6860,19 +7714,38 @@ function sendWebhook(content, dryRun) {
 
 /* Multi-tab leader lease: only one tab may auto-trade or mirror to Kalshi LIVE */
 window.__lpTabId = Math.random().toString(36).slice(2);
-window.__lpIsLeader = function(){
+// v72 leader lease: a synthetic leader-throttle 429 used to poison the
+// Kalshi poll backoff for 15-60s (quote age 36s on tablet). Fixes:
+// native foreground app claims leadership (single WebView; an old lease
+// is a dead previous instance), web lease expires in 4s with 2s
+// heartbeat, resume/focus re-claims + force-refreshes quotes, and
+// local throttles never set server backoff (see loadKalshi).
+window.__lpLeaderState = {leader: true, holderAgeS: 0, native: false};
+window.__lpIsLeader = function(claim){
   if(window.__lpDead)return false;
   try{
     const key="livepred_tab_lease", now=Date.now();
     const cur=JSON.parse(localStorage.getItem(key)||"null");
-    if(!cur || cur.id===window.__lpTabId || now-cur.t>6000){
+    const native = !!(window.__lpNative && window.__lpNative.native);
+    const mine = !cur || cur.id===window.__lpTabId;
+    const stale = !cur || now-cur.t>4000;
+    if(mine || stale || (native && !document.hidden) || claim){
+      if(!mine && !(native && !document.hidden) && !claim && !stale) return false;
       localStorage.setItem(key,JSON.stringify({id:window.__lpTabId,t:now}));
+      window.__lpLeaderState = {leader: true, holderAgeS: 0, native};
       return true;
     }
+    window.__lpLeaderState = {leader: false,
+      holderAgeS: Math.max(0, Math.round((now-cur.t)/1000)), native};
     return false;
   }catch(e){return true;}
 };
-setInterval(()=>{window.__lpIsLeader();},3000);
+setInterval(()=>{window.__lpIsLeader();},2000);
+document.addEventListener("visibilitychange",()=>{
+  if(!document.hidden){ window.__lpIsLeader(true);
+    try{ lastKalshiAt = 0; loadKalshi(true); }catch(e){} }});
+window.addEventListener("pageshow",()=>{ window.__lpIsLeader(true); });
+window.addEventListener("focus",()=>{ window.__lpIsLeader(); });
 let KN = {configured: false, killed: true, route: "worker"};
 async function knRefresh() {
   try { if (window.__lpKalshi) KN = await window.__lpKalshi.state(); } catch (e) {}
@@ -7025,6 +7898,21 @@ function ui(now) {
   $("#stKsTxt").textContent = kf ? "Synced" : kmode === "off" ? "Off" : kmode === "required" ? "Required offline" : "Optional offline";
   $("#stAtDot").className = "st-dot " + (ST.auto ? "ok" : "");
   $("#stAtTxt").textContent = ST.auto ? "Active" : "Off";
+  syncAutoUI();
+  try {
+    const fs = lpFeedState({bootAgeS: (Date.now() - LP_BOOT_AT) / 1000,
+      price: S.price, cbAgeS: S.lastTickAt ? now - S.lastTickAt : null,
+      cbErr: S.cbErr || DBG.wsErr || "", kalshiMode: kmode,
+      kalshiAt: K.at || null, kalshiAgeS: K.at ? now - K.at : null,
+      kalshiErr: K.err || ""});
+    const fb = $("#feedBanner");
+    if (fb) { fb.hidden = !fs.show;
+      if (fs.show) $("#feedBannerTxt").textContent = fs.text; }
+    if (!S.price && fs.show) {
+      $("#status").textContent = "NO FEED";
+      $("#stCbTxt").textContent = "No price — tap Retry feeds";
+    }
+  } catch (e) {}
   const riskMsg = checkRiskGuardrail();
   $("#stRiskDot").className = "st-dot " + (riskMsg ? "err" : "ok");
   $("#stRiskTxt").textContent = riskMsg ? "Paused" : "Clear";
@@ -7586,6 +8474,14 @@ function bugReportText() {
       (e.source ? " · source=" + e.source : "") +
       (e.build ? " · build=" + e.build : "") +
       (e.stack ? "\n  stack: " + e.stack : "")).join("\n") : "- none recorded this session",
+    "",
+    "",
+    "Boot / sections / restore / feed",
+    "- Boot log: " + (window.__lpBootLog || []).map(x => x.step + (x.err ? " ERROR " + x.err : "")).join(" | "),
+    "- Sections: " + JSON.stringify({importSettings: !!$("#lpImportSet"), updater: !!$("#lpUpdBox"), help: !!$("#lpHelpBox"), search: !!$("#qolSearch"), liveCheck: !!$("#lpLiveCheckStart")}),
+    "- Restore: appWindows=" + WH2.rows.length + " localModelData=" + (typeof window.LP_LOCAL_MODEL !== "undefined") + " localModelEnabled=" + (ST.localModel !== false),
+    "- Feed: " + JSON.stringify(FEED),
+    "- Price source: " + (S.priceSource || "none") + " · Kalshi source: " + (K.src || "none"),
     "",
     "Privacy note: no API keys, recorder token, webhook URL, or backdrop URL/data are included."
   ];
@@ -8427,9 +9323,7 @@ function drawSawBadge(g, AR, L, T, PW, compact, forecastsVisible) {
   if (txt.length > maxChars) txt = txt.slice(0, maxChars - 1).trimEnd() + "…";
   drawChartLabel(g, txt, L + PW - txt.length * 6.2 - 16, T + 4, "#f7931a", L, PW, 20);
 }
-var lastDrawAt = 0;
-function draw() {
-  
+// v74: blocks below were nested inside draw() (v72/v73 insertion) — main scope now.
 // ---- Background paper trader UI (Worker cron + D1; paper only) ----
 (function backgroundTraderUI() {
   const cb = $("#s_bgOn"), st = $("#s_bgStat"); if (!cb || !st) return;
@@ -8474,6 +9368,47 @@ function draw() {
 
 
 
+/* lp-feed-pure:start — v73 feed connecting timeout (plain error+retry) */
+function lpFeedState(o) {
+  o = o || {};
+  const ageS = o.bootAgeS != null ? o.bootAgeS : 0;
+  const cbBad = !o.price || (o.cbAgeS != null && o.cbAgeS > 15);
+  const kaBad = o.kalshiMode !== "off" &&
+    (!o.kalshiAt || (o.kalshiAgeS != null && o.kalshiAgeS > 60));
+  if (ageS < 15) return {state: "connecting", show: false, text: ""};
+  if (!cbBad && !kaBad) return {state: "live", show: false, text: ""};
+  const parts = [];
+  if (cbBad) parts.push("Coinbase " + (!o.price
+    ? "has sent no BTC price in " + Math.round(ageS) + "s"
+    : "price is " + Math.round(o.cbAgeS) + "s old") +
+    (o.cbErr ? " (" + o.cbErr + ")" : "") +
+    " — check Wi-Fi, then tap Retry feeds");
+  if (kaBad) parts.push("Kalshi " + (!o.kalshiAt
+    ? "has not synced yet" : "quote is " + Math.round(o.kalshiAgeS) + "s old") +
+    (o.kalshiErr ? " (" + o.kalshiErr + ")" : "") +
+    " — paper model keeps running on Coinbase");
+  return {state: cbBad ? "coinbase-down" : "kalshi-stale", show: true,
+    text: parts.join(" · ")};
+}
+/* lp-feed-pure:end */
+/* lp-risk-pure:start — v72 risk warnings (never auto-change caps) */
+function lpRiskWarnings(r) {
+  r = r || {}; const w = [];
+  if (!r.dailyLossOn) w.push({id: "daily-loss-off", sev: "warn",
+    text: "Daily loss limit OFF" +
+      (r.dailyLossLimit > 0 && r.todayPnl <= -Math.abs(r.dailyLossLimit)
+        ? " — today already -$" + Math.abs(r.todayPnl).toFixed(2) +
+          " past the $" + (+r.dailyLossLimit).toFixed(2) + " limit" : "")});
+  if (r.maxWin >= 10) w.push({id: "max-win-high", sev: "warn",
+    text: "Max " + r.maxWin + " bets/window is very high"});
+  if (r.maxOpen >= 10) w.push({id: "max-open-high", sev: "warn",
+    text: "Max open " + r.maxOpen + " is very high"});
+  if (r.stakePct > 20) w.push({id: "stake-high", sev: "warn",
+    text: "Stake " + r.stakePct + "% of balance per bet is very aggressive"});
+  return w;
+}
+if (typeof window !== "undefined") window.__lpRiskWarnings = lpRiskWarnings;
+/* lp-risk-pure:end */
 // Overnight health check data (read-only snapshot; no keys/tokens).
 window.__lpHealthData = function () {
   const now = nowS();
@@ -8486,9 +9421,13 @@ window.__lpHealthData = function () {
   return {
     now,
     coinbase: {wsOk: !!S.wsOk, lastTickAgeS: S.lastTickAt ? Math.max(0, Math.round(now - S.lastTickAt)) : null,
-               price: S.price, candles: (S.candles || []).length},
+               price: S.price, source: S.priceSource || (S.wsOk ? "coinbase-ws" : null),
+               err: S.cbErr || DBG.wsErr || "", candles: (S.candles || []).length},
     kalshi: {ok: !!K.ok, ageS: K.at ? Math.max(0, Math.round(now - K.at)) : null,
-             strike: S.strike, strikeSrc: S.strikeSrc, mode: kalshiMode(), err: K.err || ""},
+             strike: S.strike, strikeSrc: S.strikeSrc, mode: kalshiMode(), err: K.err || "",
+             errRaw: K.errRaw || "", src: K.src || null,
+             ya: K.m ? K.m.ya : null, yb: K.m ? K.m.yb : null},
+    feed: JSON.parse(JSON.stringify(FEED)),
     ai: {configured: !!(PROF.aiEndpoint && PROF.aiModel), on: !!PROF.aiOn, autoPoll: !!PROF.aiAutoPoll,
          model: PROF.aiModel || "", lastCall: AI.last ? AI.last.call : null,
          lastConf: AI.last ? AI.last.confidence : null,
@@ -8505,7 +9444,13 @@ window.__lpHealthData = function () {
       updater: !!document.querySelector("#lpUpdBox"),
       localModule: !!document.querySelector("#localCard"),
       learning: !!document.querySelector("#learnCard"),
-      help: !!document.querySelector("#lpHelpBox")},
+      help: !!document.querySelector("#lpHelpBox"),
+      liveCheck: !!document.querySelector("#lpLiveCheckStart"),
+      search: !!document.querySelector("#qolSearch"),
+      devLink: !!document.querySelector("#lpDevLinkBox, #lpDevBox, [data-devlink]"),
+      modules: typeof window.__lpModuleIds === "function" ? window.__lpModuleIds() : [],
+      moduleToggles: [...document.querySelectorAll("#sidePanel > .card")]
+        .filter(c => c.querySelector(".module-toggle")).map(c => c.id)},
     localModel: {ready: !!(lm && lm.modelReady && lm.modelReady()), enabled: ST.localModel !== false,
                  hasPrediction: !!(lmCur && lmCur.pUp != null), graded: lmGate ? lmGate.n : 0,
                  gatePassed: !!(lmGate && lmGate.passed)},
@@ -8518,10 +9463,23 @@ window.__lpHealthData = function () {
       return {count: ap.count, max: ap.max, remaining: ap.remaining,
         active: ap.active, status: autoAlwaysStatus || autoWhy || ""}; }
       catch (e) { return null; } })(),
-    risk: {maxWin: +ST.autoMax || null, maxOpen: +ST.maxOpenPos || null,
-      stakePct: +ST.autoStakePct || null, balance: A.balance,
+    risk: {maxWin: +ST.autoMax || 6, maxOpen: +ST.maxOpenPos || 0,
+      stakePct: +ST.autoStakePct || 0, balance: A.balance,
       dailyLossOn: !!ST.dailyLossOn, dailyLossLimit: +ST.dailyLossLimit || 0,
-      todayPnl: todayRealizedPnl()},
+      todayPnl: todayRealizedPnl(),
+      warnings: lpRiskWarnings({maxWin: +ST.autoMax || 0,
+        maxOpen: +ST.maxOpenPos || 0, dailyLossOn: !!ST.dailyLossOn,
+        dailyLossLimit: +ST.dailyLossLimit || 0,
+        todayPnl: todayRealizedPnl(), balance: A.balance,
+        stakePct: +ST.autoStakePct || 0})},
+    leader: window.__lpLeaderState || null,
+    bootLog: (window.__lpBootLog || []).slice(-40),
+    restore: {appWindows: (WH2.rows || []).length,
+      localModelData: typeof window.LP_LOCAL_MODEL !== "undefined",
+      localModelEnabled: ST.localModel !== false},
+    device: (() => { try { const d = lpDeviceInfo();
+      return Object.assign({}, d, {guiPlan: window.__lpGuiPlanNow || null});
+    } catch (e) { return null; } })(),
     auto: {on: !!ST.auto, mode: ST.autoMode || "signal", aiGate: ST.autoAiMode || "off", alwaysPaper: !!ST.alwaysPaperTrade, alwaysStatus: autoAlwaysStatus || autoWhy || "", build: LP_BUILD, recentErrors: DBG.errors.slice(0, 5),
            underdog: {on: !!ST.autoUnderdog, lo: +ST.udLo || 30, hi: +ST.udHi || 45,
              minEdge: +ST.udMinEdge || 6, stakeFrac: +ST.udStakeFrac || 40,
@@ -8545,6 +9503,7 @@ window.__lpHealthData = function () {
                } catch (e) { return {enabled: ST.dynForecast !== false,
                    ageS: null, version: 0, err: String(e && e.message || e)}; } })()},
     chart: window.__lpChartStats || null,
+    historical: (window.__lpHist ? window.__lpHist.status() : null),
     autoIntent: (() => { try { return typeof autoStateJournal === "function" ? autoStateJournal() : null; } catch (e) { return null; } })(),
     cloudRec: {on: cloudRecOn()},
     kalshiApi: (() => { let last = null; try { last = JSON.parse(localStorage.getItem("lp_klive_check") || "null"); } catch (e) {}
@@ -8565,9 +9524,9 @@ window.__lpHealthData = function () {
           q.entrySpread > lpSpreadCapC(q.leftAtEntry != null ? q.leftAtEntry : 900)).length,
         legacyRecent: recent.filter(q => q.fillMode === "legacy").length}; })(),
     graphEvents: window.__lpGraphEvents ? window.__lpGraphEvents() : null,
-    settle: (() => { try { return settleStatus(); } catch (e) { return null; } })(),
-    ctx: (() => { try { return ctxStatus(); } catch (e) { return null; } })(),
-    dna: (() => { try { return dnaStatus(); } catch (e) { return null; } })(),
+    settle: (() => { try { return settleStatus(); } catch (e) { return {err: String(e && e.message || e)}; } })(),
+    ctx: (() => { try { return ctxStatus(); } catch (e) { return {err: String(e && e.message || e)}; } })(),
+    dna: (() => { try { return dnaStatus(); } catch (e) { return {err: String(e && e.message || e)}; } })(),
     learning: window.__lpLearningStatus ? window.__lpLearningStatus() : null,
     worker: {quotaHold: !!(window.__lpQuotaUntil && Date.now() < window.__lpQuotaUntil),
              requestsToday: window.__lpReqToday ? window.__lpReqToday() : null,
@@ -8594,6 +9553,24 @@ window.__lpLiveCheckPayload = function () {
       verdicts: readiness.verdicts, blockers: readiness.blockers} : null,
     health: (() => { try { return window.__lpHealthData(); } catch (e) { return null; } })(),
     openBets: open, watchdog,
+    initErrors: [].concat(window.__lpQolInitErrors || [],
+      window.__lpUpdInitErrors || []),
+    leader: window.__lpLeaderState || null,
+    feed: JSON.parse(JSON.stringify(FEED)),
+    bootLog: (window.__lpBootLog || []).slice(-40),
+    sections: {importSettings: !!document.querySelector("#lpImportSet"),
+      updater: !!document.querySelector("#lpUpdBox"),
+      help: !!document.querySelector("#lpHelpBox"),
+      search: !!document.querySelector("#qolSearch"),
+      liveCheck: !!document.querySelector("#lpLiveCheckStart")},
+    restore: {appWindows: (WH2.rows || []).length,
+      localModelData: typeof window.LP_LOCAL_MODEL !== "undefined",
+      localModelEnabled: ST.localModel !== false},
+    riskWarnings: (() => { try { return lpRiskWarnings({
+      maxWin: +ST.autoMax || 0, maxOpen: +ST.maxOpenPos || 0,
+      dailyLossOn: !!ST.dailyLossOn, dailyLossLimit: +ST.dailyLossLimit || 0,
+      todayPnl: todayRealizedPnl(), balance: A.balance,
+      stakePct: +ST.autoStakePct || 0}); } catch (e) { return []; } })(),
     report: bugReportText(),
     privacy: "Scrubbed diagnostic only. No API keys, tokens, private keys, wallet backup, or settings secrets."
   };
@@ -8611,7 +9588,8 @@ window.__lpWindowsSnapshot = function () {
   try { watchdog = JSON.parse(localStorage.getItem("lp_watchdog_log_v1") || "[]"); } catch (e) {}
   return {exportedAt: new Date().toISOString(), count: rows.length, windows: rows,
           underdogCandidates: UD_CANDS.slice(), settleCandidates: SETTLE_CANDS.slice(),
-          dna: {snaps: DNA.snaps.slice(), graded: DNA.graded.slice()},
+          dna: {snaps: DNA.snaps.slice(), graded: DNA.graded.slice(),
+            scenarios: DNA.scenarios.slice(), sbGraded: DNA.sbGraded.slice()},
           dynCandles: {snaps: DYNC.snaps.slice(), graded: DYNC.graded.slice()},
           context: {marks: CTX.marks.slice(), news: {items: CTX.news.items.slice(0, 80), at: CTX.news.at, route: CTX.news.route}},
           aiMemory: (typeof AI_MEM !== "undefined" ? AI_MEM : []), watchdog,
@@ -8638,11 +9616,15 @@ function windowCompleteness(w) {
   if (w.settle && w.settle.snaps && w.settle.snaps.length) score += 1;
   if (w.ctx && w.ctx.snaps && w.ctx.snaps.length) score += 1;
   if (w.dna && w.dna.snaps && w.dna.snaps.length) score += 1;
+  if (Array.isArray(w.qpath) && w.qpath.length) score += 3;
+  if (w.ticker) score += 1;
   return score;
 }
 window.__lpWindowCompleteness = windowCompleteness;
 window.__lpWindowsRestore = function (rows) {
-  if (!HDB.db || !Array.isArray(rows)) return null; // not ready: bridge retries
+  if (!Array.isArray(rows)) return null;
+  // v73: merge in memory even if IndexedDB not ready yet; histSave puts
+  // to IDB when available and IDB-open persists WH2 rows (see HDB init).
   let added = 0, updated = 0, kept = 0;
   for (const row of rows) {
     if (!row || !(+row.close > 0)) continue;
@@ -8735,7 +9717,7 @@ window.__lpSetLocalModelPref = function (key, val) {
   const ok = ["localModel", "localModelOverlay", "localModelSensitivity",
     "localModelBlendCap", "localModelMinConf"];
   if (!ok.includes(key)) return;
-  ST[key] = val; if (key === "localModel") ST.localModelExplicit = true; if (key === "localModelOverlay") ST.localModelOverlayExplicit = true; saveST(); applySettings();
+  ST[key] = val; if (key === "localModel") { ST.localModelExplicit = true; ST.localModelUserOffAt = val ? 0 : Date.now(); if (val) ST.localModelDefaultOnV2 = true; } if (key === "localModelOverlay") ST.localModelOverlayExplicit = true; saveST(); applySettings();
   const map = {localModel: "#s_localModel", localModelOverlay: "#s_localModelOverlay",
     localModelSensitivity: "#s_localModelSens", localModelBlendCap: "#s_localModelCap",
     localModelMinConf: "#s_localModelConf"};
@@ -8790,7 +9772,652 @@ window.__lpLearningData = function () {
     dynamicGate: (() => { try { return dynGateNow(); } catch (e) { return null; } })(),
     timingCorrectionOn: ST.learnTimingCorrection === true};
 };
+
+/* lp-hist-pure:start */
+// Historical Backfill (v72): Kalshi public historical + live tiers.
+// Anti-leakage rules: every row is source-labeled, historical rows never
+// count toward live gates, templates must close before the live window,
+// and evaluation uses a newest-20% holdout that training never touches.
+function lpHistQuote(v) {
+  if (v == null || v === "") return null;
+  const n = +v;
+  if (!isFinite(n) || n < 0) return null;
+  if (n <= 1) return n;                    // dollars fraction
+  if (n <= 100) return n / 100;            // cents
+  return null;                             // not a contract quote
+}
+function lpHistOhlc(o) {
+  if (!o || typeof o !== "object") return null;
+  const pick = (k) => lpHistQuote(o[k + "_dollars"] != null ? o[k + "_dollars"] : o[k]);
+  const r = {o: pick("open"), h: pick("high"), l: pick("low"), c: pick("close")};
+  return (r.o == null && r.h == null && r.l == null && r.c == null) ? null : r;
+}
+function lpHistCandle(c) {
+  if (!c) return null;
+  const t = +c.end_period_ts;
+  if (!isFinite(t) || t <= 0) return null;
+  const num = (a, b) => { const v = c[a] != null ? +c[a] : (c[b] != null ? +c[b] : null);
+    return v != null && isFinite(v) ? v : null; };
+  return {t, bid: lpHistOhlc(c.yes_bid), ask: lpHistOhlc(c.yes_ask),
+    price: lpHistOhlc(c.price),
+    vol: num("volume_fp", "volume"), oi: num("open_interest_fp", "open_interest")};
+}
+function lpHistMarket(m) {
+  if (!m || !m.ticker) return null;
+  const ts = (v) => { const n = typeof v === "number" ? v : Date.parse(v) / 1000;
+    return isFinite(n) && n > 0 ? Math.round(n) : null; };
+  const expVal = m.expiration_value != null ? +m.expiration_value : null;
+  const vol = m.volume_fp != null ? +m.volume_fp : (m.volume != null ? +m.volume : null);
+  const oi = m.open_interest_fp != null ? +m.open_interest_fp
+    : (m.open_interest != null ? +m.open_interest : null);
+  return {ticker: String(m.ticker), open: ts(m.open_time), close: ts(m.close_time),
+    strike: +m.floor_strike > 0 ? +m.floor_strike : null,
+    result: m.result === "yes" || m.result === "no" ? m.result : null,
+    // expiration_value is the BTC settlement average; settlement_value_
+    // dollars is the contract payout (0/1) and must never pose as price.
+    settle: expVal != null && expVal > 1000 ? expVal : null,
+    volume: isFinite(vol) ? vol : null, oi: isFinite(oi) ? oi : null,
+    settledTs: ts(m.settlement_ts) || ts(m.close_time)};
+}
+function lpHistCandleTier(market, cutoffTs) {
+  // Settled before cutoff -> historical endpoint only; else live series.
+  return (cutoffTs && market && market.settledTs && market.settledTs < cutoffTs)
+    ? "historical" : "live";
+}
+function lpHistCandlePath(market, cutoffTs, startTs, endTs) {
+  const q = "?start_ts=" + startTs + "&end_ts=" + endTs + "&period_interval=1";
+  return lpHistCandleTier(market, cutoffTs) === "historical"
+    ? "/historical/markets/" + encodeURIComponent(market.ticker) + "/candlesticks" + q
+    : "/series/KXBTC15M/markets/" + encodeURIComponent(market.ticker) + "/candlesticks" + q;
+}
+function lpHistRow(market, candles, path, tier) {
+  if (!market || !market.close || !market.strike) return null;
+  const open = market.open || (market.close - 900);
+  const cs = (candles || []).map(lpHistCandle).filter(Boolean)
+    .filter(c => c.t > open && c.t <= market.close)
+    .sort((a, b) => a.t - b.t);
+  const cents = (v) => v == null ? null : Math.round(v * 1000) / 10;
+  const qpath = cs.map(c => [c.t - open,
+    cents(c.bid && c.bid.c), cents(c.ask && c.ask.c),
+    cents(c.price && c.price.c), c.vol]);
+  const lastAsk = cs.length && cs[cs.length - 1].ask
+    ? cs[cs.length - 1].ask.c : null;
+  const hasPath = Array.isArray(path) &&
+    path.filter(v => v != null && +v > 0).length >= 12;
+  const end = market.settle || (hasPath ? +path[15] : null);
+  const up = market.result ? (market.result === "yes" ? 1 : 0)
+    : (end != null ? (end >= market.strike ? 1 : 0) : null);
+  if (up == null) return null;
+  return {close: market.close, open, strike: market.strike,
+    end: end != null && end > 0 ? end : market.strike, up,
+    settle_avg: market.settle || null,
+    quote_up: lastAsk, qpath: qpath.length ? qpath : null,
+    path: hasPath ? path : null,
+    pathSrc: hasPath ? "coinbase-candles" : null,
+    ticker: market.ticker, volume: market.volume,
+    source: "kalshi-history", partial: !hasPath,
+    hist: {result: market.result, oi: market.oi, tier: tier || null,
+      seed: tier === "seed" ? true : undefined,
+      candles: cs.length, ctx: "unavailable", news: "unavailable",
+      book: "unavailable"}};
+}
+// Merge rule: never overwrite a richer local (tablet-recorded) row.
+// Historical data only fills missing fields on a richer local row.
+function lpHistMergeRow(local, incoming, completeness) {
+  if (!local) return {row: incoming, action: "added"};
+  if (!incoming) return {row: local, action: "kept"};
+  const score = completeness || (() => 0);
+  // A tablet-recorded row with live-only data (context/events/snap/path)
+  // is always richer than backfill, whatever the raw score says.
+  const localRecorded = local.source !== "kalshi-history";
+  const liveFields = ["ctx", "dna", "settle", "dyn", "events", "snap",
+    "swap", "ud"].some(k => local[k] != null);
+  if (!(localRecorded && (liveFields || local.path)) &&
+      score(incoming) > score(local)) {
+    const keep = {};
+    for (const k of ["ctx", "dna", "settle", "dyn", "events", "snap",
+                     "swap", "ud", "flags"])
+      if (local[k] != null) keep[k] = local[k];
+    const row = Object.assign({}, incoming, keep);
+    if (local.source && local.source !== "kalshi-history")
+      row.source = local.source;
+    return {row, action: "updated"};
+  }
+  const row = Object.assign({}, local);
+  let filled = 0;
+  for (const k of ["qpath", "quote_up", "settle_avg", "ticker", "volume", "hist"])
+    if (row[k] == null && incoming[k] != null) { row[k] = incoming[k]; filled++; }
+  return {row, action: filled ? "enriched" : "kept"};
+}
+function lpSourceSplit(rows) {
+  const out = {recorded: 0, hist: 0, proxy: 0, total: 0};
+  for (const w of (rows || [])) {
+    if (!w) continue;
+    out.total++;
+    if (w.source === "kalshi-history") out.hist++;
+    else if (w.source === "proxy" || w.pathSrc === "proxy") out.proxy++;
+    else out.recorded++;
+  }
+  return out;
+}
+// Newest 20% is an untouched holdout; training/templates use the rest,
+// and anything evaluated at time T may only train on closes before T.
+function lpHistHoldout(rows) {
+  const sorted = (rows || []).filter(w => w && +w.close > 0)
+    .slice().sort((a, b) => a.close - b.close);
+  const cut = Math.floor(sorted.length * 0.8);
+  return {train: sorted.slice(0, cut), holdout: sorted.slice(cut),
+    holdoutFrom: sorted.length > cut ? sorted[cut].close : null};
+}
+function lpHistPlan(days, now) {
+  const d = days === "all" ? 365 : Math.max(1, +days || 7);
+  const markets = Math.round(d * 96);
+  const estMB = Math.round(markets * 1.6 / 1024 * 10) / 10;
+  return {days: d, all: days === "all", markets, estMB,
+    fromTs: Math.floor(now - d * 86400), toTs: Math.floor(now),
+    warn: d > 30 || estMB > 8,
+    requests: markets + Math.ceil(markets / 1000) * 2 + 1};
+}
+// Historical-only quote calibration, train vs holdout, clearly labeled.
+function lpHistCalibration(rows) {
+  const usable = (rows || []).filter(w => w &&
+    w.source === "kalshi-history" && w.quote_up != null &&
+    +w.strike > 0 && (+w.settle_avg > 0 || w.up != null));
+  const {train, holdout} = lpHistHoldout(usable);
+  const stat = (list) => {
+    if (!list.length) return {n: 0, implied: null, actual: null};
+    let imp = 0, act = 0;
+    for (const w of list) {
+      imp += lpHistQuote(w.quote_up) || 0;
+      act += w.up != null ? w.up : (+w.settle_avg >= +w.strike ? 1 : 0);
+    }
+    return {n: list.length, implied: Math.round(imp / list.length * 100),
+      actual: Math.round(act / list.length * 100)};
+  };
+  return {train: stat(train), holdout: stat(holdout)};
+}
+
+// ---- Historical Seed Pack (v77): bundled compact market shells ----
+// Columnar base36 delta encoding (see build-seed.py): close deltas in
+// 900s units, strike-cents delta, result bit, settle-strike cents delta
+// (0 = missing), volume/OI hundredths. Ticker derives from close time in
+// America/New_York; DST fall-back exceptions ride in seed.exc. Seed rows
+// are partial (no quote/price path) until candlestick backfill enriches
+// them; anti-leakage rules above apply unchanged.
+function lpSeedTicker(close, exc) {
+  if (exc && exc[close]) return exc[close];
+  try {
+    const parts = {};
+    for (const p of new Intl.DateTimeFormat("en-US", {
+        timeZone: "America/New_York", year: "2-digit", month: "short",
+        day: "2-digit", hour: "2-digit", minute: "2-digit",
+        hourCycle: "h23"}).formatToParts(new Date(close * 1000)))
+      parts[p.type] = p.value;
+    return "KXBTC15M-" + parts.year + parts.month.toUpperCase() +
+      parts.day + parts.hour + parts.minute + "-" + parts.minute;
+  } catch (e) { return null; }
+}
+function lpSeedDecode(seed) {
+  if (!seed || seed.kind !== "livepred-hist-seed" || seed.v !== 1 ||
+      typeof seed.cols !== "string") return null;
+  const cols = seed.cols.split("|").map(c => c.split(",").map(x => parseInt(x, 36)));
+  if (cols.length !== 6 || cols.some(c => c.length !== seed.count ||
+      c.some(n => !isFinite(n)))) return null;
+  const out = [];
+  let close = seed.baseClose, strikeC = seed.baseStrikeCents;
+  for (let i = 0; i < seed.count; i++) {
+    if (i > 0) { close += cols[0][i] * 900; strikeC += cols[1][i]; }
+    if (!(close > 0) || !(strikeC > 0)) return null;
+    const settleC = cols[3][i] ? strikeC + cols[3][i] : null;
+    out.push({ticker: lpSeedTicker(close, seed.exc), open: close - 900,
+      close, strike: strikeC / 100,
+      result: cols[2][i] ? "yes" : "no",
+      settle: settleC ? settleC / 100 : null,
+      volume: cols[4][i] / 100, oi: cols[5][i] / 100, settledTs: close});
+  }
+  return out;
+}
+function lpSeedRows(seed) {
+  const markets = lpSeedDecode(seed);
+  if (!markets) return null;
+  return markets.map(m => lpHistRow(m, [], null, "seed")).filter(Boolean);
+}
+// Bulk merge plan: dedupe by close, never overwrite richer local rows.
+function lpSeedMergePlan(existing, seedRows, completeness) {
+  const byClose = new Map();
+  for (const w of (existing || [])) if (w && +w.close > 0) byClose.set(+w.close, w);
+  const counts = {added: 0, enriched: 0, kept: 0};
+  const changed = [];
+  for (const row of (seedRows || [])) {
+    const local = byClose.get(+row.close);
+    const merged = lpHistMergeRow(local, row, completeness);
+    counts[merged.action === "updated" ? "enriched" : merged.action]++;
+    if (merged.action !== "kept") { byClose.set(+row.close, merged.row); changed.push(merged.row); }
+  }
+  return {rows: [...byClose.values()].sort((a, b) => a.close - b.close),
+    changed, counts};
+}
+// Delete plan: only seed-only partial history rows go. Recorded rows and
+// seed rows enriched with a quote/price path are kept.
+function lpSeedDeletePlan(rows) {
+  const keep = [], remove = [];
+  let keptEnriched = 0;
+  for (const w of (rows || [])) {
+    const seedOnly = w && w.source === "kalshi-history" && w.hist && w.hist.seed &&
+      !(Array.isArray(w.qpath) && w.qpath.length) &&
+      !(Array.isArray(w.path) && w.path.length);
+    if (seedOnly) remove.push(w);
+    else { keep.push(w); if (w && w.hist && w.hist.seed) keptEnriched++; }
+  }
+  return {keep, remove, keptEnriched};
+}
+function lpSeedEstimateBytes(seedRows) {
+  const sample = (seedRows || []).slice(0, 100);
+  if (!sample.length) return 0;
+  const avg = sample.reduce((a, r) => a + JSON.stringify(r).length, 0) / sample.length;
+  return Math.round(avg * seedRows.length);
+}
+/* lp-hist-pure:end */
+
+// ---- Historical Backfill runner (progress / cancel / resume) ----
+const HISTBK = {running: false, cancel: false, status: "", lastRun: null,
+  cutoff: null, counts: null};
+try { HISTBK.lastRun = JSON.parse(localStorage.getItem("lp_hist_last") || "null"); } catch (e) {}
+function histStatusPaint() {
+  const el = $("#histStatus"); if (!el) return;
+  const split = lpSourceSplit(WH2.rows || []);
+  const cal = lpHistCalibration(WH2.rows || []);
+  const seedN = (WH2.rows || []).filter(w => w && w.hist && w.hist.seed).length;
+  el.innerHTML =
+    '<div class="tiles">' +
+    '<div class="tile"><span>Tablet-recorded</span><b>' + split.recorded +
+      '</b><small>counts toward live gates</small></div>' +
+    '<div class="tile"><span>Kalshi-history</span><b>' + split.hist +
+      '</b><small>templates/training only · never live gates</small></div>' +
+    '<div class="tile"><span>Historical calibration</span><b>' +
+      (cal.holdout.n ? cal.holdout.implied + "% → " + cal.holdout.actual + "%" : "—") +
+      '</b><small>holdout newest 20% · n=' + cal.holdout.n +
+      ' · implied → actual UP</small></div></div>' +
+    '<div class="tiny">Seed pack rows: ' + seedN.toLocaleString() +
+    ' (partial, no quote path until backfill enriches) · ' +
+    escapeHtml(HISTBK.status || "") +
+    (HISTBK.cutoff ? ' · cutoff ' + escapeHtml(HISTBK.cutoff) : "") +
+    (HISTBK.lastRun ? ' · last run ' +
+      escapeHtml(new Date(HISTBK.lastRun.at).toLocaleString()) +
+      ' (+' + HISTBK.lastRun.added + ' added, ' + HISTBK.lastRun.enriched +
+      ' enriched, ' + HISTBK.lastRun.kept + ' kept local)' : "") + '</div>';
+  const est = $("#histEstimate");
+  if (est) {
+    const plan = lpHistPlan(($("#histRange") || {}).value || "7", nowS());
+    est.textContent = "≈" + plan.markets.toLocaleString() + " windows · ~" +
+      plan.estMB + " MB · ~" + plan.requests.toLocaleString() +
+      " public requests (no key). " +
+      (plan.warn ? "Large download — storage/retention warning: rows are kept until you export/delete." : "");
+  }
+}
+async function histFetch(path) {
+  let wait = 2000;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    if (HISTBK.cancel) throw new Error("cancelled");
+    const r = await fetch(KAPI + path,
+      {headers: {"Accept": "application/json", "x-lp-backfill": "1"}});
+    if (r.status === 429 || r.status >= 500) {
+      HISTBK.status = "Rate limited — backing off " + Math.round(wait / 1000) + "s…";
+      histStatusPaint();
+      await new Promise(ok => setTimeout(ok, wait));
+      wait = Math.min(60000, wait * 2);
+      continue;
+    }
+    if (!r.ok) throw new Error("Kalshi HTTP " + r.status + " on " + path.split("?")[0]);
+    return r.json();
+  }
+  throw new Error("Kalshi rate limit — try again later (progress is saved)");
+}
+async function histListMarkets(plan) {
+  const byTicker = new Map();
+  const tiers = [
+    {name: "live", base: "/markets?series_ticker=KXBTC15M&status=settled"},
+    {name: "historical", base: "/historical/markets?series_ticker=KXBTC15M"}];
+  for (const tier of tiers) {
+    let cursor = "", pages = 0;
+    while (pages++ < 40) {
+      if (HISTBK.cancel) throw new Error("cancelled");
+      const path = tier.base + "&limit=1000&min_close_ts=" + plan.fromTs +
+        "&max_close_ts=" + plan.toTs +
+        (cursor ? "&cursor=" + encodeURIComponent(cursor) : "");
+      let d;
+      try { d = await histFetch(path); }
+      catch (e) {
+        if (tier.name === "historical" && /HTTP 404/.test(e.message)) break;
+        throw e;
+      }
+      for (const raw of (d.markets || [])) {
+        const m = lpHistMarket(raw);
+        if (m && m.close >= plan.fromTs && m.close <= plan.toTs &&
+            !byTicker.has(m.ticker)) byTicker.set(m.ticker, m);
+      }
+      HISTBK.status = "Listing " + tier.name + " markets… " +
+        byTicker.size.toLocaleString() + " found";
+      histStatusPaint();
+      cursor = d.cursor || "";
+      if (!cursor || !(d.markets || []).length) break;
+      await new Promise(ok => setTimeout(ok, 150));
+    }
+  }
+  return [...byTicker.values()].sort((a, b) => a.close - b.close);
+}
+async function histCoinbasePaths(plan) {
+  const byMinute = new Map();
+  const chunks = Math.ceil((plan.toTs - plan.fromTs) / (300 * 60));
+  for (let i = 0; i < chunks; i++) {
+    if (HISTBK.cancel) throw new Error("cancelled");
+    const start = plan.fromTs + i * 300 * 60;
+    const end = Math.min(plan.toTs, start + 300 * 60);
+    const url = "https://api.exchange.coinbase.com/products/BTC-USD/candles" +
+      "?granularity=60&start=" + encodeURIComponent(new Date(start * 1000).toISOString()) +
+      "&end=" + encodeURIComponent(new Date(end * 1000).toISOString());
+    const r = await fetch(url);
+    if (r.ok) {
+      const rows = await r.json();
+      if (Array.isArray(rows)) for (const c of rows)
+        if (Array.isArray(c) && c.length >= 5)
+          byMinute.set(+c[0], {o: +c[3], c: +c[4]});
+    }
+    HISTBK.status = "Fetching BTC price path (Coinbase)… " +
+      Math.round((i + 1) / chunks * 100) + "%";
+    histStatusPaint();
+    await new Promise(ok => setTimeout(ok, 200));
+  }
+  return byMinute;
+}
+function histPathFor(open, byMinute) {
+  if (!byMinute || !byMinute.size) return null;
+  const path = new Array(16).fill(null);
+  const first = byMinute.get(open);
+  path[0] = first ? first.o : null;
+  for (let i = 1; i <= 15; i++) {
+    const c = byMinute.get(open + (i - 1) * 60);
+    path[i] = c ? c.c : path[i - 1];
+  }
+  return path.filter(v => v != null && +v > 0).length >= 12 ? path : null;
+}
+async function histBackfillRun() {
+  if (HISTBK.running) return;
+  const rangeSel = ($("#histRange") || {}).value || "7";
+  const plan = lpHistPlan(rangeSel, nowS());
+  const wantPath = !$("#histPath") || $("#histPath").checked;
+  const wantTrades = !!($("#histTrades") && $("#histTrades").checked);
+  if (plan.warn && !confirm("Download ≈" + plan.markets.toLocaleString() +
+      " historical windows (~" + plan.estMB + " MB, ~" +
+      plan.requests.toLocaleString() + " requests)?\n\n" +
+      "Historical edge can overfit and decay — it is not proof of live edge. " +
+      "Rows are kept until you export/delete. Progress resumes if cancelled."))
+    return;
+  HISTBK.running = true; HISTBK.cancel = false;
+  const bar = $("#histProgress");
+  const counts = {added: 0, enriched: 0, kept: 0, skipped: 0, failed: 0};
+  try {
+    HISTBK.status = "Checking historical cutoff…"; histStatusPaint();
+    const cut = await histFetch("/historical/cutoff");
+    HISTBK.cutoff = cut.market_settled_ts || null;
+    const cutoffTs = HISTBK.cutoff ? Date.parse(HISTBK.cutoff) / 1000 : null;
+    const markets = await histListMarkets(plan);
+    const byMinute = wantPath ? await histCoinbasePaths(plan) : null;
+    const checkpoint = {range: rangeSel, fromTs: plan.fromTs, toTs: plan.toTs,
+      total: markets.length, at: Date.now()};
+    try { localStorage.setItem("lp_hist_checkpoint", JSON.stringify(checkpoint)); } catch (e) {}
+    let done = 0;
+    for (const m of markets) {
+      if (HISTBK.cancel) throw new Error("cancelled");
+      done++;
+      const local = (WH2.rows || []).find(w => +w.close === m.close);
+      if (local && Array.isArray(local.qpath) && local.qpath.length) {
+        counts.skipped++; continue; // resume: already backfilled
+      }
+      try {
+        const open = m.open || (m.close - 900);
+        const d = await histFetch(lpHistCandlePath(m, cutoffTs, open, m.close));
+        const row = lpHistRow(m, d.candlesticks || [],
+          histPathFor(open, byMinute), lpHistCandleTier(m, cutoffTs));
+        if (!row) { counts.failed++; continue; }
+        if (wantTrades && done % 20 === 0) {
+          try {
+            const tp = (lpHistCandleTier(m, cutoffTs) === "historical"
+              ? "/historical/trades" : "/markets/trades") +
+              "?ticker=" + encodeURIComponent(m.ticker) + "&limit=1000";
+            const td = await histFetch(tp);
+            const trades = td.trades || [];
+            row.hist.trades = {n: trades.length, sampled: true};
+          } catch (e) { row.hist.trades = "unavailable"; }
+        }
+        const merged = lpHistMergeRow(local, row, windowCompleteness);
+        histSave(merged.row);
+        counts[merged.action === "updated" ? "enriched" : merged.action]++;
+      } catch (e) {
+        if (/cancelled/.test(e.message)) throw e;
+        counts.failed++;
+      }
+      if (done % 10 === 0 || done === markets.length) {
+        HISTBK.status = "Backfilling " + done.toLocaleString() + " / " +
+          markets.length.toLocaleString() + " windows · +" + counts.added +
+          " added · " + counts.enriched + " enriched · " + counts.kept +
+          " kept local · " + counts.skipped + " already done" +
+          (counts.failed ? " · " + counts.failed + " failed" : "");
+        if (bar) { bar.hidden = false; bar.value = done; bar.max = markets.length; }
+        histStatusPaint();
+      }
+      await new Promise(ok => setTimeout(ok, 120)); // gentle on the API
+    }
+    HISTBK.lastRun = Object.assign({at: Date.now()}, counts);
+    try { localStorage.setItem("lp_hist_last", JSON.stringify(HISTBK.lastRun)); } catch (e) {}
+    HISTBK.status = "Done: +" + counts.added + " historical windows, " +
+      counts.enriched + " enriched, " + counts.kept +
+      " richer local rows kept untouched.";
+    try { scheduleGraphEventBackfill(); } catch (e) {}
+    toast("Historical backfill done: +" + counts.added + " windows (labeled kalshi-history)");
+  } catch (e) {
+    HISTBK.status = /cancelled/.test(e.message || "")
+      ? "Cancelled — progress saved, run again to resume."
+      : "Backfill stopped: " + (e.message || e) + " — progress saved, run again to resume.";
+  } finally {
+    HISTBK.running = false;
+    if (bar) bar.hidden = true;
+    histStatusPaint(); histStatus();
+  }
+}
+function histExport(kind) {
+  const rows = (WH2.rows || []).filter(w => w && w.source === "kalshi-history")
+    .slice().sort((a, b) => a.close - b.close);
+  if (!rows.length) { toast("No kalshi-history windows yet — run a backfill first"); return; }
+  const {holdoutFrom} = lpHistHoldout(rows);
+  let blob, name;
+  if (kind === "csv") {
+    const head = "ticker,close_iso,open,strike,settle_avg,end,up,quote_up,volume,source,split,completeness\n";
+    const lines = rows.map(w => [w.ticker || "", new Date(w.close * 1000).toISOString(),
+      w.open || w.close - 900, w.strike, w.settle_avg || "", w.end, w.up,
+      w.quote_up == null ? "" : w.quote_up, w.volume == null ? "" : w.volume,
+      w.source, holdoutFrom && w.close >= holdoutFrom ? "holdout" : "train",
+      windowCompleteness(w)].join(","));
+    blob = new Blob([head + lines.join("\n")], {type: "text/csv"});
+    name = "livepred-kalshi-history.csv";
+  } else {
+    blob = new Blob([JSON.stringify({exportedAt: new Date().toISOString(),
+      source: "kalshi-history", holdoutFrom, windows: rows}, null, 1)],
+      {type: "application/json"});
+    name = "livepred-kalshi-history.json";
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+
+// ---- Historical Seed Pack import/delete (bulk, chunked, one sync) ----
+let histSeedBusy = false;
+function histBulkPut(rows) {
+  return new Promise((resolve) => {
+    try {
+      if (!HDB.db || !rows.length) return resolve();
+      const tx = HDB.db.transaction("windows", "readwrite");
+      const st = tx.objectStore("windows");
+      for (const r of rows) { try { st.put(r); } catch (e) {} }
+      tx.oncomplete = tx.onerror = tx.onabort = () => resolve();
+    } catch (e) { resolve(); }
+  });
+}
+function histBulkDelete(rows) {
+  return new Promise((resolve) => {
+    try {
+      if (!HDB.db || !rows.length) return resolve();
+      const tx = HDB.db.transaction("windows", "readwrite");
+      const st = tx.objectStore("windows");
+      for (const r of rows) { try { st.delete(+r.close); } catch (e) {} }
+      tx.oncomplete = tx.onerror = tx.onabort = () => resolve();
+    } catch (e) { resolve(); }
+  });
+}
+async function histSeedImport(seed, label) {
+  if (histSeedBusy || HISTBK.running) { toast("Historical import already running"); return; }
+  const rows = lpSeedRows(seed);
+  if (!rows || !rows.length) { toast("Seed pack invalid — nothing imported"); return; }
+  const estMB = Math.round(lpSeedEstimateBytes(rows) / 1048576 * 10) / 10;
+  const from = new Date(rows[0].close * 1000).toLocaleDateString();
+  const to = new Date(rows[rows.length - 1].close * 1000).toLocaleDateString();
+  if (!confirm("Import seed pack (" + label + "): " + rows.length.toLocaleString() +
+      " settled windows, " + from + " → " + to + ", ≈" + estMB +
+      " MB stored?\n\nRows are labeled kalshi-history, partial (strike/" +
+      "settlement/result/volume only, no quote path yet). Recorded windows " +
+      "are never overwritten. Historical rows never count toward live " +
+      "gates; newest 20% is an untouched holdout. Candlestick backfill " +
+      "can enrich quote paths later by range."))
+    return;
+  histSeedBusy = true;
+  const bar = $("#histProgress");
+  try {
+    const byClose = new Map();
+    for (const w of (WH2.rows || [])) if (w && +w.close > 0) byClose.set(+w.close, w);
+    const counts = {added: 0, enriched: 0, kept: 0};
+    let changed = [];
+    for (let i = 0; i < rows.length; i += 2500) {
+      for (const row of rows.slice(i, i + 2500)) {
+        const merged = lpHistMergeRow(byClose.get(+row.close), row, windowCompleteness);
+        counts[merged.action === "updated" ? "enriched" : merged.action]++;
+        if (merged.action !== "kept") { byClose.set(+row.close, merged.row); changed.push(merged.row); }
+      }
+      const done = Math.min(rows.length, i + 2500);
+      HISTBK.status = "Importing seed pack " + done.toLocaleString() + " / " +
+        rows.length.toLocaleString() + " · +" + counts.added + " added · " +
+        counts.kept + " kept local";
+      if (bar) { bar.hidden = false; bar.value = done; bar.max = rows.length; }
+      histStatusPaint();
+      await histBulkPut(changed); changed = [];
+      await new Promise(ok => setTimeout(ok, 0)); // keep GUI alive
+    }
+    WH2.rows = [...byClose.values()].sort((a, b) => a.close - b.close);
+    histRecompute(); histStatus();
+    if (window.__lpNativeWindowsChanged) window.__lpNativeWindowsChanged();
+    try { localStorage.setItem("lp_seed_last", JSON.stringify(
+      {at: Date.now(), label, counts, total: rows.length})); } catch (e) {}
+    HISTBK.status = "Seed pack imported: +" + counts.added + " windows, " +
+      counts.enriched + " enriched, " + counts.kept +
+      " richer local rows kept untouched.";
+    toast("Seed pack in: +" + counts.added.toLocaleString() +
+      " kalshi-history windows (partial, shadow only)");
+  } catch (e) {
+    HISTBK.status = "Seed import stopped: " + (e.message || e);
+  } finally {
+    histSeedBusy = false;
+    if (bar) bar.hidden = true;
+    histStatusPaint();
+  }
+}
+function histSeedImportBundled() {
+  if (window.LP_HIST_SEED) return histSeedImport(window.LP_HIST_SEED, "bundled");
+  HISTBK.status = "Loading bundled seed pack…"; histStatusPaint();
+  const sc = document.createElement("script");
+  sc.src = "hist-seed-data.js?v=" + LP_BUILD.cache;
+  sc.onload = () => histSeedImport(window.LP_HIST_SEED, "bundled");
+  sc.onerror = () => { HISTBK.status = "Seed pack file missing in this build"; histStatusPaint(); };
+  document.head.appendChild(sc);
+}
+async function histSeedDelete() {
+  if (histSeedBusy || HISTBK.running) { toast("Historical import already running"); return; }
+  const plan = lpSeedDeletePlan(WH2.rows || []);
+  if (!plan.remove.length) { toast("No seed-only history rows to delete"); return; }
+  if (!confirm("Delete " + plan.remove.length.toLocaleString() +
+      " seed-pack history rows?\n\nTablet-recorded windows stay. " +
+      (plan.keptEnriched ? plan.keptEnriched +
+        " seed rows enriched with quote/price paths also stay. " : "") +
+      "You can re-import the seed pack any time."))
+    return;
+  histSeedBusy = true;
+  const bar = $("#histProgress");
+  try {
+    for (let i = 0; i < plan.remove.length; i += 2500) {
+      await histBulkDelete(plan.remove.slice(i, i + 2500));
+      const done = Math.min(plan.remove.length, i + 2500);
+      HISTBK.status = "Deleting seed history " + done.toLocaleString() +
+        " / " + plan.remove.length.toLocaleString();
+      if (bar) { bar.hidden = false; bar.value = done; bar.max = plan.remove.length; }
+      histStatusPaint();
+      await new Promise(ok => setTimeout(ok, 0));
+    }
+    WH2.rows = plan.keep;
+    histRecompute(); histStatus();
+    // Explicit user delete must shrink the device file: one-shot force
+    // save bypasses the anti-data-loss shrink guard for this save only.
+    if (window.__lpNativeWindowsForceSave) window.__lpNativeWindowsForceSave();
+    else if (window.__lpNativeWindowsChanged) window.__lpNativeWindowsChanged();
+    HISTBK.status = "Seed history deleted: " + plan.remove.length.toLocaleString() +
+      " rows removed, recorded windows untouched.";
+    toast("Seed history deleted");
+  } finally {
+    histSeedBusy = false;
+    if (bar) bar.hidden = true;
+    histStatusPaint();
+  }
+}
+window.__lpHist = {status: () => ({running: HISTBK.running, cutoff: HISTBK.cutoff,
+    split: lpSourceSplit(WH2.rows || []), lastRun: HISTBK.lastRun,
+    seed: (() => { const sr = (WH2.rows || []).filter(w => w && w.hist && w.hist.seed);
+      return {count: sr.length,
+        from: sr.length ? sr.reduce((a,w)=>Math.min(a,+w.close),Infinity) : null,
+        to: sr.length ? sr.reduce((a,w)=>Math.max(a,+w.close),0) : null}; })(),
+    calibration: lpHistCalibration(WH2.rows || [])}),
+  run: histBackfillRun, seedImport: histSeedImportBundled,
+  seedDelete: histSeedDelete};
+(function histWire() {
+  const q = (s) => document.querySelector(s);
+  const run = q("#histRun"); if (!run) return;
+  run.onclick = histBackfillRun;
+  const cancel = q("#histCancel");
+  if (cancel) cancel.onclick = () => { HISTBK.cancel = true; };
+  const range = q("#histRange");
+  if (range) range.onchange = histStatusPaint;
+  const csv = q("#histExportCsv"); if (csv) csv.onclick = () => histExport("csv");
+  const json = q("#histExportJson"); if (json) json.onclick = () => histExport("json");
+  const seedBtn = q("#histSeedImport"); if (seedBtn) seedBtn.onclick = histSeedImportBundled;
+  const seedDel = q("#histSeedDelete"); if (seedDel) seedDel.onclick = histSeedDelete;
+  const seedFile = q("#histSeedFile");
+  if (seedFile) seedFile.onchange = () => {
+    const f = seedFile.files && seedFile.files[0];
+    if (!f) return;
+    f.text().then((text) => {
+      let seed = null;
+      try { seed = JSON.parse(text.replace(/^\s*window\.LP_HIST_SEED\s*=\s*/, "").replace(/;\s*$/, "")); }
+      catch (e) {}
+      if (seed && seed.kind === "livepred-hist-seed") histSeedImport(seed, f.name);
+      else toast("That file is not a Livepred seed pack");
+      seedFile.value = "";
+    });
+  };
+  histStatusPaint();
+})();
+
 // __LP_NATIVE_HOOKS_END__
+
+var lastDrawAt = 0;
+function draw() {
+  
 requestAnimationFrame(draw);
   const pn = performance.now(); if (pn - lastDrawAt < 1000 / (+ST.fps || 30) - 3) return; lastDrawAt = pn;
   const cv = $("#chart"), w = cv.clientWidth, h = cv.clientHeight;
@@ -8805,7 +10432,8 @@ requestAnimationFrame(draw);
   const CW = lpChartWindow(S.range, S.open, S.close, now, ghostSec(), V.zoom, V.pan);
   let t0 = CW.t0, t1 = CW.t1;
   V.s0 = CW.base; V.b1 = CW.b1; V.t0 = t0; V.t1 = t1;
-  if (S.range === 15) { V.zoom = Math.max(V.zoom, CW.zoom); V.pan = CW.pan; }
+  V.zoom = CW.zoom; V.pan = CW.pan; // clamped view persists (long-range future-axis fix)
+  const LONG = lpChartLongRange(S.range), OVERLAY = lpChartOverlayAllowed(S.range);
 
   const firstTick = S.ticks.length ? S.ticks[0][0] : Infinity;
   const pts = [];
@@ -8819,9 +10447,9 @@ requestAnimationFrame(draw);
     if (Array.isArray(path)) {
       for (let i = 0; i < path.length; i++) {
         const t = w.close - 900 + i * 60, v = +path[i];
-        if (path[i] != null && isFinite(v) && v > 0 && t >= t0 - 120 && t < Math.min(firstCandle, firstTick)) pts.push([t, v, 1]);
+        if (path[i] != null && isFinite(v) && v > S.price * 0.5 && v < S.price * 2 && t >= t0 - 120 && t < Math.min(firstCandle, firstTick)) pts.push([t, v, 1]);
       }
-    } else if (w.end > 0 && w.close >= t0 - 120 && w.close < Math.min(firstCandle, firstTick)) {
+    } else if (w.end > S.price * 0.5 && w.end < S.price * 2 && w.close >= t0 - 120 && w.close < Math.min(firstCandle, firstTick)) {
       pts.push([w.close, +w.end, 1]);
     }
   }
@@ -8831,7 +10459,9 @@ requestAnimationFrame(draw);
     if (!nearTick) pts.push([te, c[2], 2]); }
   for (const p of S.ticks) if (p[0] >= t0 - 120 && p[0] <= t1) pts.push([p[0], p[1], 3]);
   pts.push([now, S.price, 4]); // endpoint IS live price (label asserts equal)
-  const SEG = lpChartSegments(pts.filter(q => q[0] >= t0 - 120 && q[0] <= t1));
+  const ptsIn = pts.filter(q => q[0] >= t0 - 120 && q[0] <= t1);
+  const SEG = lpChartSegments(LONG ? lpDownsamplePts(ptsIn, 900) : ptsIn,
+    LONG ? {gapSec: Math.max(300, (t1 - t0) / 240), jumpLim: 0.015} : null);
   const ptsD = SEG.points;
   const lastPt = SEG.points.length ? SEG.points[SEG.points.length - 1] : null;
   window.__lpChartStats = {range: S.range, span: Math.round(t1 - t0), t0, t1,
@@ -8839,33 +10469,37 @@ requestAnimationFrame(draw);
     lastPt: lastPt ? lastPt[1] : null, livePrice: S.price,
     lastPtDevPct: lastPt && S.price ? +Math.abs(lastPt[1] / S.price - 1).toFixed(5) : null,
     expectedSpan: S.range >= 60 ? S.range * 60 : null,
-    labels: chartLabelQueue ? chartLabelQueue.length : 0};
+    labels: chartLabelQueue ? chartLabelQueue.length : 0,
+    longRange: LONG, overlayHidden: !OVERLAY, pointsDrawn: SEG.points.length};
 
   const visPrices = [];
   for (const [t, p] of ptsD) if (t >= t0 && t <= t1) visPrices.push(p);
+  if (S.range > 15) for (const w of (WH2.rows || []))
+    if (w && +w.strike > S.price * 0.5 && +w.strike < S.price * 2 &&
+        w.close > t0 && w.close - 900 < t1) visPrices.push(+w.strike);
   let [lo, hi] = lpRobustRange(visPrices, [S.strike, S.price, S.disp], V.yz);
   const REM = liveRemainderForecast();
   const GH = ghostForecast(now);
   // Forecast wicks only stretch the axis when near live price (stale
   // preserved forecasts far away must not blow out the scale).
   const nearPx = (v) => isFinite(v) && Math.abs(v / S.price - 1) < 0.006;
-  if (ST.showPred !== false && PRED && PRED.candles) for (const c of PRED.candles) if (c.t >= t0 && c.t <= t1) { if (nearPx(c.l)) lo=Math.min(lo,c.l); if (nearPx(c.h)) hi=Math.max(hi,c.h); }
+  if (OVERLAY && ST.showPred !== false && PRED && PRED.candles) for (const c of PRED.candles) if (c.t >= t0 && c.t <= t1) { if (nearPx(c.l)) lo=Math.min(lo,c.l); if (nearPx(c.h)) hi=Math.max(hi,c.h); }
   if (ST.showPred !== false && ST.predHist !== false && S.range <= 15) for (const f of PRED_HIST) if ((!PRED || f.for !== PRED.for) && f.for >= S.open - 900 && !lpForecastStale(f, S.open, S.price)) for (const c of f.candles) if (c.t >= t0 && c.t <= t1) { if (nearPx(c.l)) lo = Math.min(lo, c.l); if (nearPx(c.h)) hi = Math.max(hi, c.h); }
-  if (ST.showPred !== false && REM && Array.isArray(REM.candles))
+  if (OVERLAY && ST.showPred !== false && REM && Array.isArray(REM.candles))
     for (const c of REM.candles) if (c.t >= t0 && c.t <= t1) { if (nearPx(c.l)) lo = Math.min(lo, c.l); if (nearPx(c.h)) hi = Math.max(hi, c.h); }
   if ((ST.chartType || "area") === "candle")
     for (const c of S.candles) if (c[0] + 60 >= t0 && c[0] <= t1 && Number.isFinite(c[3]) && Number.isFinite(c[4])) { lo = Math.min(lo, c[4]); hi = Math.max(hi, c[3]); }
-  try { const dynAx = dynamicForecast();
+  try { const dynAx = OVERLAY ? dynamicForecast() : null;
     if (dynAx && dynAx.open === S.open && nearPx(dynAx.bandLo) && nearPx(dynAx.bandHi)) {
       lo = Math.min(lo, dynAx.bandLo); hi = Math.max(hi, dynAx.bandHi);
     } } catch (e) {}
-  const LM = (ST.localModel !== false && ST.localModelOverlay !== false && window.__lpLocalModel)
+  const LM = (OVERLAY && ST.localModel !== false && ST.localModelOverlay !== false && window.__lpLocalModel)
     ? window.__lpLocalModel.current() : null;
   if (LM && LM.status === "ok" && LM.q10 != null && LM.q90 != null &&
       Math.abs(LM.q10 / S.price - 1) < 0.01 && Math.abs(LM.q90 / S.price - 1) < 0.01) {
     lo = Math.min(lo, LM.q10); hi = Math.max(hi, LM.q90);
   }
-  if (GH && ST.ghostFit === true) for (const p of GH) if (p.t >= t0 && p.t <= Math.min(t1, S.close)) { lo = Math.min(lo, p.c - p.d1 * 0.5); hi = Math.max(hi, p.c + p.d1 * 0.5); }
+  if (OVERLAY && GH && ST.ghostFit === true) for (const p of GH) if (p.t >= t0 && p.t <= Math.min(t1, S.close)) { lo = Math.min(lo, p.c - p.d1 * 0.5); hi = Math.max(hi, p.c + p.d1 * 0.5); }
   const pad = Math.max((hi - lo) * 0.14, S.strike * 0.0002);
   const yc0 = (lo + hi) / 2, yh0 = (hi - lo + 2 * pad) / 2 / V.yz, tl = yc0 - yh0, th = yc0 + yh0;
   [yMin, yMax] = lpFitAxisWindow(yMin, yMax, tl, th, S.range === 15);
@@ -8925,7 +10559,16 @@ requestAnimationFrame(draw);
   }
   const chartMode = ST.chartType || "area";
   if (chartMode === "candle" && S.candles.length) {
-    const visible = S.candles.filter(c => c[0] + 60 >= t0 && c[0] <= t1);
+    let visible = S.candles.filter(c => c[0] + 60 >= t0 && c[0] <= t1);
+    if (LONG && visible.length > 240) { // aggregate OHLC buckets, bounded draw
+      const bw = Math.ceil(visible.length / 240), agg = [];
+      for (let i = 0; i < visible.length; i += bw) {
+        const ch = visible.slice(i, i + bw);
+        agg.push([ch[0][0], ch[0][1], ch[ch.length - 1][2],
+          Math.max(...ch.map(c => c[3])), Math.min(...ch.map(c => c[4]))]);
+      }
+      visible = agg;
+    }
     const cw = clamp(PW / Math.max(visible.length, 1) * .58, 2, 9);
     for (const c of visible) {
       const x = X(c[0] + 30), o = c[1], cl = c[2], hiC = c[3], loC = c[4], rising = cl >= o;
@@ -8952,12 +10595,13 @@ requestAnimationFrame(draw);
       }
       g.globalAlpha = 1;
     }
-    for (const br of SEG.breaks.filter(b => b.to >= t0 && b.to <= t1).slice(-3))
+    for (const br of SEG.breaks.filter(b => b.to >= t0 && b.to <= t1 &&
+        (!LONG || (b.kind === "gap" && b.dt >= 1800))).slice(-(LONG ? 2 : 3)))
       drawChartLabel(g, br.kind === "gap" ? "gap " + Math.max(1, Math.round(br.dt / 60)) + "m"
         : "jump " + (br.jumpPct >= 0 ? "+" : "") + br.jumpPct.toFixed(2) + "%",
         X(br.to) + 4, T + 58, "#ffd166", L, PW, 45);
     g.strokeStyle = CC("lineColor", col); g.lineWidth = clamp(+ST.chartWidth || 2, 1, 4); g.lineJoin = "round"; g.lineCap = "round"; g.stroke();
-    if (ST.chartCurves !== false) {
+    if (!LONG && ST.chartCurves !== false) {
       // Smooth price curve over the raw line (raw stays primary; curve
       // endpoints exact so last point still equals live price).
       for (const seg of SEG.segments)
@@ -8966,7 +10610,18 @@ requestAnimationFrame(draw);
       drawChartLabel(g, "smooth price curve", L + 4, T + PH - 38, col, L, PW, 30);
     }
   }
-  if (ST.showPred !== false && ST.predHist !== false) {
+  if (LONG) {
+    // Sparse graded outcome dots (real strike+end only) + legend note.
+    g.save();
+    for (const mk of lpOutcomeMarkers(WH2.rows, t0, t1, 96)) {
+      g.beginPath(); g.arc(X(mk.t), Y(mk.end), 2.6, 0, 7);
+      g.fillStyle = mk.up ? upCol : dnCol; g.globalAlpha = 0.75; g.fill();
+    }
+    g.restore();
+    drawChartLabel(g, "Long range: price + strike steps + outcome dots · forecasts hidden",
+      L + 4, T + PH - 20, "#8593a3", L, PW, 35);
+  }
+  if (OVERLAY && ST.showPred !== false && ST.predHist !== false) {
     const hw = clamp(PW / 18 * .55, 3, 8);
     const gradeCap = lpGradeLabels(PRED_HIST, t0, t1, 3);
     for (const f of PRED_HIST) {
@@ -9070,7 +10725,7 @@ requestAnimationFrame(draw);
     if (gradeCap.hidden > 0)
       drawChartLabel(g, "+" + gradeCap.hidden + " more forecast grades", L + 4, T + PH - 20, ST.ghostColor || "#b388ff", L, PW, 35);
   }
-  if (ST.showPred !== false && PRED && Array.isArray(PRED.candles) && PRED.for >= S.open) {
+  if (OVERLAY && ST.showPred !== false && PRED && Array.isArray(PRED.candles) && PRED.for >= S.open) {
     const pcw = clamp(PW / 18 * .55, 3, 8);
     g.save(); g.globalAlpha = 0.62; g.setLineDash([3,3]); g.strokeStyle = ST.ghostColor || "#b388ff";
     g.beginPath(); g.moveTo(X(PRED.for),T); g.lineTo(X(PRED.for),T+PH); g.stroke(); g.setLineDash([]);
@@ -9117,7 +10772,7 @@ requestAnimationFrame(draw);
       X(PRED.for) + 4, T + 4, ST.ghostColor || "#b388ff", L, PW, 70);
     g.restore();
   }
-  if (ST.showPred !== false && REM && Array.isArray(REM.candles) && lpDynDeclutter(ST).remainder) {
+  if (OVERLAY && ST.showPred !== false && REM && Array.isArray(REM.candles) && lpDynDeclutter(ST).remainder) {
     g.save(); g.globalAlpha = 0.95; g.strokeStyle = "#ffd166"; g.lineWidth = 2; g.setLineDash([5,4]);
     g.beginPath(); g.moveTo(X(now), Y(S.disp));
     for (const c of REM.candles) g.lineTo(X(c.t + 60), Y(c.c));
@@ -9205,7 +10860,7 @@ requestAnimationFrame(draw);
       }
     } catch (e) { try { logErr("dynamic-chart", e); } catch (x) {} }
   }
-  if (GH) {
+  if (OVERLAY && GH) {
     const gc = ST.ghostColor || "#b388ff", line = () => { g.beginPath(); GH.forEach((p, i) => { const x = X(p.t), y = Y(p.c); i ? g.lineTo(x, y) : g.moveTo(x, y); }); };
     const band = (k, a) => { g.beginPath(); GH.forEach((p, i) => { const x = X(p.t), y = Y(p.c + p[k]); i ? g.lineTo(x, y) : g.moveTo(x, y); }); for (let i = GH.length - 1; i >= 0; i--) g.lineTo(X(GH[i].t), Y(GH[i].c - GH[i][k])); g.closePath(); g.globalAlpha = a; g.fillStyle = gc; g.fill(); };
     g.save(); g.beginPath(); g.rect(L, T, PW, PH); g.clip();
@@ -9274,8 +10929,8 @@ requestAnimationFrame(draw);
   try {
     const AR = arrowForecast(now);
     if (AR) {
-      if (ST.showCone !== false) drawArrow(g, AR, X, Y, now, L, T, PW, PH, upCol, dnCol);
-      if (ST.showSaw !== false) drawSawBadge(g, AR, L, T, PW, w < 520, !!(PRED || GH));
+      if (OVERLAY && ST.showCone !== false) drawArrow(g, AR, X, Y, now, L, T, PW, PH, upCol, dnCol);
+      if (OVERLAY && ST.showSaw !== false) drawSawBadge(g, AR, L, T, PW, w < 520, !!(PRED || GH));
     }
   } catch (e) {}
   flushChartLabels(g);
@@ -9644,46 +11299,72 @@ window.addEventListener("online", () => resumeSync("online"));
 let wl = null; const wake = async () => { try { if (ST.wake && navigator.wakeLock) wl = await navigator.wakeLock.request("screen"); } catch (e) {} }; wake(); document.addEventListener("visibilitychange", () => { if (!document.hidden) wake(); });
 
 // Independent collapse/expand state for analysis modules.
-(function setupModules() {
-  document.querySelectorAll("#callCard,#tellCard,#coachCard,#aiCard,#autoCard,#localCard,#patCard,#eventsCard,#learnCard,#boardCard,#whaleCard").forEach(card => {
-    card.classList.add("module");
-    const header = card.querySelector(".sec-h");
-    if (!header) return;
+// v72 unified registry: EVERY #sidePanel card registers (new modules
+// settle/ctx/dna/forecaster were missing from the old hardcoded selector,
+// so they had no Expand/Collapse button at all). Registration is
+// idempotent and re-run from applyLayout, so dynamically inserted cards
+// (gfSystemCard) get toggles too. One truth: ST.collapsed + qol sync
+// events; aria-expanded on the toggle; state persists across layouts.
+const LP_MODULE_SELECTOR = "#sidePanel > .card";
+function lpSetModuleCollapsed(card, collapsed, dispatch) {
+  card.classList.toggle("collapsed", collapsed);
+  ST.collapsed[card.id] = collapsed;
+  const b = card.querySelector(".module-toggle");
+  if (b) { b.textContent = collapsed ? "Expand" : "Collapse";
+    b.setAttribute("aria-expanded", String(!collapsed)); }
+  if (dispatch) {
+    saveST();
+    try { window.dispatchEvent(new CustomEvent("lp-module-collapsed",
+      {detail: {id: card.id, collapsed}})); } catch (e) {}
+  }
+}
+function lpRegisterModule(card) {
+  if (!card || !card.id || card.dataset.lpModuleReg) return;
+  const header = card.querySelector(".sec-h");
+  if (!header) return;
+  card.dataset.lpModuleReg = "1";
+  card.classList.add("module");
+  if (!card.querySelector(":scope > .module-body")) {
     const body = document.createElement("div");
     body.className = "module-body";
+    body.id = card.id + "-body";
     // .module-keep rows (Auto Trader quick settings) stay visible collapsed.
     let anchor = header;
-    while (anchor.nextSibling && anchor.nextSibling.classList && anchor.nextSibling.classList.contains("module-keep")) anchor = anchor.nextSibling;
+    while (anchor.nextSibling && anchor.nextSibling.classList &&
+           anchor.nextSibling.classList.contains("module-keep"))
+      anchor = anchor.nextSibling;
     while (anchor.nextSibling) body.appendChild(anchor.nextSibling);
     anchor.after(body);
-    const btn = document.createElement("button");
+  }
+  let btn = header.querySelector(".module-toggle");
+  if (!btn) {
+    btn = document.createElement("button");
     btn.type = "button"; btn.className = "module-toggle";
-    const narrow = !!(window.matchMedia && window.matchMedia("(max-width: 1099px)").matches);
-    const collapsed = ST.collapsed[card.id] != null ? !!ST.collapsed[card.id] : (!!ST.startCollapsed || (narrow && (card.id === "coachCard" || card.id === "aiCard")));
-    card.classList.toggle("collapsed", collapsed);
-    btn.textContent = collapsed ? "Expand" : "Collapse";
-    btn.setAttribute("aria-expanded", String(!collapsed));
     header.appendChild(btn);
-    btn.addEventListener("click", () => {
-      const next = !card.classList.contains("collapsed");
-      card.classList.toggle("collapsed", next);
-      ST.collapsed[card.id] = next;
-      btn.textContent = next ? "Expand" : "Collapse";
-      btn.setAttribute("aria-expanded", String(!next));
-      saveST();
-      // Keep the qol Fit collapse state in sync (two systems, one truth).
-      try { window.dispatchEvent(new CustomEvent("lp-module-collapsed", {detail: {id: card.id, collapsed: next}})); } catch (e) {}
-    });
+  }
+  btn.setAttribute("aria-controls", card.id + "-body");
+  const narrow = !!(window.matchMedia &&
+    window.matchMedia("(max-width: 1099px)").matches);
+  const collapsed = ST.collapsed[card.id] != null ? !!ST.collapsed[card.id]
+    : (!!ST.startCollapsed ||
+       (narrow && (card.id === "coachCard" || card.id === "aiCard")));
+  lpSetModuleCollapsed(card, collapsed, false);
+  btn.addEventListener("click", () => {
+    lpSetModuleCollapsed(card, !card.classList.contains("collapsed"), true);
   });
-  // qol dock Expand all / Collapse all must also clear this system's state,
-  // otherwise modules stay stuck collapsed (v50 bug).
+}
+window.__lpRegisterModule = lpRegisterModule;
+window.__lpModuleIds = () =>
+  [...document.querySelectorAll(LP_MODULE_SELECTOR)].map(c => c.id);
+(function setupModules() {
+  document.querySelectorAll(LP_MODULE_SELECTOR).forEach(lpRegisterModule);
+  // qol dock / Settings Expand all + Collapse all clear this state too,
+  // otherwise modules stay stuck collapsed (v50 bug class).
   window.addEventListener("lp-modules-collapsed", (e) => {
     const collapsed = !!(e.detail && e.detail.collapsed);
-    document.querySelectorAll("#callCard,#tellCard,#coachCard,#aiCard,#autoCard,#localCard,#patCard,#eventsCard,#learnCard,#boardCard,#whaleCard").forEach(card => {
-      card.classList.toggle("collapsed", collapsed);
-      ST.collapsed[card.id] = collapsed;
-      const b = card.querySelector(".module-toggle");
-      if (b) { b.textContent = collapsed ? "Expand" : "Collapse"; b.setAttribute("aria-expanded", String(!collapsed)); }
+    document.querySelectorAll(LP_MODULE_SELECTOR).forEach(card => {
+      lpRegisterModule(card);
+      lpSetModuleCollapsed(card, collapsed, false);
     });
     saveST();
   });
@@ -9691,11 +11372,9 @@ let wl = null; const wake = async () => { try { if (ST.wake && navigator.wakeLoc
     if (!e.detail || !e.detail.id) return;
     const card = document.getElementById(e.detail.id);
     if (!card) return;
-    const collapsed = !!e.detail.collapsed;
-    card.classList.toggle("collapsed", collapsed);
-    ST.collapsed[card.id] = collapsed;
-    const b = card.querySelector(".module-toggle");
-    if (b) { b.textContent = collapsed ? "Expand" : "Collapse"; b.setAttribute("aria-expanded", String(!collapsed)); }
+    lpRegisterModule(card);
+    if (!!e.detail.collapsed !== card.classList.contains("collapsed"))
+      lpSetModuleCollapsed(card, !!e.detail.collapsed, false);
     saveST();
   });
 })();
@@ -9792,6 +11471,7 @@ function applySettings() {
   if (ST.showPat || ST.showBoard) PS.key = "";
   lastAn = 0; lastTell = 0;
 }
+window.__lpBoot("buildSettings start");
 (function buildSettings() {
   $("#s_theme").value = ST.theme || "midnight";
   $("#s_upcolor").value = ST.upColor || "#2ee59d"; $("#s_dncolor").value = ST.dnColor || "#ff5a5f"; $("#s_accent").value = ST.accentColor || "#f7931a";
@@ -9936,7 +11616,7 @@ function applySettings() {
     c.onchange = () => { ST.pats[P.id] = c.checked; saveST(); applySettings(); };
     l.append(t, c); box.appendChild(l);
   }
-  const bind = (id, key, get) => { $(id).onchange = () => { ST[key] = get($(id)); if (key === "autoMode" && ST.autoMode === "free" && !ST.alwaysPaperExplicit) ST.alwaysPaperTrade = true; if (key === "localModel") ST.localModelExplicit = true; if (key === "localModelOverlay") ST.localModelOverlayExplicit = true; saveST(); applySettings(); if (key === "wake") { if (ST.wake) wake(); else if (wl && wl.release) wl.release().catch(() => {}); } }; };
+  const bind = (id, key, get) => { $(id).onchange = () => { ST[key] = get($(id)); if (key === "autoMode" && ST.autoMode === "free" && !ST.alwaysPaperExplicit) ST.alwaysPaperTrade = true; if (key === "localModel") { ST.localModelExplicit = true; ST.localModelUserOffAt = ST.localModel ? 0 : Date.now(); } if (key === "localModelOverlay") ST.localModelOverlayExplicit = true; saveST(); applySettings(); if (key === "wake") { if (ST.wake) wake(); else if (wl && wl.release) wl.release().catch(() => {}); } }; };
   bind("#s_calls", "showCalls", (e) => e.checked); bind("#s_pat", "showPat", (e) => e.checked);
   bind("#s_realisticFills", "realisticFills", (e) => e.checked);
   if ($("#s_allowSimulatedFills")) { bind("#s_allowSimulatedFills", "allowSimulatedFills", (e) => e.checked);
@@ -10015,6 +11695,13 @@ function applySettings() {
   if ($("#s_layoutMode")) { $("#s_layoutMode").value = lpLayoutModeValid(ST.layoutMode);
     $("#s_layoutMode").onchange = () => { ST.layoutMode = lpLayoutModeValid($("#s_layoutMode").value);
       saveST(); applyLayout(); toast("Layout: " + ST.layoutMode); }; }
+  if ($("#s_guiScale")) { $("#s_guiScale").value =
+      ["auto","compact","comfortable","large"].includes(ST.guiScale) ? ST.guiScale : "auto";
+    $("#s_guiScale").onchange = () => { ST.guiScale = $("#s_guiScale").value;
+      saveST(); applyLayout(); toast("GUI scale: " + ST.guiScale); }; }
+  if ($("#s_guiFit")) { $("#s_guiFit").checked = ST.guiFit !== false;
+    $("#s_guiFit").onchange = () => { ST.guiFit = $("#s_guiFit").checked;
+      saveST(); applyLayout(); }; }
   [["#s_ctxFlow","ctxFlow"],["#s_ctxBook","ctxBook"],["#s_ctxKalshi","ctxKalshi"],["#s_ctxCross","ctxCross"],["#s_ctxNews","ctxNews"]].forEach(([id,key]) => {
     const el = $(id); if (!el) return; el.checked = ST[key] !== false;
     el.onchange = () => { ST[key] = el.checked; saveST(); CTX.lastRender = 0; };
@@ -10032,6 +11719,28 @@ function applySettings() {
   $("#s_tradeCooldownOn").checked = ST.tradeCooldownOn !== false; $("#s_activeLimitOn").checked = ST.activeTradeLimitOn !== false;
   $("#s_maxOpen").value = ST.maxOpenPos || 0; $("#s_streakN").value = ST.lossStreakN || 0; $("#s_streakMin").value = ST.lossStreakMin || 15;
   bind("#s_rlOn", "dailyLossOn", (e) => e.checked);
+  // v72 risk warnings GUI: chips + one-tap safe paper preset (confirm;
+  // never auto-changes the user's caps).
+  const renderRiskWarn = () => {
+    const host = $("#lpRiskWarnChips"); if (!host) return;
+    const w = lpRiskWarnings({maxWin: +ST.autoMax || 0,
+      maxOpen: +ST.maxOpenPos || 0, dailyLossOn: !!ST.dailyLossOn,
+      dailyLossLimit: +ST.dailyLossLimit || 0, todayPnl: todayRealizedPnl(),
+      balance: A.balance, stakePct: +ST.autoStakePct || 0});
+    host.innerHTML = w.length
+      ? w.map(x => '<span class="chip" style="background:#7c2d12;color:#fed7aa">⚠ ' +
+          escapeHtml(x.text) + "</span>").join("")
+      : '<span class="chip a">caps look sane</span>';
+  };
+  window.__lpRenderRiskWarn = renderRiskWarn;
+  renderRiskWarn();
+  if ($("#lpSafePaperPreset")) $("#lpSafePaperPreset").onclick = () => {
+    if (!confirm("Apply safe paper preset? Max 3 bets/window, max 3 open, daily loss limit $2 ON. Your other settings stay.")) return;
+    ST.autoMax = 3; ST.maxOpenPos = 3; ST.dailyLossOn = true; ST.dailyLossLimit = 2;
+    saveST(); renderRiskWarn();
+    try { $("#s_rlOn").checked = true; $("#s_rlAmt").value = 2; } catch (e) {}
+    toast("Safe paper preset applied: max 3/window · max 3 open · daily loss $2 on");
+  };
   bind("#s_rlAmt", "dailyLossLimit", (e) => clamp(parseFloat(e.value) || 50, 0.5, 1e6)); // v66: $2 small-balance limit must not clamp to $5
   bind("#s_tradeCooldownOn", "tradeCooldownOn", (e) => e.checked);
   bind("#s_activeLimitOn", "activeTradeLimitOn", (e) => e.checked);
@@ -10054,7 +11763,7 @@ $("#s_colorreset").onclick = () => {
   const setCheck = (id, key, defTrue) => {
     const el = g(id); if (!el) return;
     el.checked = defTrue ? ST[key] !== false : !!ST[key];
-    el.onchange = () => { ST[key] = el.checked; if (key === "localModel") ST.localModelExplicit = true; if (key === "localModelOverlay") ST.localModelOverlayExplicit = true; saveST(); applySettings(); };
+    el.onchange = () => { ST[key] = el.checked; if (key === "localModel") { ST.localModelExplicit = true; ST.localModelUserOffAt = ST.localModel ? 0 : Date.now(); } if (key === "localModelOverlay") ST.localModelOverlayExplicit = true; saveST(); applySettings(); };
   };
   const setNum = (id, key, lo, hi, def) => {
     const el = g(id); if (!el) return;
@@ -10101,7 +11810,7 @@ $("#s_colorreset").onclick = () => {
   setColor("#s_c_btnUp", "btnUpColor", "#2ee59d");
   setColor("#s_c_btnDn", "btnDnColor", "#ff5a5f");
 
-  const modCards = ["#callCard","#tellCard","#coachCard","#aiCard","#autoCard","#patCard","#boardCard","#whaleCard"];
+  const modCards = () => [...document.querySelectorAll("#sidePanel > .card")].map(c => "#" + c.id); // v72: all modules incl. settle/ctx/dna/forecaster/system
   const setAllMods = (on) => {
     ST.showCalls = ST.showTell = ST.showPat = ST.showBoard = ST.showWhale = ST.showAuto = ST.showCoach = ST.showAI = on;
     ["#s_calls","#s_tell","#s_pat","#s_board","#s_wcard","#s_showAuto","#s_showCoach","#s_showAI"].forEach(id => { const e = g(id); if (e) e.checked = on; });
@@ -10110,7 +11819,7 @@ $("#s_colorreset").onclick = () => {
   if (g("#s_modAllOn")) g("#s_modAllOn").onclick = () => setAllMods(true);
   if (g("#s_modAllOff")) g("#s_modAllOff").onclick = () => setAllMods(false);
   if (g("#s_modExpandAll")) g("#s_modExpandAll").onclick = () => {
-    modCards.forEach(id => {
+    modCards().forEach(id => {
       const c = g(id); if (!c) return;
       c.classList.remove("collapsed");
       ST.collapsed[c.id] = false;
@@ -10121,7 +11830,7 @@ $("#s_colorreset").onclick = () => {
     try { window.dispatchEvent(new CustomEvent("lp-modules-collapsed", {detail: {collapsed: false}})); } catch (e) {}
   };
   if (g("#s_modCollapseAll")) g("#s_modCollapseAll").onclick = () => {
-    modCards.forEach(id => {
+    modCards().forEach(id => {
       const c = g(id); if (!c) return;
       c.classList.add("collapsed");
       ST.collapsed[c.id] = true;
@@ -10278,7 +11987,7 @@ if ($("#exportForecast")) $("#exportForecast").onclick = () => {
     s.querySelector(".set-name").textContent = name; d.appendChild(s);
     let n = h.nextElementSibling;
     while (n && !n.classList.contains("set-g")) { const nx = n.nextElementSibling; d.appendChild(n); n = nx; }
-    h.replaceWith(d); d.open = !!ST.setOpen[name];
+    h.replaceWith(d); d.open = ST.setOpen[name] != null ? !!ST.setOpen[name] : name === "Data feeds";
     d.ontoggle = () => { if (window.__lpSetSearching) return; ST.setOpen[name] = d.open; saveST(); };
   });
 })();
@@ -10663,9 +12372,47 @@ renderAI();
 
 renderLists();
 setView(curView);
-if ("serviceWorker" in navigator && location.protocol.startsWith("http")) navigator.serviceWorker.register("sw.js").catch(() => {});
+if ("serviceWorker" in navigator && location.protocol.startsWith("http") && !(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())) navigator.serviceWorker.register("sw.js?v=20261223af").catch(() => {});
+syncAutoUI(); try { renderAuto(nowS()); } catch (e) {}
+if ($("#feedRetryBtn")) $("#feedRetryBtn").onclick = () => {
+  toast("Retrying Coinbase + Kalshi feeds…");
+  try { connect(); } catch (e) {}
+  try { poll(); } catch (e) {}
+  try { loadCandles(); } catch (e) {}
+  try { loadKalshi(); } catch (e) {}
+};
+window.__lpBoot("feed bootstrap");
 connect(); loadCandles(); loadKalshi();
+// v73 feed bootstrap: fresh state must not sit on Connecting forever.
+[3000, 8000, 15000, 30000].forEach(ms => setTimeout(() => {
+  if (!S.price) { try { connect(); } catch (e) {} try { poll(); } catch (e) {} }
+  if (!K.ok) { try { loadKalshi(true); } catch (e) {} }
+}, ms));
 setInterval(poll, 2000);
+// v74 boot watchdog: plain banner + copyable boot report if not ready in 10s.
+setTimeout(() => {
+  const problems = [];
+  if (!S.price) problems.push("no live BTC price");
+  if (!document.querySelector("#lpImportSet")) problems.push("settings importer missing");
+  if (!document.querySelector("#qolSearch")) problems.push("settings search missing");
+  if (typeof window.LP_LOCAL_MODEL === "undefined") problems.push("local model data missing");
+  window.__lpBoot("boot watchdog check", problems.length ? problems.join(", ") : null);
+  if (!problems.length || document.querySelector("#lpBootBanner")) return;
+  const b = document.createElement("div"); b.id = "lpBootBanner";
+  b.style.cssText = "position:fixed;left:12px;right:12px;bottom:12px;z-index:9999;background:#7c2d12;color:#fff;padding:14px;border-radius:14px;font-size:15px";
+  b.innerHTML = "<b>Livepred boot problem:</b> " + problems.join(", ") +
+    ". Your saved windows/ticks on device are not deleted. " +
+    '<button id="lpBootRetry" type="button">Retry feeds</button> ' +
+    '<button id="lpBootCopy" type="button">Copy boot report</button>';
+  document.body.appendChild(b);
+  const rb = document.querySelector("#lpBootRetry");
+  if (rb) rb.onclick = () => { try { connect(); poll(); loadKalshi(true); } catch (e) {} };
+  const cb = document.querySelector("#lpBootCopy");
+  if (cb) cb.onclick = () => { try { navigator.clipboard.writeText(
+    "Livepred boot report " + JSON.stringify(LP_BUILD) + "\n" +
+    window.__lpBootLog.map(x => new Date(x.t).toISOString() + " " + x.step +
+      (x.err ? " ERROR " + x.err : "")).join("\n")); } catch (e) {} };
+}, 10000);
 (function kalshiLoop(){ const left = S.close ? S.close - nowS() : 999;
   // v66: poll faster than the 10s fill-freshness window while auto is on.
   // v68: open managed position -> ~3s quotes (~2s last 2m) so the exit
