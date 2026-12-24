@@ -1,25 +1,22 @@
 {
   "app": "Livepred",
   "package": "app.livepred",
-  "versionName": "5.1",
-  "versionCode": 42,
-  "webCache": "20261224l",
+  "versionName": "5.2",
+  "versionCode": 43,
+  "webCache": "20261224m",
   "apkUrl": "https://livepred.gokublueslayerio.workers.dev/livepred-android-debug.apk",
-  "sha256": "00cdb522430cc0a1954e4c9cc241a8a61a9fcaecca1ae9a101533790cfb4fbc0",
-  "sizeBytes": 4495553,
+  "sha256": "492640dea9f317b6ffa6d1604cdcf066d6287213354db20115000e223d8b7c97",
+  "sizeBytes": 4499649,
   "minAndroidSdk": 23,
   "mandatory": false,
-  "publishedAt": "2026-12-24T10:12:20Z",
+  "publishedAt": "2026-12-24T16:40:16Z",
   "changelog": [
-    "v87 Proof Center: overnight recorder modules ticking/count/last success, window gaps 12h/24h, Morning Report 12h P&L by tag + systems right/wrong + alerts",
-    "Calibration dashboard predicted vs actual buckets by system; data quality/backup center (duplicates, missing path/quote/settle, backup due)",
-    "Beginner mode: first-run guide, plain tiles, glossary supply/demand/edge/confluence, safe paper defaults; What is this on Oracle/Proof/Beginner",
-    "Text selection/copy fixed in modules/settings/errors; Copy proof/morning summary + glossary buttons; chart/controls stay select-none",
-    "Auto audit: quote blocker plain maintenance/off/stale + auto-retry, silent blockers named, decision log, first-blocker diagnostics",
-    "Probe simulated paper when no quote (labeled, never mirror, toggle); Force Fire paper override confirm-tap ignores edge/timing/AI/quote, respects balance/max-open/daily hard caps, mirror refuses, journaled",
-    "Live Check reports proof/morning/calibration/data-quality/edge journal/probe/confluence/auto decision log",
-    "Symbiosis Bus: DNA/Pattern/Oracle/Local/AI/Context/Settlement/Dynamic/Whales/Flow share signal state, graded influence weights, DNA pattern-adjusted display, journal both \u2014 shadow, no trade gate change"
+    "v88 web default Auto on workers.dev (Kalshi CORS fallback to Worker; Direct only GitHub Pages/file)",
+    "Cross-exchange/news via Worker allowlist proxy; DNA null% fixed; Pattern 30-candle threshold",
+    "Journal tiles match trades; duplicate auto fills blocked; right-panel clipping; EDGE chip aligns WAIT",
+    "Collapsed modules live summaries; cloud sync tablet<->web windows/AI/journal recorded wins, keys never sync; Proof Center sync row",
+    "WORKER REDEPLOY REQUIRED for /api/proxy + /api/sync"
   ],
-  "web": "v87",
-  "cache": "20261224l"
+  "web": "v88",
+  "cache": "20261224m"
 }

@@ -911,16 +911,17 @@ function lpBacktest(){
         pnl+=win?contracts-cost-fee:-cost-fee; bal=pnl; peak=Math.max(peak,bal); dd=Math.min(dd,bal-peak);}
       out.push(`${p.label}: ${n} bets · ${n?Math.round(wins/n*100):0}% win · P&L $${pnl.toFixed(2)} · max drawdown $${dd.toFixed(2)}`);
     }
-    $("#lpBtOut").textContent=rows.length?("Windows replayed: "+rows.length+"\n"+out.join("\n")):"No saved windows with paths yet — import or sync windows first.";
+    $("#lpBtOut").textContent=rows.length?("Backtest replay (separate from Journal above): "+rows.length+" saved windows with paths\n"+out.join("\n")):"Backtest: no saved windows with price paths yet — sync/import windows first. Journal tiles below still match your trades.";
     lpJournalTiles();
   };
   lpJournalTiles();
+  if(!window.__lpJournalTimer)window.__lpJournalTimer=setInterval(()=>{try{lpJournalTiles();}catch(e){}},5000);
 }
 function lpJournalTiles(){
   const host=$("#lpJournalTiles");if(!host)return;
   let trades=[];try{const W=JSON.parse(localStorage.getItem("btc15_wallets_v1")||"{}");
     Object.values(W).forEach(w=>{if(w&&Array.isArray(w.trades))trades=trades.concat(w.trades);});}catch(e){}
-  const closed=trades.filter(t=>t&&(t.pnl!=null||t.profit!=null));
+  const closed=trades.filter(t=>t&&t.status!=="open"&&(t.pnl!=null||t.profit!=null||["won","lost","sold"].includes(t.status)));
   const pnl=t=>+(t.pnl??t.profit??0);
   const agg=list=>({n:list.length,w:list.filter(t=>pnl(t)>0).length,p:list.reduce((s,t)=>s+pnl(t),0)});
   const all=agg(closed),up=agg(closed.filter(t=>/up|yes/i.test(t.side||""))),dn=agg(closed.filter(t=>/down|no/i.test(t.side||"")));

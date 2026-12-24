@@ -575,6 +575,22 @@ export default {
       if (!/(^|\.)(soundcloud\.com|snd\.sc)$/.test(host)) return j({error: "Only SoundCloud links"}, 400);
       const r = await fetch("https://soundcloud.com/oembed?format=json&url=" + encodeURIComponent(t), {headers: {"Accept": "application/json"}});
       return new Response(await r.text(), {status: r.status, headers: {"Content-Type": "application/json", "Cache-Control": "public, max-age=3600"}}); }
+    if (u.pathname === "/api/proxy" && req.method === "GET") {
+      // v88 allowlist proxy for cross-exchange + RSS (browser CORS).
+      const target = u.searchParams.get("url") || "";
+      let th = ""; try { th = new URL(target).hostname; } catch (e) {}
+      const okHosts = ["api.kraken.com","www.bitstamp.net","cointelegraph.com",
+        "www.coindesk.com","bitcoinmagazine.com","www.federalreserve.gov",
+        "www.btc-echo.de"];
+      if (!okHosts.includes(th)) return j({error: "Proxy host not allowlisted"}, 403);
+      try {
+        const r = await fetch(target, {headers: {"Accept": "application/json, application/rss+xml, text/xml"},
+          cf: {cacheTtl: th.includes("kraken") || th.includes("bitstamp") ? 30 : 600, cacheEverything: true}});
+        return new Response(await r.text(), {status: r.status,
+          headers: {"Content-Type": r.headers.get("Content-Type") || "text/plain",
+            "Cache-Control": "public, max-age=60"}});
+      } catch (e) { return j({error: "Proxy upstream unreachable"}, 502); }
+    }
     if (!env.TOKEN || req.headers.get("Authorization") !== "Bearer " + env.TOKEN) return j({error:"Unauthorized — access token missing or does not match Worker TOKEN secret"}, 401);
     const db = env.DB; await init(db);
     if (u.pathname.startsWith("/api/kdemo/")) return j({error: "Demo route removed in v78: it pointed at production. Use /api/klive/* (REAL money, kill switch + caps) or paper mode."}, 410);
@@ -642,6 +658,42 @@ export default {
       const since = +u.searchParams.get("since") || 0;
       const { results } = await db.prepare("SELECT t,p FROM ticks WHERE t > ? ORDER BY t LIMIT 2000").bind(since).all();
       return j(results);
+    }
+    if (u.pathname === "/api/sync") {
+      // v88 tablet<->web sync: windows/AI/journal/trades, recorded wins,
+      // keys stripped client+server, token required (above).
+      await db.prepare("CREATE TABLE IF NOT EXISTS sync_items (kind TEXT, id TEXT, json TEXT, rank INTEGER, updated INTEGER, PRIMARY KEY(kind,id))").run();
+      const strip = (o) => { if (Array.isArray(o)) return o.map(strip);
+        if (!o || typeof o !== "object") return o; const out = {};
+        for (const [k, v] of Object.entries(o))
+          if (!/api[_-]?key|secret|token|password|private[_-]?key|authorization/i.test(k)) out[k] = strip(v);
+        return out; };
+      const rank = (w) => /recorded|worker|native|proxy/.test(String((w && w.src) || "")) ? 2 :
+        /kalshi-history|seed/.test(String((w && w.src) || "")) ? 0 : 1;
+      if (req.method === "POST") {
+        const b = strip(await req.json().catch(() => ({})));
+        const now = Math.floor(Date.now() / 1000); let saved = 0;
+        const put = async (kind, id, item, rk) => {
+          if (!id) return;
+          const cur = await db.prepare("SELECT rank FROM sync_items WHERE kind=? AND id=?").bind(kind, String(id)).first();
+          if (cur && cur.rank > rk) return; // recorded wins
+          await db.prepare("INSERT OR REPLACE INTO sync_items (kind,id,json,rank,updated) VALUES (?,?,?,?,?)")
+            .bind(kind, String(id), JSON.stringify(item).slice(0, 200000), rk, now).run();
+          saved++;
+        };
+        for (const w of (b.windows || []).slice(-500)) await put("window", w.close, w, rank(w));
+        for (const x of (b.ai || []).slice(-200)) await put("ai", (x.at || "") + "|" + (x.close || ""), x, 1);
+        for (const x of (b.journal || []).slice(-500)) await put("journal", (x.at || "") + "|" + (x.window || ""), x, 1);
+        for (const x of (b.trades || []).slice(-200)) await put("trade", x.id || ((x.t || "") + "|" + (x.close || "") + "|" + (x.side || "")), x, 1);
+        const n = await db.prepare("SELECT COUNT(*) n FROM sync_items WHERE kind='window'").first("n");
+        return j({ok: true, saved, windows: Array.from({length: Math.min(n || 0, 1)}), windowCount: n || 0});
+      }
+      const grab = async (kind, limit) => {
+        const {results} = await db.prepare("SELECT json FROM sync_items WHERE kind=? ORDER BY updated DESC LIMIT ?").bind(kind, limit).all();
+        return results.map(r => { try { return JSON.parse(r.json); } catch (e) { return null; } }).filter(Boolean);
+      };
+      return j({windows: await grab("window", 500), ai: await grab("ai", 200),
+        journal: await grab("journal", 500), trades: await grab("trade", 200)});
     }
     if (u.pathname === "/api/windows") {
       const since = +u.searchParams.get("since") || 0;

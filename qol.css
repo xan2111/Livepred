@@ -696,3 +696,10 @@ input[type=text],input[type=number],input[type=url],input[type=search],textarea{
 body.beginner-mode .tile small{font-size:11.5px;line-height:1.5}
 body.beginner-mode #beginnerCard{border-color:color-mix(in srgb,var(--up) 55%,var(--line))}
 #beginnerCard .lp-details summary{cursor:pointer;font-weight:700;padding:4px 0}
+
+/* v88 right-panel clipping fix */
+#sidePanel{overflow-x:hidden;box-sizing:border-box}
+#sidePanel>.card{max-width:100%;box-sizing:border-box;overflow-wrap:anywhere}
+#sidePanel .sec-h{min-width:0;flex-wrap:wrap}
+#sidePanel .sec-t,#sidePanel .sec-s{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.layout,.main-grid{max-width:100vw;overflow-x:hidden}

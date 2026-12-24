@@ -1,6 +1,6 @@
 (() => {
 "use strict";
-const LP_BUILD = {web: "v87", cache: "20261224l", android: "5.1", versionCode: 42};
+const LP_BUILD = {web: "v88", cache: "20261224m", android: "5.2", versionCode: 43};
 // v74 boot log: every init step timestamped; watchdog banner if boot stalls.
 window.__lpBootLog = [];
 window.__lpBoot = function (step, err) {
@@ -84,9 +84,51 @@ window.__lpBuild = LP_BUILD;
   // Kalshi public direct attempt, AI endpoint direct. Kalshi may block
   // browser CORS — then plain message, Coinbase/model keeps running;
   // Auto falls back to Worker, Direct never touches Worker.
-  function lpDataRouteResolve(setting, native) {
+  function lpDataRouteResolve(setting, native, host) {
     if (["direct", "worker", "auto"].includes(setting)) return setting;
-    return native ? "auto" : "direct";
+    if (native) return "auto";
+    // v88: on the Worker origin itself default Auto (direct first,
+    // Worker fallback) — Direct default caused Kalshi CORS offline +
+    // fake-503 cloud sync on workers.dev. GitHub Pages/file = Direct.
+    const h = String(host || "");
+    return /(^|\.)workers\.dev$/.test(h) || h === "localhost" ||
+      h === "127.0.0.1" ? "auto" : "direct";
+  }
+  function lpPctText(v) { return v == null || !isFinite(v) ? "\u2014" :
+    Math.round(v) + "%"; }
+  function lpEdgeChip(bb, topEv) {
+    if (bb && bb.verdict === "GO") return {text: "edge found", cls: "g"};
+    if (topEv > 0) return {text: "thin edge \u00b7 WAIT", cls: "a"};
+    return {text: "no edge", cls: ""};
+  }
+  function lpSrcRank(src) {
+    return /recorded|worker|native|proxy/.test(String(src || "")) ? 2 :
+      /kalshi-history|seed/.test(String(src || "")) ? 0 : 1;
+  }
+  function lpSyncMergeWindows(local, remote) {
+    const by = new Map();
+    for (const w of [].concat(local || [], remote || [])) {
+      if (!w || !(+w.close > 0)) continue;
+      const cur = by.get(+w.close);
+      if (!cur || lpSrcRank(w.src) > lpSrcRank(cur.src) ||
+          (lpSrcRank(w.src) === lpSrcRank(cur.src) &&
+           (w.path ? 1 : 0) > (cur.path ? 1 : 0))) by.set(+w.close, w);
+    }
+    return [...by.values()].sort((a, b) => a.close - b.close);
+  }
+  function lpSyncStripKeys(o) {
+    if (Array.isArray(o)) return o.map(lpSyncStripKeys);
+    if (!o || typeof o !== "object") return o;
+    const out = {};
+    for (const [k, v] of Object.entries(o))
+      if (!/api[_-]?key|secret|token|password|private[_-]?key|authorization/i.test(k))
+        out[k] = lpSyncStripKeys(v);
+    return out;
+  }
+  function lpIsDupAutoFill(pos, cand, now) {
+    return (pos || []).some(q => q && q.auto && +q.close === +cand.close &&
+      q.side === cand.side && +q.c === +cand.c && +q.n === +cand.n &&
+      Math.abs((+q.t || 0) - now) <= 15);
   }
   function lpDirectKalshiUrl(url) {
     const u = String(url || "");
@@ -113,9 +155,10 @@ window.__lpBuild = LP_BUILD;
       setting = (JSON.parse(localStorage.getItem("btc15_settings_v1") || "{}") || {}).dataRoute || "";
     } catch (e) {} }
     const native = !!(window.__lpNative && window.__lpNative.native);
-    return lpDataRouteResolve(setting, native);
+    return lpDataRouteResolve(setting, native, location.hostname);
   };
   window.__lpDataRoute = lpDataRouteNow;
+  window.__lpV88 = {lpDataRouteResolve, lpPctText, lpEdgeChip, lpSyncMergeWindows, lpSyncStripKeys, lpIsDupAutoFill};
   window.__lpDirectRouteText = lpDirectRouteText;
   const lpDirectBlocked = (route) => new Response(
     JSON.stringify({error: lpDirectRouteText(route), route}),
@@ -5491,7 +5534,9 @@ function renderCalls(m, now, tp) {
   const topEv = Math.max(top.a.evH, top.a.evS);
   CALLS = {rs, top, topEv, tp, close: S.close};
   $("#cmSub").textContent = "Live odds · " + left + " left · $" + stake + " stake";
-  const chip = $("#cmChip"); chip.textContent = topEv > 0 ? "edge found" : "no edge"; chip.className = "chip " + (topEv > 0 ? "g" : "");
+  const bb0 = bestBet(m);
+  const chip = $("#cmChip"); const ec = lpEdgeChip(bb0, topEv);
+  chip.textContent = ec.text; chip.className = "chip " + ec.cls;
   const kdiff = (m.pk == null || ST.showKdiff === false) ? "" : " Model " + (m.pm * 100).toFixed(0) + "% vs Kalshi " + (m.pk * 100).toFixed(0) + "% for UP.";
   const bb = bestBet(m);
   const leanSide = m.p >= 0.5 ? "UP" : "DOWN", leanPct = Math.round(Math.max(m.p, 1 - m.p) * 100);
@@ -5652,7 +5697,7 @@ function runPatterns(now) {
   for (const c of S.candles) if (c[0] + 60 <= now)
     byT.set(c[0], {t: c[0], o: c[1], c: c[2], h: c[3] != null && isFinite(c[3]) ? c[3] : Math.max(c[1], c[2]), l: c[4] != null && isFinite(c[4]) ? c[4] : Math.min(c[1], c[2])});
   const cs = [...byT.values()].sort((a, b) => a.t - b.t).slice(-1200);
-  if (cs.length < 60) return null;
+  if (cs.length < 30) return null; // v88: was 60, stuck fetching on fresh web
   const m = model(now), H = ST.look === "auto" ? clamp(Math.ceil((m ? m.left : 900) / 60), 1, 15) : +ST.look, sig = PATS.map((p) => ST.pats[p.id] !== false ? 1 : 0).join(""), key = cs[cs.length - 1].t + "|" + H + "|" + cs.length + "|" + sig + "|" + ST.minN;
   if (PS.key === key) return PS.res;
   const D = buildInd(cs), last = cs.length - 1, rows = [];
@@ -5674,7 +5719,7 @@ function runPatterns(now) {
 }
 function candleWaitText() {
   const n = S.candles.filter((c) => c[0] + 60 <= nowS()).length;
-  return "Price history: " + n + "/60 one-minute candles" + (DBG.candleErr ? " · last candle fetch failed: " + DBG.candleErr + " · retrying automatically" : " · fetching from Coinbase REST…");
+  return "Price history: " + n + "/30 one-minute candles needed" + (DBG.candleErr ? " · last candle fetch failed: " + DBG.candleErr + " · retrying automatically" : " · fetching from Coinbase REST…");
 }
 // ---------- Graph Event Detector runtime (v61, shadow stats only) ----------
 const GE = {live: [], liveOpen: null, err: "", backfill: {running: false, done: 0, total: 0}};
@@ -7124,6 +7169,12 @@ function lpProofCenterData(now) {
       staleAfter: 86400,
       detail: ST.auto ? (ST.autoMode || "signal") +
         (ST.alwaysPaperTrade ? " + always-paper" : "") : "off"}),
+    lpProofRow("Cloud sync", {now,
+      off: !(localStorage.getItem("btc15_rec_token") || "").trim(),
+      count: LP_SYNC.down || null, lastAt: LP_SYNC.at || null,
+      staleAfter: 3600,
+      detail: LP_SYNC.err || (LP_SYNC.at ? "tablet\u2194web windows/AI/journal merged, recorded wins, keys never sync"
+        : "set recorder token; auto-syncs every 15m on Auto/Worker route")}),
     lpProofRow("Windows backup", {now, count: counts.recorded || 0,
       lastAt: backupAt || null, staleAfter: 7 * 86400,
       detail: backup.text || "export JSON regularly"})];
@@ -7788,16 +7839,27 @@ async function ctxFetchBook(now) {
     logErr("ctx-book", e);
   } finally { CTX.bookBusy = false; }
 }
+async function lpProxyFetch(url) {
+  // v88: web cross/news via Worker allowlist proxy (CORS), direct fallback.
+  const route = window.__lpDataRoute ? window.__lpDataRoute() : "direct";
+  if (route !== "direct" && !/github\.io$/.test(location.hostname)) {
+    try {
+      const r = await fetch("/api/proxy?url=" + encodeURIComponent(url));
+      if (r.ok) return r;
+    } catch (e) {}
+  }
+  return fetch(url);
+}
 async function ctxFetchCross(now) {
   if (CTX.crossBusy || document.hidden) return;
   CTX.crossBusy = true;
   const others = [], errs = [];
   const jobs = [
-    fetch("https://api.kraken.com/0/public/Ticker?pair=XXBTZUSD")
+    lpProxyFetch("https://api.kraken.com/0/public/Ticker?pair=XXBTZUSD")
       .then(r => { if (!r.ok) throw new Error("Kraken HTTP " + r.status); return r.json(); })
       .then(j => { const v = j && j.result && j.result.XXBTZUSD;
         if (v && v.c && +v.c[0] > 0) others.push({name: "Kraken", price: +v.c[0]}); }),
-    fetch("https://www.bitstamp.net/api/v2/ticker/btcusd/")
+    lpProxyFetch("https://www.bitstamp.net/api/v2/ticker/btcusd/")
       .then(r => { if (!r.ok) throw new Error("Bitstamp HTTP " + r.status); return r.json(); })
       .then(j => { if (j && +j.last > 0) others.push({name: "Bitstamp", price: +j.last}); })
   ];
@@ -7815,7 +7877,7 @@ function ctxNewsFetch(url) {
     typeof window.__lpNative.transport === "function";
   if (native) return window.__lpNative.transport(url,
     {method: "GET", headers: {"Accept": "application/rss+xml, application/xml, text/xml"}}, false);
-  return fetch(url, {headers: {"Accept": "application/rss+xml, application/xml, text/xml"}});
+  return lpProxyFetch(url);
 }
 async function ctxFetchNews(now, force) {
   if (CTX.newsBusy || document.hidden) return;
@@ -7838,7 +7900,7 @@ async function ctxFetchNews(now, force) {
       items.push(...parsed); okSources++;
     } catch (e) {
       err[src.name] = /failed to fetch|networkerror|load failed/i.test((e && e.message) || "")
-        ? "blocked in browser (CORS) — works in Android app" : ((e && e.message) || "unavailable");
+        ? "blocked in browser (CORS) — Auto/Worker route proxies it; works in Android app" : ((e && e.message) || "unavailable");
     }
   }
   if (items.length) {
@@ -9123,8 +9185,8 @@ function renderDna(now) {
     const adj = lpDnaPatternAdjust(live.match.predUp,
       R ? R.pUp * 100 : null, R ? R.active : 0);
     h += '<div class="tiny" style="margin-top:6px"><b>DNA ↔ Patterns:</b> ' +
-      'DNA ' + Math.round(live.match.predUp) + '% UP → pattern-adjusted ' +
-      adj.adjPredUp + '% UP · ' + escapeHtml(adj.label) + '</div>';
+      'DNA ' + lpPctText(live.match.predUp) + ' UP \u2192 pattern-adjusted ' +
+      lpPctText(adj.adjPredUp) + ' UP \u00b7 ' + escapeHtml(adj.label) + '</div>';
   } catch (e) {}
   h += '<div class="tiny" style="margin-top:8px"><b>Graded DNA snapshots:</b> ' + st.n +
     (st.hitPct != null ? " · direction right " + st.hitPct + "%" : "") +
@@ -10208,6 +10270,10 @@ function autoTrade(m, now) {
     if (apNow.active) autoAlwaysStatus = autoWhy;
     return;
   }
+  if (lpIsDupAutoFill(A.pos, {close: S.close, side, c: effAsk, n}, now)) {
+    autoWhy = "duplicate auto fill blocked (same side/price/contracts within 15s)";
+    return;
+  }
   autoLastEntry = now;
   const pwRaw = side === "UP" ? m.p : 1 - m.p;
   bet(side, {auto: true, pw: pwRaw, pa: TELL.patDir === side ? "agree" : "neutral", plan: isUnderdog ? "HOLD" : mode === "scalp" ? "SCALP" : mode === "signal" && BBT ? BBT.plan : "HOLD", amode: mode, dip, recentHigh, underdog: isUnderdog, udAsk: isUnderdog ? UD.ask : null, udEdgeC: isUnderdog ? +UD.edgeC.toFixed(1) : null, autoReason: (probe ? "probe tiny paper contract (learn pipeline)" + (forceSimulated ? " · SIMULATED no fresh quote" : "") : apPending ? (count === 0 ? "always-paper guaranteed entry" : "always-paper additional entry " + (count + 1) + "/" + maxWin) + (forceSimulated ? " · SIMULATED by deadline (no fresh quote)" : " · realistic fill") : free ? "free-fire" : isUnderdog ? "underdog " + UD.ask + "¢ · model " + Math.round(UD.pw * 100) + "% · edge " + UD.edgeC.toFixed(1) + "¢ ≥ " + (+ST.udMinEdge || 6) + "¢" : "edge " + (BBT.edgeAfterFees * 100).toFixed(1) + "¢ ≥ " + ST.minEdge + "¢") + " · " + aiGate.reason, aiState: aiGate.state, aiCall: aiGate.aiCall, aiConf: aiGate.aiConf, stakeFrac: timing.stakeFrac || 1, probe: !!timing.probe, timingWhy: timing.why,
@@ -11189,7 +11255,9 @@ try { const _fcEl = $("#predictionStatus"); if (_fcEl) _fcEl.setAttribute("aria-
   if ((ST.showTell || ST.auto || A.pos.some(q => q.status === "open" && (q.auto || ST.exitManageManual))) && now - lastTell > 1) { lastTell = now; try { renderTeller(m, now); } catch (e) { logErr("teller", e); } try { autoTrade(m, now); } catch (e) { logErr("auto-trade", e); } }
   if (ST.auto && PROF.aiOn && PROF.aiEndpoint) { try { runAutoAI(now); } catch (_) {} }
   if (dirty || now - lastList > 1) {
-    lpPerfCount("lists"); renderLists();
+    lpPerfCount("lists"); renderLists(); lpModuleSummaries();
+    if (Date.now() - (+localStorage.getItem("lp_last_sync") || 0) > 900000 &&
+        (localStorage.getItem("btc15_rec_token") || "").trim()) lpSyncNow(false);
     if (curView === "home") renderHome();
     if (curView === "plugins") { updatePluginFeedStatus(); renderAI(); }
     lastList = now; dirty = false;
@@ -11213,6 +11281,97 @@ function getStats() {
   return {wins, losses, realized, unreal, tot: realized + unreal, openCount, wr: wins + losses ? Math.round(wins / (wins + losses) * 100) : 0};
 }
 
+const LP_SYNC = {at: 0, err: "", up: 0, down: 0, busy: false};
+window.__lpSyncState = LP_SYNC;
+async function lpSyncNow(manual) {
+  const tk = (localStorage.getItem("btc15_rec_token") || "").trim();
+  if (!tk || LP_SYNC.busy) { if (manual && !tk) toast("Set recorder access token to sync"); return; }
+  if (window.__lpDataRoute && window.__lpDataRoute() === "direct") {
+    LP_SYNC.err = "Direct route: sync needs Auto/Worker"; return;
+  }
+  LP_SYNC.busy = true;
+  try {
+    const recorded = (WH2.rows || []).filter(w =>
+      lpSrcRank(w.src) >= 1).slice(-500);
+    const payload = lpSyncStripKeys({windows: recorded,
+      ai: (typeof AI_MEM !== "undefined" ? AI_MEM : []).slice(-200),
+      journal: EDGE_JOURNAL.slice(-500),
+      trades: (A.pos || []).filter(q => q.status !== "open").slice(-200)});
+    const r = await fetch("/api/sync", {method: "POST",
+      headers: {Authorization: "Bearer " + tk,
+        "Content-Type": "application/json"},
+      body: JSON.stringify(payload)});
+    if (!r.ok) throw new Error(window.__lpErr(r.status, "Sync"));
+    const j = await r.json();
+    LP_SYNC.at = Math.round(nowS()); LP_SYNC.err = "";
+    LP_SYNC.up = recorded.length;
+    LP_SYNC.down = (j.windows || []).length;
+    localStorage.setItem("lp_last_sync", String(Date.now()));
+    if (manual) toast("Synced: sent " + LP_SYNC.up + " windows, cloud has " +
+      LP_SYNC.down + " (keys never sync)");
+    // pull cloud windows into history store, recorded wins
+    try {
+      const g = await fetch("/api/sync", {headers: {Authorization: "Bearer " + tk}});
+      if (g.ok) {
+        const gj = await g.json();
+        const merged = lpSyncMergeWindows(WH2.rows || [], gj.windows || []);
+        const fresh = merged.filter(w => !(WH2.rows || []).some(x => +x.close === +w.close));
+        if (fresh.length && HDB.db) {
+          const tx = HDB.db.transaction("windows", "readwrite");
+          const store = tx.objectStore("windows");
+          fresh.forEach(w => { try { store.put(w); } catch (e) {} });
+          tx.oncomplete = () => { try { loadHist(); } catch (e) {} };
+        }
+        if (Array.isArray(gj.ai) && typeof AI_MEM !== "undefined") {
+          const seen = new Set(AI_MEM.map(x => x.at + "|" + x.close));
+          gj.ai.forEach(x => { if (!seen.has(x.at + "|" + x.close)) AI_MEM.push(x); });
+        }
+        if (Array.isArray(gj.journal)) {
+          const seen = new Set(EDGE_JOURNAL.map(x => x.at + "|" + x.window));
+          gj.journal.forEach(x => { if (!seen.has(x.at + "|" + x.window)) EDGE_JOURNAL.push(x); });
+        }
+      }
+    } catch (e) {}
+  } catch (e) {
+    LP_SYNC.err = (e && e.message) || "sync failed";
+    if (manual) toast("Sync: " + LP_SYNC.err);
+  } finally { LP_SYNC.busy = false; }
+}
+window.__lpSyncNow = lpSyncNow;
+function lpModuleSummaries() {
+  // v88: collapsed modules show live summary, not stale "Waiting".
+  try {
+    const set = (id, txt) => {
+      const card = document.getElementById(id); if (!card) return;
+      if (!card.classList.contains("collapsed") &&
+          !card.classList.contains("qol-collapsed")) return;
+      const sub = card.querySelector(".sec-s");
+      if (sub && txt) sub.textContent = txt;
+    };
+    const dna = (() => { try { return dnaStatus(); } catch (e) { return null; } })();
+    set("dnaCard", dna ? "DNA " + lpPctText(dna.predUp) + " UP \u00b7 " +
+      dna.templates + " templates \u00b7 " + dna.graded + " graded (running)" : "DNA running");
+    const R = typeof PS !== "undefined" ? PS.res : null;
+    set("patCard", R ? R.active + " patterns active \u00b7 " +
+      Math.round(R.pUp * 100) + "% UP (running)" : candleWaitText());
+    set("ctxCard", CTX.live ? "Context: " + (CTX.live.tags || []).join(", ") +
+      " (running)" : "Context collecting (running)");
+    set("autoCard", ST.auto ? "Auto ON \u00b7 " + (autoWhy || "watching") :
+      "Auto off");
+    set("callCard", CALLS ? "Best " + CALLS.top.side + " \u00b7 edge " +
+      (CALLS.topEv >= 0 ? "+" : "") + CALLS.topEv.toFixed(1) + "\u00a2" : "Call Maker running");
+    set("proofCard", "Proof: sync " + (LP_SYNC.at ?
+      new Date(LP_SYNC.at * 1000).toLocaleTimeString() : "not yet") +
+      (LP_SYNC.err ? " \u00b7 " + LP_SYNC.err : ""));
+    set("oracleCard", "Oracle running \u00b7 expand for grade/confluence");
+    set("learnCard", "Learning running in background");
+    set("settleCard", "Settlement timing running (shadow)");
+    set("eventsCard", "Graph events running (shadow)");
+    set("boardCard", "Pattern scoreboard running");
+    set("whaleCard", "Whale watch running");
+    set("forecasterCard", "Forecaster running");
+  } catch (e) {}
+}
 function renderHome() {
   const st = getStats();
   $("#hBal").textContent = fmt$(A.balance);
@@ -15813,7 +15972,7 @@ if ($("#exportForecast")) $("#exportForecast").onclick = () => {
       for (const w of rows) { try { let path = null; if (w.path) path = typeof w.path === "string" ? JSON.parse(w.path) : w.path; store.put({close: w.close, open: w.open, strike: w.strike, end: w.end, up: w.up, sigma: w.sigma ?? null, snap: w.snap ?? null, quote_up: w.quote_up ?? null, settle_avg: w.settle_avg ?? null, flags: w.flags ?? null, path, src: "worker"}); synced++; } catch(e) { skipped++; } }
       await new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onerror = () => reject(tx.error || new Error("History sync failed")); tx.onabort = () => reject(tx.error || new Error("History sync aborted")); });
       if (rows.length) localStorage.setItem("btc15_rec_since", String(rows[rows.length - 1].close));
-      if (ev && ev.isTrusted) toast("Synced " + synced + " windows" + (skipped ? " · skipped " + skipped : "")); loadHist(); if (ev && ev.isTrusted) refresh();
+      if (ev && ev.isTrusted) toast("Synced " + synced + " windows" + (skipped ? " · skipped " + skipped : "")); loadHist(); lpSyncNow(false); if (ev && ev.isTrusted) refresh();
     } catch (e) {
       // Auto-sync failures stay silent (status line only); manual tap
       // gets one plain error. No repeated rate-limit toasts.
@@ -16236,7 +16395,7 @@ renderAI();
 
 renderLists();
 setView(curView);
-if ("serviceWorker" in navigator && location.protocol.startsWith("http") && !(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())) navigator.serviceWorker.register("sw.js?v=20261224l").catch(() => {});
+if ("serviceWorker" in navigator && location.protocol.startsWith("http") && !(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())) navigator.serviceWorker.register("sw.js?v=20261224m").catch(() => {});
 syncAutoUI(); try { renderAuto(nowS()); } catch (e) {}
 if ($("#feedRetryBtn")) $("#feedRetryBtn").onclick = () => {
   toast("Retrying Coinbase + Kalshi feeds…");
