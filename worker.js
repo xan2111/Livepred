@@ -57,8 +57,8 @@ async function record(env, force) {
     try {
       const cur2 = await db.prepare("SELECT quote_up FROM windows WHERE close=?").bind(o + W).first();
       if (cur2 && cur2.quote_up == null) {
-        const kr = await fetch("https://external-api.kalshi.com/trade-api/v2/markets?series_ticker=KXBTC15M&status=open&limit=2", {headers: {"Accept": "application/json", "User-Agent": "btc15-recorder"}});
-        if (kr.ok) { const km = ((await kr.json()).markets || [])[0];
+        const kr = await fetch("https://external-api.kalshi.com/trade-api/v2/markets?series_ticker=KXBTC15M&status=open&limit=10&min_close_ts=" + (now - 60) + "&max_close_ts=" + (now + 1800), {headers: {"Accept": "application/json", "User-Agent": "btc15-recorder"}});
+        if (kr.ok) { const km = ((await kr.json()).markets || []).find((m) => Math.abs(Date.parse(m.close_time) / 1000 - (o + W)) < 5 && !["closed","settled","finalized","initialized"].includes(m.status));
           const qa = km && parseFloat(km.yes_ask_dollars);
           if (qa > 0 && qa < 1) await db.prepare("UPDATE windows SET quote_up=? WHERE close=?").bind(qa, o + W).run(); }
       }
@@ -99,7 +99,9 @@ async function kalshiProxy(req, u) {
     }
     return out;
   };
-  if (rest === "/historical/cutoff") {
+  if (rest === "/exchange/status" || rest === "/exchange/schedule") {
+    upstream = KB + rest; // v84 maintenance diagnosis (read-only)
+  } else if (rest === "/historical/cutoff") {
     upstream = KB + "/historical/cutoff";
   } else if (rest === "/markets" || rest === "/historical/markets") {
     const series = u.searchParams.get("series_ticker") || "KXBTC15M";
@@ -339,12 +341,14 @@ const bgSaveState = (db, st) => aiSet(db, "bg_state", JSON.stringify(st));
 const bgFee = (n,c) => { const p=c/100; return Math.ceil(0.07*n*p*(1-p)*100-1e-9)/100; };
 async function bgMarket() {
   try {
-    const r = await fetch("https://external-api.kalshi.com/trade-api/v2/markets?series_ticker=KXBTC15M&status=open&limit=10", {headers:{"Accept":"application/json","User-Agent":"livepred-bg"}});
+    const now0 = Math.floor(Date.now()/1000);
+    const r = await fetch("https://external-api.kalshi.com/trade-api/v2/markets?series_ticker=KXBTC15M&status=open&limit=10&min_close_ts=" + (now0 - 60) + "&max_close_ts=" + (now0 + 1800), {headers:{"Accept":"application/json","User-Agent":"livepred-bg"}});
     if (!r.ok) return null;
     const d = await r.json(), now = Date.now()/1000;
-    const ms = (d.markets||[]).map(m=>({ticker:m.ticker,open:Date.parse(m.open_time)/1000,close:Date.parse(m.close_time)/1000,
+    const ms = (d.markets||[]).filter(m=>!["closed","settled","finalized","initialized"].includes(m.status))
+      .map(m=>({ticker:m.ticker,open:Date.parse(m.open_time)/1000,close:Date.parse(m.close_time)/1000,
       strike:parseFloat(m.floor_strike), ya:Math.round(parseFloat(m.yes_ask_dollars)*100), na:Math.round(parseFloat(m.no_ask_dollars)*100)}))
-      .filter(m=>m.close>now && m.strike>0).sort((a,b)=>a.close-b.close);
+      .filter(m=>m.close>now && m.open<=now+1 && m.strike>0).sort((a,b)=>a.close-b.close);
     return ms[0] || null;
   } catch(e) { return null; }
 }

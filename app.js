@@ -1,6 +1,6 @@
 (() => {
 "use strict";
-const LP_BUILD = {web: "v78", cache: "20261224c", android: "4.2", versionCode: 33};
+const LP_BUILD = {web: "v87", cache: "20261224l", android: "5.1", versionCode: 42};
 // v74 boot log: every init step timestamped; watchdog banner if boot stalls.
 window.__lpBootLog = [];
 window.__lpBoot = function (step, err) {
@@ -78,6 +78,49 @@ window.__lpBuild = LP_BUILD;
     reset: () => { qpHoldUntil = 0; qpFails = 0; qpRoute.mode = "worker"; qpRoute.err = ""; },
     today: () => { try { return +localStorage.getItem(qpDayKey()) || 0; } catch (e) { return qpSession; } },
     perDayEst: () => reqEstimate(qpTimes, Date.now(), reqStart) };
+
+  /* lp-route-pure:start — v86 data route Direct/Worker/Auto (pure) */
+  // Web default Direct (no Cloudflare): Coinbase direct (CORS-open),
+  // Kalshi public direct attempt, AI endpoint direct. Kalshi may block
+  // browser CORS — then plain message, Coinbase/model keeps running;
+  // Auto falls back to Worker, Direct never touches Worker.
+  function lpDataRouteResolve(setting, native) {
+    if (["direct", "worker", "auto"].includes(setting)) return setting;
+    return native ? "auto" : "direct";
+  }
+  function lpDirectKalshiUrl(url) {
+    const u = String(url || "");
+    if (!u.startsWith("/api/kalshi/")) return null;
+    return "https://api.elections.kalshi.com/trade-api/v2" +
+      u.slice("/api/kalshi".length);
+  }
+  function lpDirectRouteText(route) {
+    if (route === "direct-kalshi-blocked")
+      return "Kalshi blocked the direct browser request (CORS) — " +
+        "Coinbase/model keeps running; pick Auto/Worker route or set a " +
+        "quote proxy for Kalshi quotes";
+    if (route === "direct-worker-off")
+      return "Direct mode: this feature needs the Cloudflare Worker " +
+        "(cloud recorder/background trader/real-money mirror/Live Check) " +
+        "and is off — switch Data route to Auto or Worker to use it";
+    return "";
+  }
+  /* lp-route-pure:end */
+  const lpDataRouteNow = () => {
+    let setting = "";
+    try { setting = (typeof ST !== "undefined" && ST.dataRoute) || ""; } catch (e) {}
+    if (!setting) { try {
+      setting = (JSON.parse(localStorage.getItem("btc15_settings_v1") || "{}") || {}).dataRoute || "";
+    } catch (e) {} }
+    const native = !!(window.__lpNative && window.__lpNative.native);
+    return lpDataRouteResolve(setting, native);
+  };
+  window.__lpDataRoute = lpDataRouteNow;
+  window.__lpDirectRouteText = lpDirectRouteText;
+  const lpDirectBlocked = (route) => new Response(
+    JSON.stringify({error: lpDirectRouteText(route), route}),
+    {status: 503, headers: {"Content-Type": "application/json",
+      "X-LP-Route": route}});
   window.fetch = async function (input, opts) {
     const url = String((input && input.url) || input);
     const method = ((opts && opts.method) || (input && input.method) || "GET").toUpperCase();
@@ -103,7 +146,32 @@ window.__lpBuild = LP_BUILD;
           // fall through: this same request goes to the Cloudflare Worker
         }
       } else if (proxy) { qpRoute.mode = "fallback"; }
-      else if (qpRoute.mode !== "worker") { qpRoute.mode = "worker"; qpRoute.err = ""; }
+      else {
+        const routeMode = lpDataRouteNow();
+        const nativeNow = !!(window.__lpNative && window.__lpNative.native);
+        if (!nativeNow && routeMode !== "worker") {
+          try {
+            const dr = await real(lpDirectKalshiUrl(url),
+              {method: "GET", headers: {"Accept": "application/json"}});
+            if (!dr.ok) throw new Error("Kalshi direct HTTP " + dr.status);
+            qpRoute.mode = "direct"; qpRoute.at = Date.now(); qpRoute.err = "";
+            return dr;
+          } catch (e) {
+            qpRoute.err = "direct Kalshi blocked: " +
+              ((e && e.message) || "CORS/network");
+            if (routeMode === "direct") {
+              qpRoute.mode = "direct-blocked"; qpRoute.at = Date.now();
+              return lpDirectBlocked("direct-kalshi-blocked");
+            }
+            qpRoute.mode = "fallback"; qpRoute.at = Date.now();
+            // Auto: fall through to Worker below.
+          }
+        } else if (qpRoute.mode !== "worker") { qpRoute.mode = "worker"; qpRoute.err = ""; }
+      }
+    }
+    if (url.startsWith("/api/") && lpDataRouteNow() === "direct" &&
+        !(window.__lpNative && window.__lpNative.native)) {
+      return lpDirectBlocked("direct-worker-off");
     }
     if (url.startsWith("/api/")) {
       // Quota hold covers POSTs too (AI call/config, bg, recording) so a hit limit
@@ -170,6 +238,8 @@ function lpErrorSource(e, ev) {
 /* lp-diag-pure:end */
 window.__lp429RouteText = lp429RouteText;
 window.__lpErr = (status, ctx, route) => {
+  if (route && window.__lpDirectRouteText && window.__lpDirectRouteText(route))
+    return (ctx ? ctx + ": " : "") + window.__lpDirectRouteText(route);
   if (status === 429 && route && lp429RouteText(route))
     return (ctx ? ctx + ": " : "") + lp429RouteText(route);
   const c = ctx ? ctx + ": " : "";
@@ -265,9 +335,11 @@ function lpChartWindow(range, open, close, now, ghost, zoom, pan) {
   // pan = seconds right edge sits left of base right edge; clamp view inside
   // [b0-60, b1+60] for capped ranges so old history can't creep back in.
   let panEff = pan || 0;
-  // Long ranges: pan only inside the selected range (never into future).
+  // v82: pan BACK through previous windows (Window 12h, 5m 3h, long
+  // ranges one extra range) — never into the future. Now returns.
   const panLo = range > 15 ? 0 : -60;
-  panEff = Math.max(panLo, Math.min(base - span + (range > 15 ? 0 : 60), panEff));
+  const panBack = range === 15 ? 43200 : range === 5 ? 10800 : range * 60;
+  panEff = Math.max(panLo, Math.min(base - span + panBack, panEff));
   const t1 = b1 - panEff, t0 = t1 - span;
   return {t0, t1, span, base, zoom: z, pan: panEff, b0, b1};
 }
@@ -277,6 +349,30 @@ function lpChartWindow(range, open, close, now, ghost, zoom, pan) {
 // jumps: saved paths + candle closes + ticks were concatenated with
 // duplicate/near-duplicate timestamps at different levels, then connected
 // (or half-connected) across suspension gaps.
+// Sparse saved-forecast selection for long ranges: evenly sample at most
+// max forecasts whose window overlaps [t0,t1], always including latest.
+function lpSavedForecastSample(hist, t0, t1, max) {
+  const inView = (hist || []).filter(f => f && f.for + 900 >= t0 && f.for <= t1);
+  if (inView.length <= max) return inView;
+  const out = [], step = (inView.length - 1) / (max - 1);
+  for (let i = 0; i < max; i++) out.push(inView[Math.round(i * step)]);
+  return [...new Set(out)];
+}
+// Aggregate 1m actual candles into at most maxBuckets OHLC buckets for
+// pan-back / 1h-6h views. Returns [tStart, open, close, high, low, durS].
+function lpAggregateCandles(candles, t0, t1, maxBuckets) {
+  const vis = (candles || []).filter(c => c && c[0] + 60 >= t0 && c[0] <= t1);
+  if (!vis.length) return [];
+  const bw = Math.max(1, Math.ceil(vis.length / (maxBuckets || 240)));
+  const out = [];
+  for (let i = 0; i < vis.length; i += bw) {
+    const ch = vis.slice(i, i + bw);
+    out.push([ch[0][0], ch[0][1], ch[ch.length - 1][2],
+      Math.max(...ch.map(c => c[3])), Math.min(...ch.map(c => c[4])),
+      bw * 60]);
+  }
+  return out;
+}
 function lpChartSegments(pts, opts) {
   const gapSec = (opts && opts.gapSec) || 90;
   const jumpLim = (opts && opts.jumpLim) || 0.0035;
@@ -430,6 +526,52 @@ function lpDynInterp(points, t) {
   }
   return pts[pts.length - 1][1];
 }
+// v83 spike responsiveness: velocity trigger with hysteresis so the
+// dynamic line moves during a spike without chasing noise. Momentum
+// contribution decays over remaining time and is confidence-scaled.
+function lpDynVelocity(ring, now, windowS) {
+  const pts = (ring || []).filter(q => q && q.p > 0 && q.t <= now &&
+    q.t >= now - windowS).sort((a, b) => a.t - b.t);
+  if (pts.length < 2) return {moveBps: 0, velBpsMin: 0, spanS: 0,
+    startAt: null};
+  const a = pts[0], b = pts[pts.length - 1], spanS = Math.max(1, b.t - a.t);
+  const moveBps = Math.log(b.p / a.p) * 10000;
+  return {moveBps, velBpsMin: moveBps / spanS * 60, spanS, startAt: a.t,
+    fromPrice: a.p};
+}
+function lpDynSpikePlan(o) {
+  o = o || {};
+  const now = +o.now || 0, sigma = o.sigma > 0 ? o.sigma : 7e-5;
+  const v10 = lpDynVelocity(o.ring, now, 12);
+  const v30 = lpDynVelocity(o.ring, now, 35);
+  const noiseBps = Math.max(2, sigma * Math.sqrt(Math.max(4, v10.spanS)) * 10000);
+  const z = Math.abs(v10.moveBps) / noiseBps;
+  const dir = Math.sign(v10.moveBps);
+  // Hysteresis: same-direction re-trigger within 20s needs a stronger
+  // move or +4bps beyond the last spike price — no noise chasing.
+  let hysteresis = false;
+  if (o.lastSpikeAt && now - o.lastSpikeAt < 20 &&
+      o.lastSpikeDir === dir && dir !== 0) {
+    const extra = o.lastSpikePrice > 0
+      ? Math.abs(Math.log(o.price / o.lastSpikePrice) * 10000) : 0;
+    hysteresis = !(z >= 3.2 || extra >= 4);
+  }
+  const trigger = !hysteresis && dir !== 0 &&
+    Math.abs(v10.moveBps) >= 6 && z >= 2.2 &&
+    Math.sign(v30.moveBps || v10.moveBps) === dir;
+  const confidence = trigger
+    ? Math.max(0.2, Math.min(1, (z - 1.5) / 2.5)) : 0;
+  const leftMin = Math.max(0, (+o.leftS || 0) / 60);
+  const decayMin = 2.5 * (1 - Math.exp(-leftMin / 2.5));
+  const momentumBps = trigger ? Math.max(-18, Math.min(18,
+    v10.velBpsMin * decayMin * 0.35 * confidence)) : 0;
+  return {trigger, hysteresis, dir, moveBps: Math.round(v10.moveBps * 10) / 10,
+    velBpsMin: Math.round(v10.velBpsMin * 10) / 10,
+    z: Math.round(z * 100) / 100, confidence: Math.round(confidence * 100) / 100,
+    momentumBps: Math.round(momentumBps * 10) / 10,
+    spikeStartAt: v10.startAt,
+    latencyS: trigger && v10.startAt ? Math.max(0, now - v10.startAt) : null};
+}
 function lpDynBlend(o) {
   o = o || {};
   const open = +o.open, close = +o.close, now = +o.now, price = +o.price;
@@ -452,9 +594,13 @@ function lpDynBlend(o) {
       sigma * Math.sqrt(leftS));
     quoteEnd = Math.max(price * 0.995, Math.min(price * 1.005, quoteEnd));
   }
+  const stale = o.stale || {};
+  const staleFactor = k => stale[k] ? 0.35 : 1;
   const cand = [
-    ["remainder", remEnd, 0.5], ["preserved", presEnd, 0.2],
-    ["local", localEnd, 0.2], ["quote", quoteEnd, 0.1]
+    ["remainder", remEnd, 0.5 * staleFactor("remainder")],
+    ["preserved", presEnd, 0.2],
+    ["local", localEnd, 0.2 * staleFactor("local")],
+    ["quote", quoteEnd, 0.1 * staleFactor("quote")]
   ].filter(x => x[1] > 0);
   let end = price; const weights = {};
   if (cand.length) {
@@ -463,6 +609,10 @@ function lpDynBlend(o) {
     for (const [k, v, w] of cand) { weights[k] = +(w / tw).toFixed(3); logEnd += Math.log(v) * w / tw; }
     end = Math.exp(logEnd);
   }
+  // Spike momentum: live-price anchored, decays over remaining time,
+  // confidence-scaled and capped — moves with the spike, no noise chase.
+  if (o.momentumBps) end *= Math.exp(
+    Math.max(-18, Math.min(18, o.momentumBps)) / 10000);
   // Graph-event nudge: latest strong event fades overshoot, capped 2bps.
   let eventAdjBps = 0;
   const evs = (o.events || []).filter(e => e && e.type);
@@ -532,7 +682,8 @@ function lpDynBlend(o) {
     bandHi: Math.round(bandHi * 100) / 100,
     weights, eventAdjBps: Math.round(eventAdjBps * 10) / 10,
     inputs: {preservedEnd: presEndRaw, remainderEnd: remEnd,
-      localEnd, quoteEnd: quoteEnd ? Math.round(quoteEnd * 100) / 100 : null}};
+      localEnd, quoteEnd: quoteEnd ? Math.round(quoteEnd * 100) / 100 : null,
+      momentumBps: o.momentumBps || 0, stale: stale}};
 }
 function lpDynHorizon(leftS) {
   const m = (leftS || 0) / 60;
@@ -608,7 +759,7 @@ function lpDynDeclutter(st) {
   const dyn = st.dynForecast !== false;
   return {dynamic: dyn,
     preserved: st.dynShowPreserved !== false,
-    preservedAlpha: dyn ? 0.4 : 0.85,
+    preservedAlpha: dyn ? 0.3 : 0.7,
     remainder: dyn ? st.dynShowRemainder === true : true,
     remainderLabel: !(dyn && st.dynShowRemainder === true)};
 }
@@ -617,6 +768,92 @@ function lpDynLerpPoints(from, to, k) {
   k = Math.max(0, Math.min(1, k));
   return to.map(([t, p], i) => [t, from[i][1] * Math.exp(
     Math.log(p / from[i][1]) * k)]);
+}
+// v83 Dynamic Adjustment Ledger: every dynamic-line adjustment (current
+// window) and next-window forecast adjustment is checked right/wrong as
+// it moves — graded at settlement for direction/end error and whether
+// the adjustment improved vs previous version and vs preserved/first.
+// Shadow learning only: weight is a gated suggestion, never auto-applied
+// to the main forecast adjustment.
+function lpAdjBucket(kind, leftS) {
+  const m = (leftS || 0) / 60;
+  if (kind === "next")
+    return m > 25 ? "next 11-15m lead" : m > 21 ? "next 6-10m lead"
+      : m > 18 ? "next 3-6m lead" : "next 0-3m lead";
+  return lpDynHorizon(leftS);
+}
+function lpAdjGradeEntry(e, settle) {
+  if (!e || !settle || !(settle.end > 0)) return e;
+  const actual = settle.end, strike = settle.strike > 0 ? settle.strike
+    : e.strike;
+  const err = x => x > 0 ? Math.abs(x - actual) / actual * 100 : null;
+  const endErr = err(e.end);
+  return Object.assign({}, e, {graded: true, actualEnd: actual,
+    settleStrike: strike || null,
+    dirHit: strike > 0 ? ((e.end >= strike) === (actual >= strike) ? 1 : 0)
+      : null,
+    endErrPct: e.end > 0 ? (e.end - actual) / actual * 100 : null,
+    improvePrevPct: err(e.prevEnd) != null && endErr != null
+      ? err(e.prevEnd) - endErr : null,
+    improvePreservedPct: err(e.preservedEnd) != null && endErr != null
+      ? err(e.preservedEnd) - endErr : null,
+    rightMove: err(e.prevEnd) != null && endErr != null
+      ? (endErr < err(e.prevEnd) ? 1 : endErr > err(e.prevEnd) ? -1 : 0)
+      : null});
+}
+function lpAdjLedgerStats(entries) {
+  const graded = (entries || []).filter(e => e && e.graded);
+  const agg = xs => {
+    const dir = xs.filter(x => x.dirHit != null);
+    const imp = xs.filter(x => x.improvePrevPct != null);
+    const impP = xs.filter(x => x.improvePreservedPct != null);
+    const moves = xs.filter(x => x.rightMove != null && x.rightMove !== 0);
+    return {n: xs.length,
+      windows: new Set(xs.map(x => x.targetOpen)).size,
+      dirAcc: dir.length ? dir.reduce((a, x) => a + x.dirHit, 0) / dir.length : null,
+      endMaePct: xs.length ? xs.reduce((a, x) =>
+        a + Math.abs(x.endErrPct || 0), 0) / xs.length : null,
+      improvePrevPct: imp.length ? imp.reduce((a, x) =>
+        a + x.improvePrevPct, 0) / imp.length : null,
+      improvePreservedPct: impP.length ? impP.reduce((a, x) =>
+        a + x.improvePreservedPct, 0) / impP.length : null,
+      rightMovePct: moves.length ? moves.filter(x => x.rightMove > 0)
+        .length / moves.length : null};
+  };
+  const by = key => {
+    const out = {};
+    for (const e of graded) {
+      const k = e[key] || "unknown";
+      (out[k] = out[k] || []).push(e);
+    }
+    for (const k of Object.keys(out)) out[k] = agg(out[k]);
+    return out;
+  };
+  const all = agg(graded);
+  // Cumulative improvement curve (pct-points of end error removed).
+  let cum = 0;
+  const curve = graded.slice().sort((a, b) => a.at - b.at)
+    .filter(e => e.improvePrevPct != null)
+    .map(e => { cum += e.improvePrevPct;
+      return {at: e.at, cum: Math.round(cum * 1000) / 1000}; });
+  const proven = all.n >= 100 && all.windows >= 30 &&
+    all.improvePrevPct != null && all.improvePrevPct > 0 &&
+    all.rightMovePct != null && all.rightMovePct > 0.55;
+  return Object.assign(all, {
+    total: (entries || []).length, pending: (entries || []).length - graded.length,
+    current: agg(graded.filter(e => e.kind === "current")),
+    next: agg(graded.filter(e => e.kind === "next")),
+    byReason: by("reason"), byBucket: by("bucket"), curve,
+    spike: (() => { const xs = graded.filter(e => e.reason === "spike");
+      const lat = xs.filter(e => e.spikeLatencyS != null);
+      return Object.assign(agg(xs), {avgLatencyS: lat.length
+        ? Math.round(lat.reduce((a, e) => a + e.spikeLatencyS, 0) /
+          lat.length * 10) / 10 : null}); })(),
+    weightSuggestion: {proven: !!proven, applied: 0,
+      suggested: proven ? Math.min(0.25,
+        Math.max(0.05, all.rightMovePct - 0.5)) : 0,
+      gate: proven ? "proven — shadow suggestion only, not applied"
+        : "gated: needs 100+ graded / 30+ windows / positive improvement"}});
 }
 /* lp-dynamic-pure:end */
 
@@ -862,7 +1099,8 @@ function lpQuoteUpCents(v) {
   const f = lpQuoteUpFrac(v);
   return f == null ? null : Math.max(1, Math.min(99, Math.round(f * 100)));
 }
-function lpStorageEstimate(rows, retention) {
+function lpStorageEstimate(rows, retention) { if (typeof WH2 !== 'undefined' && rows === WH2.rows) return lpMemoRows('storage:' + retention, rows, () => lpStorageEstimateImpl(rows, retention)); return lpStorageEstimateImpl(rows, retention); }
+function lpStorageEstimateImpl(rows, retention) {
   const list = Array.isArray(rows) ? rows : [];
   let bytes = 0, sampled = 0;
   const step = list.length > 400 ? Math.ceil(list.length / 400) : 1;
@@ -1005,7 +1243,8 @@ function lpSettleStats(cands) {
 }
 // Calibration from saved-window close quotes: quote_up is the UP ask at
 // roll time (timing imprecise) — labeled proxy, never timing proof.
-function lpSettleCalibration(windows) {
+function lpSettleCalibration(windows) { if (typeof WH2 !== 'undefined' && windows === WH2.rows) return lpMemoRows('settleCal', windows, () => lpSettleCalibrationImpl(windows)); return lpSettleCalibrationImpl(windows); }
+function lpSettleCalibrationImpl(windows) {
   const rows = (windows || []).filter(w => w && w.quote_up != null &&
     +w.strike > 0 && (+w.settle_avg > 0 || +w.end > 0));
   const spec = {"50-60c": [50, 60], "60-70c": [60, 70], "70-80c": [70, 80],
@@ -1321,7 +1560,8 @@ function lpCtxDriver(ctx) {
       : "No clear context driver right now. Confidence none. Not proof of cause."};
 }
 // Tag stats from graded graph events carrying ctxTags + saved windows ctx.
-function lpCtxStats(windows) {
+function lpCtxStats(windows) { if (typeof WH2 !== 'undefined' && windows === WH2.rows) return lpMemoRows('ctx', windows, () => lpCtxStatsImpl(windows)); return lpCtxStatsImpl(windows); }
+function lpCtxStatsImpl(windows) {
   const byTag = {};
   let winWithCtx = 0, snaps = 0, events = 0, graded = 0;
   const src = {flow: 0, book: 0, kalshi: 0, cross: 0, news: 0};
@@ -1714,6 +1954,143 @@ function lpDnaCloneMatch(actual, sandbox, elapsed) {
     partial: states.filter(s => s === "partial").length,
     mismatch: states.filter(s => s === "mismatch").length};
 }
+
+// Local Model DNA Lab (v79): local model runs its own mutated sandbox
+// scenarios sampled from historical/recorded templates, graded against
+// the source template outcome. Shadow only: excluded from DNA gate,
+// local-model gate, and trades. Newest 20% templates = holdout, used
+// only for final-eval phase, never for scenario generation tuning.
+function lpDnaLabMutate(segs, rng, rate) {
+  const r = rng || Math.random, p = rate == null ? 0.25 : rate;
+  return (segs || []).map((s, i) => {
+    if (!s) return null;
+    const out = Object.assign({}, s, {i, tags: (s.tags || []).slice()});
+    if (r() < p) { // perturb body/wick magnitude
+      const f = 0.5 + r();
+      out.bodyBps = +(out.bodyBps * f).toFixed(2);
+      out.upWickBps = +(out.upWickBps * (0.5 + r())).toFixed(2);
+      out.loWickBps = +(out.loWickBps * (0.5 + r())).toFixed(2);
+      out.rangeBps = +(Math.abs(out.bodyBps) + out.upWickBps + out.loWickBps).toFixed(2);
+    }
+    if (r() < p * 0.4) { out.dir = -out.dir || 1; out.bodyBps = -out.bodyBps; }
+    if (r() < p * 0.5 && out.vsStrikeBps != null)
+      out.vsStrikeBps = +(out.vsStrikeBps + (r() - 0.5) * 10).toFixed(2);
+    return out;
+  });
+}
+function lpDnaLabCandles(segs, strike, open, elapsed) {
+  // Synthetic 1m candles [t,open,close,high,low] from segment bps.
+  const out = []; let px = strike;
+  for (let i = 0; i < Math.min(elapsed, 15); i++) {
+    const s = segs && segs[i]; if (!s) continue;
+    const o = px, c = o * (1 + (s.bodyBps || 0) / 10000);
+    out.push([open + i * 60, o, c, Math.max(o, c) * (1 + (s.upWickBps || 0) / 10000),
+      Math.min(o, c) * (1 - (s.loWickBps || 0) / 10000)]);
+    px = c;
+  }
+  return {candles: out, price: px};
+}
+function lpDnaLabGrade(pred, template, elapsed, stability, layers, phase) {
+  if (!pred || pred.pUp == null || !template) return null;
+  const up = !!template.up;
+  return {at: Date.now(), close: template.close, source: template.source || "tablet-recorded",
+    phase: phase || "train", elapsed, pUp: +pred.pUp.toFixed(4),
+    endBps: pred.end != null && template.strike > 0
+      ? +((pred.end / template.strike - 1) * 10000).toFixed(1) : null,
+    bandLoBps: pred.q10 != null && template.strike > 0 ? +((pred.q10 / template.strike - 1) * 10000).toFixed(1) : null,
+    bandHiBps: pred.q90 != null && template.strike > 0 ? +((pred.q90 / template.strike - 1) * 10000).toFixed(1) : null,
+    up, hit: (pred.pUp >= 0.5) === up,
+    actualEndBps: template.endVsStrikeBps,
+    bandHit: template.endVsStrikeBps != null && pred.q10 != null && pred.q90 != null && template.strike > 0
+      ? (template.endVsStrikeBps >= (pred.q10 / template.strike - 1) * 10000 &&
+         template.endVsStrikeBps <= (pred.q90 / template.strike - 1) * 10000) : null,
+    stability: stability == null ? null : stability, layers: layers || {},
+    label: "dna-lab-shadow"};
+}
+function lpDnaLabStats(results) {
+  const rs = (results || []).filter(r => r && r.label === "dna-lab-shadow");
+  const agg = (list) => ({n: list.length,
+    acc: list.length ? Math.round(list.filter(r => r.hit).length / list.length * 100) : null,
+    bandHit: (() => { const b = list.filter(r => r.bandHit != null);
+      return b.length ? Math.round(b.filter(r => r.bandHit).length / b.length * 100) : null; })(),
+    endErrBps: (() => { const e = list.filter(r => r.endBps != null && r.actualEndBps != null);
+      return e.length ? +(e.reduce((s, r) => s + Math.abs(r.endBps - r.actualEndBps), 0) / e.length).toFixed(1) : null; })()});
+  const layers = {};
+  for (const k of ["direction", "body", "wick", "strike", "context"]) {
+    const hi = rs.filter(r => r.layers && r.layers[k] >= 65);
+    const lo = rs.filter(r => r.layers && r.layers[k] != null && r.layers[k] < 45);
+    layers[k] = {hi: agg(hi), lo: agg(lo),
+      importance: hi.length >= 10 && lo.length >= 10 && agg(hi).acc != null && agg(lo).acc != null
+        ? agg(hi).acc - agg(lo).acc : null};
+  }
+  const cal = {};
+  for (const [k, lo, hi] of [["50-60", .5, .6], ["60-70", .6, .7], ["70-80", .7, .8], ["80+", .8, 1.01]]) {
+    const list = rs.filter(r => { const c = Math.max(r.pUp, 1 - r.pUp); return c >= lo && c < hi; });
+    cal[k] = agg(list);
+  }
+  return {total: agg(rs), train: agg(rs.filter(r => r.phase !== "holdout")),
+    holdout: agg(rs.filter(r => r.phase === "holdout")),
+    byStability: {"<45": agg(rs.filter(r => r.stability != null && r.stability < 45)),
+      "45-65": agg(rs.filter(r => r.stability >= 45 && r.stability < 65)),
+      "65+": agg(rs.filter(r => r.stability >= 65))},
+    layers, calibration: cal, shadow: true};
+}
+// v83: Top clone matches section collapsible/closable, persisted.
+function lpTopClonesPlan(hidden, n) {
+  return {rows: !hidden && n > 0, summary: !!hidden && n > 0,
+    empty: !(n > 0), toggleLabel: hidden ? "Show" : "Hide"};
+}
+// v83: resume/app-switch must not blank DNA templates. While saved
+// windows are still loading/restoring (WH2 not ready), a scan that finds
+// fewer templates than the cache is a loading artifact, not truth: keep
+// the cached templates and mark stale. Once windows are ready the scan
+// is authoritative (genuine 0 after a clear shows 0).
+function lpDnaTemplateCacheDecision(cachedN, scannedN, windowsReady) {
+  if (!windowsReady && cachedN > 0 && scannedN < cachedN)
+    return {keepCached: true, stale: true, count: cachedN};
+  return {keepCached: false, stale: false, count: scannedN};
+}
+// v83: Auto-fill sandbox from best clone. Manual edit pauses it until
+// re-enabled; state always plain text next to the toggle.
+function lpAutoFillState(on, note, clonePct) {
+  if (on) return "Auto-fill ON" + (clonePct != null
+    ? " · best clone " + clonePct + "%" : " · waiting for clone matches") +
+    " · updates on Rescan / new window";
+  return note || "Auto-fill OFF · sandbox is manual";
+}
+// v83 clone scan state machine: never infinite "Scanning…". Every
+// no-match state names itself plainly and says the next action.
+function lpCloneScanState(o) {
+  o = o || {};
+  if (o.clonePct != null) return {state: "ready", retry: false,
+    label: o.clonePct >= 75 ? "Strong clone" : o.clonePct >= 55
+      ? "Good match" : o.clonePct >= 40 ? "Weak match"
+      : "No close clone yet"};
+  if (o.windowsReady && !(o.templatesN > 0))
+    return {state: "no-templates", retry: true,
+      label: "No templates yet",
+      note: "No saved-window templates to match. Keep recording, " +
+        "import the seed pack, then Rescan."};
+  if (!(o.sandboxFilled > 0))
+    return {state: "empty-sandbox", retry: true, fill: true,
+      label: "Sandbox empty",
+      note: "Auto-filling sandbox from best clone / actual segments."};
+  if ((o.elapsed || 0) < 1)
+    return {state: "waiting-candle", retry: false,
+      label: "Waiting for first candle",
+      note: "New window — first minute has not formed yet."};
+  if (o.restoring && (o.scanAgeS || 0) < 30)
+    return {state: "restoring", retry: true,
+      label: "Restoring templates…",
+      note: "Saved windows merging async — cached DNA kept."};
+  if ((o.scanAgeS || 0) >= 15)
+    return {state: "timeout", retry: true,
+      label: "Scan timed out — retrying",
+      note: "No match after " + Math.round(o.scanAgeS) +
+        "s. Forcing template rescan + recompute."};
+  return {state: "scanning", retry: false, label: "Scanning…",
+    note: "Matching sandbox against saved templates."};
+}
 /* lp-dna-pure:end */
 
 /* lp-chart-clarity-pure:start — forecast vs actual candles (v70) */
@@ -1743,11 +2120,11 @@ function lpPreservedInvalidated(o) {
 }
 var LP_CANDLE_STYLE = {
   actual: {fill: "solid", alpha: 1, label: "actual candles (solid)"},
-  preserved: {fill: "hollow-dashed", alpha: 0.55,
+  preserved: {fill: "hollow-dashed", alpha: 0.4,
     label: "preserved forecast candles (window-open, graded)"},
-  preservedInvalidated: {fill: "hollow-dashed", alpha: 0.18, desaturate: true,
+  preservedInvalidated: {fill: "hollow-dashed", alpha: 0.14, desaturate: true,
     label: "preserved forecast invalidated — dynamic forecast active"},
-  nextForecast: {fill: "hollow-dashed", alpha: 0.5,
+  nextForecast: {fill: "hollow-dashed", alpha: 0.38,
     label: "next-window forecast candles (hollow = forecast, not actual)"}
 };
 /* lp-chart-clarity-pure:end */
@@ -2551,13 +2928,13 @@ let PROF = loadProfile();
 const saveProf = () => { try { localStorage.setItem(PKEY, JSON.stringify(PROF)); } catch (e) { warnStorage(e); } };
 
 const SKEY = "btc15_settings_v1";
-const ST = Object.assign({kalshiMode: "optional", quoteProxyUrl: "", quoteProxyMode: "", quoteProxyUrlSupabase: "", quoteProxyUrlHome: "", showCalls: true, showPat: true, look: "auto", minN: 8, confirmSell: true, vibrate: true, wake: true, startBal: 1000, pats: {}, showBoard: true, showTell: true, minEdge: 3, auto: false, autoMax: 6, autoDip: 0, autoCooldown: 12, autoMinLeft: 45, autoMode: "signal", autoSL: 0, autoTrail: 0, autoTrailSteps: 0, autoRev: 0, autoTP: 0, autoTrendMin: 3, autoLateSec: 150, autoLateProb: 80, autoGuard: true, autoGuardZ: 0.5, autoStopWait: true, useHist: true, autoMinPw: 0, autoStakePct: 0, stakeUsd: 10, autoAiMode: "off", autoTiming: "balanced", autoMinLeftGuard: 45, autoAiConf: 60, autoAiAccGate: true, autoAiAccMin: 45, autoAiAccN: 5, useCalib: true, memFrom: 0, fps: 30, bgUrl: "", bgDim: 45, bgBlur: 0, bgFit: "cover", cardAlpha: 100, cc: false, arrowUp: "#2ee59d", arrowDn: "#ff5a5f", arrowFontColor: "#ffffff", lineColor: "#ffffff", strikeColor: "#f7931a", gridColor: "#1c2733", axisColor: "#8593a3", tagText: "#081018", arrowSize: 100, arrowFont: 11, fillAlpha: 24, axisSize: 11, strikeWidth: 1.5, strikeStyle: "dash", arrowLabel: false, showMom: true, momZ: 1.5, autoMomBlock: false, ghost: true, ghostMin: 15, ghostColor: "#b388ff", ghostFit: false, showWrongCandles: true, showForecastGrades: true, showGraphEvents: true, chartCurves: true, learnEventSignal: false, learnTimingCorrection: false, dynForecast: true, dynSensitivity: "balanced", dynShowPreserved: true, dynShowRemainder: false, forecastCandleLayer: "both", dynTradeSignal: false, autoUnderdog: false, udLo: 30, udHi: 45, udMinEdge: 6, udStakeFrac: 40, udMaxWin: 1, udMaxDay: 6, udAlert: false, showForecaster: true, wcThreshold: 0.03, learnCandles: true, learnHalf: 8, chartLabels: "full",
+const ST = Object.assign({dataRoute: "", kalshiMode: "optional", quoteProxyUrl: "", quoteProxyMode: "", quoteProxyUrlSupabase: "", quoteProxyUrlHome: "", showCalls: true, showPat: true, look: "auto", minN: 8, confirmSell: true, vibrate: true, wake: true, startBal: 1000, pats: {}, showBoard: true, showTell: true, minEdge: 3, auto: false, autoMax: 6, autoDip: 0, autoCooldown: 12, autoMinLeft: 45, autoMode: "signal", autoSL: 0, autoTrail: 0, autoTrailSteps: 0, autoRev: 0, autoTP: 0, autoTrendMin: 3, autoLateSec: 150, autoLateProb: 80, autoGuard: true, autoGuardZ: 0.5, autoStopWait: true, useHist: true, autoMinPw: 0, autoStakePct: 0, stakeUsd: 10, autoAiMode: "off", autoTiming: "balanced", autoMinLeftGuard: 45, autoAiConf: 60, autoAiAccGate: true, autoAiAccMin: 45, autoAiAccN: 5, useCalib: true, memFrom: 0, fps: 30, perfMode: "auto", perfHud: false, perfLowPowerAuto: true, bgUrl: "", bgDim: 45, bgBlur: 0, bgFit: "cover", cardAlpha: 100, cc: false, arrowUp: "#2ee59d", arrowDn: "#ff5a5f", arrowFontColor: "#ffffff", lineColor: "#ffffff", strikeColor: "#f7931a", gridColor: "#1c2733", axisColor: "#8593a3", tagText: "#081018", arrowSize: 100, arrowFont: 11, fillAlpha: 24, axisSize: 11, strikeWidth: 1.5, strikeStyle: "dash", arrowLabel: false, showMom: true, momZ: 1.5, autoMomBlock: false, ghost: true, ghostMin: 15, ghostColor: "#b388ff", ghostFit: false, showWrongCandles: true, showForecastGrades: true, showGraphEvents: true, chartCurves: true, learnEventSignal: false, learnTimingCorrection: false, dynForecast: true, dynSensitivity: "balanced", dynShowPreserved: true, dynShowRemainder: false, forecastCandleLayer: "both", dynTradeSignal: false, autoUnderdog: false, udLo: 30, udHi: 45, udMinEdge: 6, udStakeFrac: 40, udMaxWin: 1, udMaxDay: 6, udAlert: false, showForecaster: true, wcThreshold: 0.03, learnCandles: true, learnHalf: 8, chartLabels: "simple", showNextWindowLabel: false, showLearningLabel: false, showRangeCandles: true,
   aiBlendPath: true, aiBlendPathExplicit: false,
   showWhale: true, whale: 500000, collapsed: {},
   theme: "midnight", upColor: "#2ee59d", dnColor: "#ff5a5f", accentColor: "#f7931a",
   chartType: "area", chartStrike: true, chartGrid: true, chartMarkers: true, chartWidth: 2, chartHeight: 300,
   dailyLossOn: false, dailyLossLimit: 50, tradeCooldownOn: true, activeTradeLimitOn: true, maxOpenPos: 0, lossStreakN: 0, lossStreakMin: 15, cooldownUntil: 0,
-  showAuto: true, showCoach: true, showAI: true, compactMod: false, startCollapsed: false, patConf: true, showKdiff: true, autoTape: true, whaleChips: true,
+  showAuto: true, showCoach: true, showOracle: true, showProof: true, beginnerMode: false, beginnerSeen: false, probeSimulated: true, showAI: true, compactMod: false, startCollapsed: false, patConf: true, showKdiff: true, autoTape: true, whaleChips: true,
   crosshair: true, winShade: true, ocMarks: true, uiCustom: false,
   candleUp: "#2ee59d", candleDn: "#ff5a5f", winShadeColor: "#8593a3", crosshairColor: "#ffffff",
   bgColor: "", cardColor: "", txtColor: "", mutColor: "", borderColor: "", sideColor: "", btnUpColor: "", btnDnColor: "",
@@ -2601,6 +2978,16 @@ window.__lpAppState = {get ST(){ return ST; }, saveST,
       !ST.localModelDefaultOnV2) { ST.localModelOverlay = true; changed = true; }
   if (changed) saveST();
 })();
+// v82 chart declutter: old default was Full (label pileup on device).
+// One-time move to Simple density; user can pick Balanced/Full in
+// Settings -> Chart labels and it sticks (marker set here).
+(function migrateChartLabels() {
+  if (!ST.chartLabelsV82) {
+    if (ST.chartLabels === "full" || ST.chartLabels === "minimal" ||
+        !ST.chartLabels) ST.chartLabels = "simple";
+    ST.chartLabelsV82 = true; saveST();
+  }
+})();
 // v66 cloud-recorder migration: in the Android app, a persisted
 // cloudRecSync=true with no explicit-toggle marker came from old defaults /
 // settings import, not a deliberate choice -> turn OFF (local recorder +
@@ -2632,6 +3019,202 @@ if (!ST.autoFreqUpgrade) {
   if (ST.autoCooldown === 25) ST.autoCooldown = 12;
   ST.autoFreqUpgrade = true; saveST();
 }
+/* lp-perf-pure:start — v80 frame budget / FPS scheduler */
+function lpPerfPlan(o) {
+  o = o || {};
+  const mode = ["auto", "smooth", "battery"].includes(o.mode) ? o.mode : "auto";
+  const reasons = [];
+  if (o.powerSave) reasons.push("power-save");
+  if (o.battery != null && o.battery < 25 && !o.charging) reasons.push("low battery");
+  if (o.thermal != null && o.thermal >= 3) reasons.push("thermal");
+  if (o.refresh != null && o.refresh > 0 && o.refresh < 50) reasons.push("low refresh");
+  if (o.measuredFps != null && o.measuredFps > 0 && o.measuredFps < 20)
+    reasons.push("low FPS " + Math.round(o.measuredFps));
+  const autoLow = o.autoLowPower !== false && reasons.length > 0;
+  const lowPower = mode === "battery" || (mode === "auto" && autoLow);
+  const wantFps = [15, 30, 60].includes(+o.fps) ? +o.fps : 30;
+  const chartFps = lowPower ? 15 : mode === "smooth" ? wantFps : Math.min(30, wantFps);
+  return {mode, lowPower, reasons: lowPower && mode === "battery" && !reasons.length
+      ? ["battery mode"] : reasons,
+    chartFps, coreMs: 250,
+    moduleMs: lowPower ? 2000 : mode === "smooth" ? 500 : 1000,
+    heavyMs: lowPower ? 6000 : mode === "smooth" ? 2000 : 3000,
+    maxHeavyPerTick: lowPower ? 1 : 2,
+    dprCap: lowPower ? 1 : mode === "smooth" ? 2 : 1.25,
+    blurCap: lowPower ? 0 : mode === "smooth" ? 12 : 6,
+    backdropFilter: !lowPower,
+    chartMaxPoints: lowPower ? 360 : mode === "smooth" ? 720 : 520,
+    chartStaticMs: lowPower ? 1000 : mode === "smooth" ? 400 : 750,
+    labelBudget: lowPower ? 10 : mode === "smooth" ? 18 : 14};
+}
+function lpPerfDue(last, now, intervalMs) {
+  return !last || (now - last) * 1000 >= intervalMs;
+}
+function lpChartFrameDecision(o) {
+  o = o || {};
+  if (!o.hasStatic || o.keyChanged) return "full";
+  return (o.ageMs == null || o.ageMs >= (o.staticMs || 750)) ? "full" : "blit";
+}
+function lpChartStaticKey(o) {
+  o = o || {};
+  return [o.w, o.h, o.dpr, o.range, o.zoom, o.pan, o.yz, o.open, o.close,
+    o.strike, o.minute, o.candleLast, o.predFor, o.predHist, o.dynVersion,
+    o.whVer, o.positions, o.events, o.yBucket, o.priceDir, o.settings]
+    .join("|");
+}
+function lpCurveDownsample(pts, cap) {
+  if (!Array.isArray(pts) || pts.length <= cap) return pts || [];
+  const out = [], step = (pts.length - 1) / (cap - 1);
+  for (let i = 0; i < cap; i++) out.push(pts[Math.round(i * step)]);
+  return out;
+}
+function lpPerfVisibleState(o) {
+  o = o || {};
+  if (o.hidden || o.collapsed || o.displayNone) return false;
+  if (!o.rect || !o.viewportH) return true;
+  const pad = o.pad == null ? 320 : o.pad;
+  return o.rect.bottom > -pad && o.rect.top < o.viewportH + pad &&
+    o.rect.width > 0 && o.rect.height > 0;
+}
+/* lp-perf-pure:end */
+const LP_PERF = {counts: {}, htmlSet: 0, htmlSkip: 0, frames: [], drawMs: [],
+  fullDrawMs: [], drawSections: {prep: [], candles: [], bandsCurves: [],
+    labels: [], dynamic: []}, staticHit: 0, staticMiss: 0,
+  longTasks: 0, longMs: 0, plan: null, planAt: 0, last: {}, heavyIdx: 0,
+  visible: new Set(), observer: null, hudAt: 0, cacheHit: 0, cacheMiss: 0};
+function lpPerfSection(name, ms) {
+  const a = LP_PERF.drawSections[name]; if (!a || !isFinite(ms)) return;
+  a.push(Math.max(0, ms)); if (a.length > 60) a.shift();
+}
+function lpPerfSectionAvg(name) {
+  const a = LP_PERF.drawSections[name] || [];
+  return a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length * 10) / 10 : null;
+}
+function lpPerfCount(name) { LP_PERF.counts[name] = (LP_PERF.counts[name] || 0) + 1; }
+function lpPerfMeasuredFps() {
+  const a = LP_PERF.frames.slice(-45);
+  if (a.length < 12) return null;
+  const span = a[a.length - 1] - a[0];
+  return span > 0 ? (a.length - 1) * 1000 / span : null;
+}
+function lpPerfNowPlan(force) {
+  const now = Date.now();
+  if (!force && LP_PERF.plan && now - LP_PERF.planAt < 2000) return LP_PERF.plan;
+  let dev = {};
+  try { dev = typeof lpDeviceInfo === "function" ? lpDeviceInfo() : {}; } catch (e) {}
+  const plan = lpPerfPlan({mode: ST.perfMode, fps: ST.fps,
+    autoLowPower: ST.perfLowPowerAuto !== false,
+    battery: dev.battery != null ? dev.battery : dev.batteryLevel,
+    charging: dev.charging, powerSave: dev.powerSave,
+    thermal: dev.thermalStatus, refresh: dev.refreshRate,
+    measuredFps: lpPerfMeasuredFps()});
+  const changed = !LP_PERF.plan || LP_PERF.plan.lowPower !== plan.lowPower ||
+    LP_PERF.plan.chartFps !== plan.chartFps || LP_PERF.plan.mode !== plan.mode;
+  LP_PERF.plan = plan; LP_PERF.planAt = now;
+  if (typeof document !== "undefined" && document.body) {
+    document.body.classList.toggle("lp-low-power", plan.lowPower);
+    document.body.dataset.perfMode = plan.mode;
+  }
+  if (changed && typeof applyLook === "function") {
+    try { applyLook(); } catch (e) {}
+  }
+  return plan;
+}
+function lpSetHtml(el, html) {
+  if (!el) return false;
+  if (el._lpHtml === html) { LP_PERF.htmlSkip++; return false; }
+  el._lpHtml = html; el.innerHTML = html; LP_PERF.htmlSet++;
+  return true;
+}
+function lpPerfObserveModules() {
+  if (LP_PERF.observer || typeof IntersectionObserver !== "function") return;
+  LP_PERF.observer = new IntersectionObserver(entries => {
+    for (const e of entries) {
+      if (e.isIntersecting) LP_PERF.visible.add(e.target.id);
+      else LP_PERF.visible.delete(e.target.id);
+    }
+  }, {rootMargin: "320px 0px"});
+  document.querySelectorAll("#sidePanel .card[id]").forEach(el =>
+    LP_PERF.observer.observe(el));
+}
+function lpPerfModuleVisible(id) {
+  const el = document.getElementById(id);
+  if (!el) return false;
+  lpPerfObserveModules();
+  const collapsed = el.classList.contains("collapsed") ||
+    el.classList.contains("qol-collapsed");
+  let rect = null;
+  try { rect = el.getBoundingClientRect(); } catch (e) {}
+  if (rect && !rect.width && !rect.height) rect = null; // unknown (jsdom)
+  return lpPerfVisibleState({hidden: document.hidden, collapsed,
+    displayNone: getComputedStyle(el).display === "none",
+    rect, viewportH: window.innerHeight || 0});
+}
+function lpPerfStats() {
+  const fps = lpPerfMeasuredFps();
+  const dm = LP_PERF.drawMs.slice(-60);
+  const avg = dm.length ? dm.reduce((a, b) => a + b, 0) / dm.length : null;
+  const sorted = dm.slice().sort((a, b) => a - b);
+  const p95 = sorted.length ? sorted[Math.min(sorted.length - 1,
+    Math.floor(sorted.length * 0.95))] : null;
+  const plan = LP_PERF.plan || lpPerfNowPlan();
+  return {fps: fps == null ? null : Math.round(fps * 10) / 10,
+    frameMs: avg == null ? null : Math.round(avg * 10) / 10,
+    frameP95Ms: p95 == null ? null : Math.round(p95 * 10) / 10,
+    longTasks: LP_PERF.longTasks, longMs: Math.round(LP_PERF.longMs),
+    counts: Object.assign({}, LP_PERF.counts),
+    htmlSet: LP_PERF.htmlSet, htmlSkip: LP_PERF.htmlSkip,
+    cacheHit: LP_PERF.cacheHit, cacheMiss: LP_PERF.cacheMiss,
+    staticHit: LP_PERF.staticHit, staticMiss: LP_PERF.staticMiss,
+    fullDrawMs: LP_PERF.fullDrawMs.length
+      ? Math.round(LP_PERF.fullDrawMs.reduce((a, b) => a + b, 0) /
+          LP_PERF.fullDrawMs.length * 10) / 10 : null,
+    drawSections: {prep: lpPerfSectionAvg("prep"),
+      candles: lpPerfSectionAvg("candles"),
+      bandsCurves: lpPerfSectionAvg("bandsCurves"),
+      labels: lpPerfSectionAvg("labels"),
+      dynamic: lpPerfSectionAvg("dynamic")},
+    plan};
+}
+function lpPerfHudPaint() {
+  let hud = document.getElementById("lpPerfHud");
+  if (!ST.perfHud) { if (hud) hud.remove(); return; }
+  if (!hud) {
+    hud = document.createElement("div"); hud.id = "lpPerfHud";
+    hud.setAttribute("aria-label", "Performance HUD");
+    document.body.appendChild(hud);
+  }
+  const s = lpPerfStats();
+  hud.textContent = "FPS " + (s.fps == null ? "—" : s.fps) +
+    " · draw " + (s.frameMs == null ? "—" : s.frameMs + "ms") +
+    " · p95 " + (s.frameP95Ms == null ? "—" : s.frameP95Ms + "ms") +
+    " · long " + s.longTasks + " (" + s.longMs + "ms)" +
+    " · " + s.plan.mode + (s.plan.lowPower ? " low-power" : "") +
+    " · chart " + s.plan.chartFps + "fps" +
+    " · renders " + Object.values(s.counts).reduce((a, b) => a + b, 0) +
+    " · HTML skip " + s.htmlSkip +
+    " · static " + s.staticHit + "/" + (s.staticHit + s.staticMiss) +
+    " · full " + (s.fullDrawMs == null ? "—" : s.fullDrawMs + "ms") +
+    " · prep " + (s.drawSections.prep == null ? "—" : s.drawSections.prep) +
+    " candles " + (s.drawSections.candles == null ? "—" : s.drawSections.candles) +
+    " bands/curves " + (s.drawSections.bandsCurves == null ? "—" : s.drawSections.bandsCurves) +
+    " labels " + (s.drawSections.labels == null ? "—" : s.drawSections.labels) +
+    " dyn " + (s.drawSections.dynamic == null ? "—" : s.drawSections.dynamic) + "ms";
+  const st = document.getElementById("s_perfStatus");
+  if (st) st.textContent = "Performance: " + hud.textContent;
+}
+try {
+  if (typeof PerformanceObserver === "function") {
+    const po = new PerformanceObserver(list => {
+      for (const e of list.getEntries()) {
+        LP_PERF.longTasks++; LP_PERF.longMs += e.duration || 0;
+      }
+    });
+    po.observe({entryTypes: ["longtask"]});
+  }
+} catch (e) {}
+window.__lpPerf = {plan: lpPerfNowPlan, stats: lpPerfStats,
+  visible: lpPerfModuleVisible, setHtml: lpSetHtml};
 function setView(v) {
   if (!["home","trade","journal","plugins","settings","account"].includes(v)) v = "home";
   curView = v;
@@ -2720,6 +3303,8 @@ async function loadKalshi(force) {
   if (document.hidden) return;
   const managedOpen = typeof A !== "undefined" && A.pos &&
     A.pos.some(q => q.status === "open" && (q.auto || ST.exitManageManual));
+  if (!force && K.retryAfter && Date.now() < K.retryAfter)
+    return; // v84: no-market/maintenance backoff (Retry feeds forces)
   if (!force && Date.now() - lastKalshiAt < (managedOpen ? 1500 : 4000))
     return; // coalesce bursts; exit manager still gets ~2-3s quotes
   lastKalshiAt = Date.now();
@@ -2728,9 +3313,17 @@ async function loadKalshi(force) {
   kalshiBusy = true;
   FEED.kalshi.attempts++; FEED.kalshi.lastAt = Math.round(nowS());
   FEED.kalshi.route = (window.__lpNative && window.__lpNative.native)
-    ? "direct-or-worker-fallback" : "worker";
+    ? "direct-or-worker-fallback"
+    : (window.__lpDataRoute ? window.__lpDataRoute() : "direct");
   try {
-    const r = await fetch(KAPI + "/markets?series_ticker=KXBTC15M&status=open&limit=2");
+    // v84 discovery: windowed by close time + wider limit. Bare
+    // status=open&limit=2 returns a stale CLOSED market during the
+    // Thursday 03:00-05:00 ET maintenance gap (verified live
+    // 2026-12-24 03:45 ET: trading_active=false, no current market
+    // exists) and can crowd out the live window at rollover.
+    const qNow = Math.floor(nowS());
+    const r = await fetch(KAPI + "/markets?series_ticker=KXBTC15M&status=open&limit=10" +
+      "&min_close_ts=" + (qNow - 60) + "&max_close_ts=" + (qNow + 1800));
     if (!r.ok) {
       let route = "";
       try { route = r.headers && r.headers.get ? (r.headers.get("x-lp-route") || "") : ""; } catch (x) {}
@@ -2743,12 +3336,28 @@ async function loadKalshi(force) {
       err.route = route; err.status = r.status; throw err;
     }
     const d = await r.json(), now = nowS();
-    const ms = (d.markets || []).map((m) => ({t: m.ticker, open: Date.parse(m.open_time) / 1000, close: Date.parse(m.close_time) / 1000, strike: parseFloat(m.floor_strike),
-      yb: kc(m.yes_bid_dollars), ya: kc(m.yes_ask_dollars), nb: kc(m.no_bid_dollars), na: kc(m.no_ask_dollars),
-      ybs: parseFloat(m.yes_bid_size_fp), yas: parseFloat(m.yes_ask_size_fp), nbs: parseFloat(m.no_bid_size_fp), nas: parseFloat(m.no_ask_size_fp)}))
-      .filter((m) => m.close > now && m.open <= now + 1).sort((a, b) => a.close - b.close);
-    if (!ms.length) { K.ok = false; K.err = "No open KXBTC15M market"; return; }
-    K.m = ms[0]; K.at = now; K.ok = true; K.err = ""; K.src = "kalshi";
+    const picked = lpKalshiPickMarket(d.markets || [], now, S.close);
+    if (!picked) {
+      // No live market in the window: diagnose maintenance vs a real
+      // discovery failure instead of a bare "No open market".
+      K.ok = !!(K.m && K.src === "native-recorder" && now - K.at < 90);
+      const diag = await lpKalshiDiagnoseNoMarket(now);
+      K.maintenance = diag.maintenance; K.resumeAt = diag.resumeAt;
+      K.err = diag.text; K.errRaw = diag.text;
+      K.retryAfter = Date.now() + (diag.maintenance ? 60000 : 20000);
+      FEED.kalshi.lastErr = diag.text.slice(0, 160);
+      return;
+    }
+    K.m = {t: picked.ticker, ticker: picked.ticker,
+      open: Date.parse(picked.open_time) / 1000,
+      close: Date.parse(picked.close_time) / 1000,
+      strike: parseFloat(picked.floor_strike),
+      yb: kc(picked.yes_bid_dollars), ya: kc(picked.yes_ask_dollars),
+      nb: kc(picked.no_bid_dollars), na: kc(picked.no_ask_dollars),
+      ybs: parseFloat(picked.yes_bid_size_fp), yas: parseFloat(picked.yes_ask_size_fp),
+      nbs: parseFloat(picked.no_bid_size_fp), nas: parseFloat(picked.no_ask_size_fp)};
+    K.at = now; K.ok = true; K.err = ""; K.src = "kalshi";
+    K.maintenance = false; K.resumeAt = null; K.retryAfter = 0;
     FEED.kalshi.lastOkAt = Math.round(now); FEED.kalshi.lastErr = "";
     window.__lpKalshi429 = 0;
     try { exitTickCheck(); } catch (e) {}
@@ -3006,11 +3615,92 @@ const HDB = {db: null};
       (WH2.rows || []).forEach(w => { try { st.put(w); } catch (e) {} }); } catch (e) {} };
   r.onerror = r.onblocked = () => { logErr("hist-idb", "IndexedDB unavailable/blocked — device-file restore still merges in memory"); };
 } catch (e) { logErr("hist-idb", e); } })();
-function histSave(row) { try { if (HDB.db) HDB.db.transaction("windows", "readwrite").objectStore("windows").put(row); WH2.rows = WH2.rows.filter((x) => x.close !== row.close); WH2.rows.push(row); histRecompute(); histStatus(); if (window.__lpNativeWindowsChanged) window.__lpNativeWindowsChanged(); } catch (e) {} }
-// saved windows feed the model: blended volatility plus a small prior from past outcomes
-const WH2 = {rows: [], by: new Map(), n: 0, sig: null, pUp: 0.5, pAfterUp: null, pAfterDn: null};
-function loadHist() { try { const rq = HDB.db.transaction("windows").objectStore("windows").getAll();
-  rq.onsuccess = () => {
+// v79 seed-perf: 35k seed rows must never be scanned/stringified on tick,
+// render, or native sync. WH2.rows stays the full sorted store (IDB-backed);
+// WH2.hot = recorded/enriched rows, byClose/pos = O(1) lookup, counts cached
+// per version. Seed-only rows are reimportable, so they stay out of the
+// native device-file payload (was ~14MB stringify every save).
+function lpIsSeedOnly(w) { return !!(w && w.source === "kalshi-history" && w.hist && w.hist.seed &&
+  !(Array.isArray(w.path) && w.path.filter(v => v != null).length >= 12) &&
+  !(Array.isArray(w.qpath) && w.qpath.length)); }
+function lpRowsSliceByClose(rows, loClose, hiClose) {
+  const a = rows || []; let lo = 0, hi = a.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (+a[m].close < loClose) lo = m + 1; else hi = m; }
+  const start = lo; hi = a.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (+a[m].close <= hiClose) lo = m + 1; else hi = m; }
+  return a.slice(start, lo);
+}
+const WH2 = {rows: [], by: new Map(), byClose: new Map(), pos: new Map(), hot: [],
+  counts: null, ver: 0, n: 0, sig: null, pUp: 0.5, pAfterUp: null, pAfterDn: null};
+function wh2Reindex() {
+  WH2.byClose = new Map(); WH2.pos = new Map(); WH2.hot = [];
+  const c = {recorded: 0, hist: 0, proxy: 0, total: 0, seed: 0, seedFrom: null, seedTo: null, usablePaths: 0};
+  (WH2.rows || []).forEach((w, i) => { if (!w || !(+w.close > 0)) return;
+    WH2.byClose.set(+w.close, w); WH2.pos.set(+w.close, i); c.total++;
+    if (w.source === "kalshi-history") c.hist++; else if (w.source === "proxy" || w.pathSrc === "proxy") c.proxy++; else c.recorded++;
+    if (w.hist && w.hist.seed) { c.seed++; if (c.seedFrom == null) c.seedFrom = +w.close; c.seedTo = +w.close; }
+    if (Array.isArray(w.path) && w.path.filter(v => v != null).length >= 12) c.usablePaths++;
+    if (!lpIsSeedOnly(w)) WH2.hot.push(w);
+  });
+  WH2.counts = c; WH2.ver++; LP_STATS_CACHE.clear();
+  return c;
+}
+function wh2Row(close) { if (WH2.byClose.size !== (WH2.rows || []).length) wh2Reindex(); return WH2.byClose.get(+close) || null; }
+const LP_STATS_CACHE = new Map();
+function lpMemoRows(name, rows, fn) {
+  if (rows !== WH2.rows) return fn();
+  const k = name + ":" + WH2.ver + ":" + rows.length;
+  if (LP_STATS_CACHE.has(k)) { LP_PERF.cacheHit++; return LP_STATS_CACHE.get(k); }
+  LP_PERF.cacheMiss++;
+  const v = fn(); LP_STATS_CACHE.set(k, v); return v;
+}
+let histDirtyTimer = null;
+function histScheduleRefresh() {
+  if (histDirtyTimer) return;
+  histDirtyTimer = setTimeout(() => { histDirtyTimer = null;
+    try { histRecompute(); histStatus(); } catch (e) {} }, 300);
+}
+function histSave(row) { try {
+  if (HDB.db) HDB.db.transaction("windows", "readwrite").objectStore("windows").put(row);
+  if (WH2.byClose.size !== WH2.rows.length) wh2Reindex();
+  const i = WH2.pos.get(+row.close);
+  if (i != null && WH2.rows[i] && +WH2.rows[i].close === +row.close) WH2.rows[i] = row;
+  else { WH2.rows.push(row); WH2.rows.sort((a, b) => a.close - b.close); wh2Reindex(); }
+  WH2.byClose.set(+row.close, row);
+  if (i != null) { WH2.ver++; LP_STATS_CACHE.clear(); WH2.counts = null; }
+  histScheduleRefresh();
+  if (window.__lpNativeWindowsChanged) window.__lpNativeWindowsChanged();
+} catch (e) {} }
+function histSaveBatch(rows) { try {
+  if (HDB.db && rows.length) { const tx = HDB.db.transaction("windows", "readwrite"), st = tx.objectStore("windows");
+    for (const r of rows) { try { st.put(r); } catch (e) {} } }
+  if (WH2.byClose.size !== WH2.rows.length) wh2Reindex();
+  let appended = false;
+  for (const row of rows) { const i = WH2.pos.get(+row.close);
+    if (i != null && WH2.rows[i] && +WH2.rows[i].close === +row.close) WH2.rows[i] = row;
+    else { WH2.rows.push(row); appended = true; } }
+  if (appended) WH2.rows.sort((a, b) => a.close - b.close);
+  wh2Reindex(); histScheduleRefresh();
+  if (window.__lpNativeWindowsChanged) window.__lpNativeWindowsChanged();
+} catch (e) {} }
+function loadHist() { try {
+  const store = HDB.db.transaction("windows").objectStore("windows");
+  if (typeof store.openCursor === "function") {
+    const collected = []; let seen = 0;
+    const crq = store.openCursor();
+    crq.onsuccess = () => { const cur = crq.result;
+      if (cur) { collected.push(cur.value); seen++;
+        if (seen % 3000 === 0) { setTimeout(() => { try { cur.continue(); } catch (e) {} }, 0); return; }
+        cur.continue(); return; }
+      finishLoadHist(collected); };
+    crq.onerror = () => logErr("hist-idb", "IndexedDB cursor failed — keeping in-memory windows");
+    return;
+  }
+  const rq = store.getAll();
+  rq.onsuccess = () => finishLoadHist(rq.result || []);
+  rq.onerror = () => logErr("hist-idb", "IndexedDB read failed — keeping in-memory windows");
+} catch (e) {} }
+function finishLoadHist(result) { try { const rq = {result}; (() => {
     // v73 race fix: getAll snapshot must MERGE with rows already restored
     // from the device file, never clobber them (fresh profile: device 370,
     // app showed 0 because empty IDB result overwrote restored rows).
@@ -3023,14 +3713,25 @@ function loadHist() { try { const rq = HDB.db.transaction("windows").objectStore
           windowCompleteness(w) > windowCompleteness(cur))) byClose.set(+w.close, w);
     }
     WH2.rows = [...byClose.values()].sort((a, b) => a.close - b.close);
-    histRecompute(); histStatus();
+    WH2.ready = true; // v83: windows authoritative from here
+    wh2Reindex(); histRecompute(); histStatus();
+    // Async load finished: refresh DNA from merged windows, never blank it.
+    try { if (typeof DNA !== "undefined") { DNA.templatesAt = 0;
+      DNA.lastRun = 0; DNA.lastRender = 0; DNA.restoring = false;
+      renderDna(nowS()); } } catch (e) {}
+    try { settleAll(nowS()); } catch (e) {}
     try { scheduleGraphEventBackfill(); } catch (e) {}
     try { if (window.__lpNativeWindowsChanged) window.__lpNativeWindowsChanged(); } catch (e) {}
-  };
-  rq.onerror = () => logErr("hist-idb", "IndexedDB read failed — keeping in-memory windows");
+  })();
 } catch (e) {} }
 function histRecompute() {
-  const rs = WH2.rows.filter((x) => x.strike > 0 && x.end > 0 && x.strikeSrc !== "live").sort((a, b) => a.close - b.close).slice(-2000);
+  // Bounded: scan newest 6000, recorded/enriched only (seed never feeds prior).
+  const rs = [];
+  for (let i = WH2.rows.length - 1, scanned = 0; i >= 0 && scanned < 6000 && rs.length < 2000; i--, scanned++) {
+    const x = WH2.rows[i];
+    if (x && x.strike > 0 && x.end > 0 && x.strikeSrc !== "live" && !lpIsSeedOnly(x)) rs.push(x);
+  }
+  rs.reverse();
   WH2.n = rs.length; WH2.by = new Map(rs.map((x) => [x.close, x])); WH2.sig = null; WH2.pAfterUp = WH2.pAfterDn = null; WH2.pUp = 0.5;
   if (rs.length < 20) return;
   const r = rs.map((x) => Math.log(x.end / x.strike)), med = r.map(Math.abs).sort((a, b) => a - b)[Math.floor(r.length / 2)];
@@ -3074,7 +3775,9 @@ function memStatus() {
 function memReset(w) {
   const names = {win: "saved windows", cal: "calibration", pat: "pattern and whale stats", all: "ALL learned memory"};
   if (!confirm("Reset " + names[w] + "? Export your window history first if you want a backup. Bets and balance are kept.")) return;
-  if (w === "win" || w === "all") { try { HDB.db.transaction("windows", "readwrite").objectStore("windows").clear(); } catch (e) {} WH2.rows = []; histRecompute(); }
+  if (w === "win" || w === "all") { try { HDB.db.transaction("windows", "readwrite").objectStore("windows").clear(); } catch (e) {} WH2.rows = []; WH2.ready = true; wh2Reindex(); histRecompute();
+    try { if (typeof DNA !== "undefined") { DNA.templates = [];
+      DNA.templatesCountCached = 0; DNA.templatesAt = 0; dnaSave(); } } catch (e) {} }
   if (w === "cal" || w === "all") { ST.memFrom = nowS(); saveST(); }
   if (w === "pat" || w === "all") { PB.stats = {}; PB.pend = []; PB.seen = {}; savePB(); WH.stats = {buy: {w: 0, l: 0}, sell: {w: 0, l: 0}}; WH.pend = []; WH.seen = 0; saveWH(); }
   histStatus(); memStatus(); if ((w === "win" || w === "all") && window.__lpNativeWindowsCleared) window.__lpNativeWindowsCleared(); toast("Memory reset: " + names[w]);
@@ -3210,7 +3913,21 @@ function forecastWickSpread(raw, liveVol, stepSD, scale) {
   const cap = Math.max(lv * 0.5, Math.min(0.006, lv * 2.5));
   return clamp(base, lv * 0.5, cap);
 }
+let LP_FC_CACHE = {key: "", at: 0, val: null};
 function forecastCalibration() {
+  const graded = PRED_HIST.filter((f) => f.res && !f.partial &&
+    Number.isFinite(f.res.end));
+  const last = graded[graded.length - 1];
+  const key = [PRED_HIST.length, graded.length, last ? last.for : 0,
+    last && last.res ? last.res.end : 0, typeof WH2 !== "undefined" ? WH2.ver : 0,
+    ST.learnHalf].join("|");
+  if (LP_FC_CACHE.val && LP_FC_CACHE.key === key &&
+      Date.now() - LP_FC_CACHE.at < 10000) return LP_FC_CACHE.val;
+  const val = forecastCalibrationCompute();
+  LP_FC_CACHE = {key, at: Date.now(), val};
+  return val;
+}
+function forecastCalibrationCompute() {
   const graded = PRED_HIST.filter((f) => f.res && !f.partial && Number.isFinite(f.res.end)).slice(-30);
   const n = graded.length;
   // Per-candle average signed error (forecast - actual, in %) at each minute of the window.
@@ -3238,7 +3955,7 @@ function forecastCalibration() {
     for (const f of graded) {
       const path = pathOf(f.for);
       if (!path) continue;
-      const row = (WH2.rows || []).find(w => +w.close === f.for + 900);
+      const row = wh2Row(f.for + 900);
       const strike = f.strike != null ? f.strike
         : (f.res && f.res.strike != null ? f.res.strike
         : (row && +row.strike > 0 ? +row.strike : null));
@@ -3642,7 +4359,7 @@ function lpSwapForForecast(f, actual) {
 function lpSwapAttachWindow(f) {
   try {
     if (!f || !f.res || !f.res.swap) return false;
-    const row = (WH2.rows || []).find(w => +w.close === f.for + 900);
+    const row = wh2Row(f.for + 900);
     if (!row || row.swap) return false;
     row.swap = f.res.swap; row.swapV = 1;
     histSave(row);
@@ -3728,6 +4445,7 @@ function scorePastForecasts() {
   }
   try { lpSwapBackfill(25); } catch (e) {}
   try { dynAttachSavedWindows(); } catch (e) {}
+  try { dynLedgerGrade(); } catch (e) {}
   return changed;
 }
 function ensureCurrentForecast() {
@@ -3893,6 +4611,61 @@ function dynSave() {
       snaps: DYN.snaps.slice(-320), lastInput: DYN.lastInput}));
   } catch (e) {}
 }
+const DYN_LEDGER_KEY = "btc15_dyn_ledger_v1";
+let DYN_LEDGER = [];
+try { const d = JSON.parse(localStorage.getItem(DYN_LEDGER_KEY) || "[]");
+  if (Array.isArray(d)) DYN_LEDGER = d.filter(e => e && e.targetOpen && e.end > 0).slice(-2000);
+} catch (e) {}
+function dynLedgerSave() {
+  try { localStorage.setItem(DYN_LEDGER_KEY,
+    JSON.stringify(DYN_LEDGER.slice(-2000))); } catch (e) {}
+}
+function dynLedgerRecord(entry) {
+  if (!entry || !(entry.end > 0) || !entry.targetOpen) return null;
+  const prev = DYN_LEDGER.filter(e => e.kind === entry.kind &&
+    e.targetOpen === entry.targetOpen).slice(-1)[0];
+  const first = DYN_LEDGER.find(e => e.kind === entry.kind &&
+    e.targetOpen === entry.targetOpen);
+  const e = Object.assign({}, entry, {
+    v: entry.v || ((prev ? prev.v : 0) + 1),
+    prevEnd: entry.prevEnd != null ? entry.prevEnd
+      : (prev ? prev.end : null),
+    preservedEnd: entry.preservedEnd != null ? entry.preservedEnd
+      : (first ? first.end : entry.end),
+    deltaBps: prev && prev.end > 0
+      ? Math.round((entry.end / prev.end - 1) * 100000) / 10 : 0,
+    bucket: lpAdjBucket(entry.kind, entry.leftS), graded: false});
+  // Skip no-op adjustments (same end as previous version).
+  if (prev && Math.abs(e.end - prev.end) < 0.5 &&
+      entry.reason !== "lock") return prev;
+  DYN_LEDGER.push(e);
+  DYN_LEDGER = DYN_LEDGER.slice(-2000);
+  dynLedgerSave();
+  return e;
+}
+function dynLedgerGrade() {
+  let changed = 0;
+  for (let i = 0; i < DYN_LEDGER.length; i++) {
+    const e = DYN_LEDGER[i];
+    if (e.graded || e.targetOpen + 900 > nowS()) continue;
+    const row = typeof wh2Row === "function" ? wh2Row(e.targetOpen + 900) : null;
+    const rec = typeof recordedFinalPx === "function"
+      ? recordedFinalPx(e.targetOpen + 900) : null;
+    const end = rec ? rec.px : (row && +row.end > 0 ? +row.end : null);
+    if (!(end > 0)) continue;
+    DYN_LEDGER[i] = lpAdjGradeEntry(e,
+      {end, strike: row && +row.strike > 0 ? +row.strike : e.strike});
+    changed++;
+  }
+  if (changed) dynLedgerSave();
+  return changed;
+}
+function dynLedgerStats() {
+  try { dynLedgerGrade(); } catch (e) {}
+  return lpAdjLedgerStats(DYN_LEDGER);
+}
+window.__lpDynLedger = () => ({entries: DYN_LEDGER.slice(-200),
+  stats: dynLedgerStats()});
 function dynQuoteUp(now) {
   try {
     if (kFresh(now)) { const {yb, ya} = K.m;
@@ -3909,11 +4682,20 @@ function dynamicForecast(forceReason) {
       ? DYN.current : null;
     const evs = (typeof GE !== "undefined" && GE.liveOpen === S.open)
       ? GE.live : [];
+    DYN.priceRing = (DYN.priceRing || []).filter(q => q.t >= now - 45);
+    if (!DYN.priceRing.length ||
+        now - DYN.priceRing[DYN.priceRing.length - 1].t >= 1)
+      DYN.priceRing.push({t: Math.round(now), p: S.price});
+    const spike = lpDynSpikePlan({ring: DYN.priceRing, now,
+      price: S.price, sigma: SIG(), leftS: S.close - now,
+      lastSpikeAt: DYN.lastSpikeAt, lastSpikeDir: DYN.lastSpikeDir,
+      lastSpikePrice: DYN.lastSpikePrice});
+    DYN.spike = spike;
     const input = {open: S.open, now, price: S.price, sigma: SIG(),
       quoteUp: dynQuoteUp(now),
       eventT: evs.length ? evs[evs.length - 1].t : null};
-    const reason = forceReason || lpDynTrigger(DYN.lastInput, input,
-      ST.dynSensitivity);
+    const reason = forceReason || (spike.trigger ? "spike" : null) ||
+      lpDynTrigger(DYN.lastInput, input, ST.dynSensitivity);
     if (!reason && DYN.current && DYN.current.open === S.open)
       return DYN.current;
     if (DYN.open !== S.open) { DYN.open = S.open; DYN.version = 0; }
@@ -3926,8 +4708,15 @@ function dynamicForecast(forceReason) {
       if (lm && lm.status === "ok" && lm.end > 0)
         local = {end: lm.end, q10: lm.q10, q90: lm.q90, pUp: lm.pUp};
     } catch (e) {}
+    const staleInputs = {
+      remainder: !rem || now - lastRemainderAt > 45 ||
+        Math.abs(S.price / (rem.anchor || S.price) - 1) > 0.002,
+      local: !local,
+      quote: input.quoteUp == null};
     const blend = lpDynBlend({open: S.open, close: S.close, now,
       price: S.price, strike: S.strike, sigma: SIG(),
+      momentumBps: spike.trigger ? spike.momentumBps : 0,
+      stale: staleInputs,
       preservedLine: preserved ? preserved.line : [],
       remainderLine: rem ? [[now, S.price]].concat(
         rem.candles.map(c => [c.t + 60, c.c])) : [],
@@ -3942,8 +4731,25 @@ function dynamicForecast(forceReason) {
       end: blend.end, bandLo: blend.bandLo, bandHi: blend.bandHi,
       points: blend.points, weights: blend.weights,
       eventAdjBps: blend.eventAdjBps, inputs: blend.inputs,
-      eventTypes: evs.slice(-4).map(e => e.type)};
+      eventTypes: evs.slice(-4).map(e => e.type),
+      spike: spike.trigger ? {moveBps: spike.moveBps,
+        velBpsMin: spike.velBpsMin, z: spike.z,
+        confidence: spike.confidence, momentumBps: spike.momentumBps,
+        latencyS: spike.latencyS} : null,
+      staleInputs};
+    if (spike.trigger) { DYN.lastSpikeAt = now;
+      DYN.lastSpikeDir = spike.dir; DYN.lastSpikePrice = S.price; }
+    const prevDyn = DYN.current;
     DYN.current = snap;
+    try { dynLedgerRecord({kind: "current", targetOpen: S.open,
+      v: snap.v, at: snap.at, reason: snap.reason, leftS: snap.leftS,
+      end: snap.end, strike: S.strike,
+      prevEnd: prevDyn && prevDyn.open === S.open ? prevDyn.end : null,
+      preservedEnd: blend.inputs ? blend.inputs.preservedEnd : null,
+      spikeLatencyS: snap.spike ? snap.spike.latencyS : null,
+      spikeVelBpsMin: snap.spike ? snap.spike.velBpsMin : null,
+      spikeConfidence: snap.spike ? snap.spike.confidence : null});
+    } catch (e) {}
     DYN.lastInput = input;
     DYN.err = "";
     DYN.snaps = DYN.snaps.filter(x => x.open >= S.open - 8 * 900);
@@ -3964,7 +4770,7 @@ function dynamicForecast(forceReason) {
 function dynWindowRecord(open, endPrice) {
   const snaps = DYN.snaps.filter(x => x.open === open);
   if (!snaps.length) return null;
-  const row = (WH2.rows || []).find(w => +w.close === open + 900);
+  const row = wh2Row(open + 900);
   const path = pathOf(open);
   const strike = row && +row.strike > 0 ? +row.strike
     : (S.open === open ? S.strike : snaps[0].strike);
@@ -4037,7 +4843,13 @@ function refreshWindowPrediction() {
   const existingNext = PRED_HIST.find((f) => f.for === S.close && !f.partial);
   const current = (PRED && PRED.for === S.close) ? PRED : existingNext;
   if (current && (current.lockedAt || now >= lockAt)) {
-    if (!current.lockedAt) { current.lockedAt = now; PRED_HIST = dedupeForecasts(PRED_HIST.filter(f => f.for !== current.for).concat([current])); savePH(); }
+    if (!current.lockedAt) { current.lockedAt = now; PRED_HIST = dedupeForecasts(PRED_HIST.filter(f => f.for !== current.for).concat([current])); savePH();
+      try { dynLedgerRecord({kind: "next", targetOpen: S.close,
+        at: Math.round(now), reason: "lock",
+        leftS: Math.round(S.close + 900 - now),
+        end: current.candles && current.candles.length
+          ? current.candles[current.candles.length - 1].c : null,
+        strike: null}); } catch (e) {} }
     PRED = current; try { localStorage.setItem(PRED_KEY, JSON.stringify(PRED)); } catch (e) {}
     return;
   }
@@ -4045,6 +4857,17 @@ function refreshWindowPrediction() {
       Math.abs(S.price / (current.anchor || S.price) - 1) < 0.0035) { PRED = current; return; }
   const next = buildWindowPrediction(S.close, S.price);
   if (next) {
+    try {
+      const nextEnd = next.candles && next.candles.length
+        ? next.candles[next.candles.length - 1].c : next.predEnd;
+      dynLedgerRecord({kind: "next", targetOpen: S.close,
+        at: Math.round(now), reason: current ? "next-refresh" : "next-first",
+        leftS: Math.round(S.close + 900 - now), end: nextEnd,
+        strike: null,
+        prevEnd: current && current.candles && current.candles.length
+          ? current.candles[current.candles.length - 1].c : null,
+        preservedEnd: null});
+    } catch (e) {}
     PRED = next;
     try { localStorage.setItem(PRED_KEY, JSON.stringify(PRED)); } catch (e) {}
     PRED_HIST = dedupeForecasts(PRED_HIST.filter(f => f.for !== next.for).concat([next])); savePH();
@@ -4108,7 +4931,12 @@ function predictionStatusHTML() {
   h += tile("Remainder end", rem && rem.candles.length ? fmt$(rem.candles[rem.candles.length-1].c) : "—", "live, not graded", "");
   { const dyn = (() => { try { return dynamicForecast(); } catch (e) { return null; } })();
     h += tile("Dynamic forecast end", dyn ? fmt$(dyn.end) : (ST.dynForecast === false ? "off" : "building"),
-      dyn ? "v" + dyn.v + " · updated " + Math.max(0, Math.round(nowS() - dyn.at)) + "s ago · " + dyn.reason : "re-anchored live, graded by horizon", ""); }
+      dyn ? "v" + dyn.v + " · updated " + Math.max(0, Math.round(nowS() - dyn.at)) + "s ago · " + dyn.reason +
+        (dyn.spike ? " · spike " + dyn.spike.moveBps + "bps conf " +
+          Math.round(dyn.spike.confidence * 100) + "%" : "") +
+        (dyn.staleInputs && (dyn.staleInputs.remainder || dyn.staleInputs.local || dyn.staleInputs.quote)
+          ? " · stale: " + ["remainder","local","quote"].filter(k => dyn.staleInputs[k]).join("/") : "")
+        : "re-anchored live, graded by horizon", ""); }
   h += tile("Direction acc.", cal.n ? Math.round(cal.hit*100)+"% · "+cal.n+" graded" : "—", cal.n ? (cal.n<20?"small sample · ":"")+cal.n+" graded forecasts" : "awaiting first grade", cal.n ? (cal.n<20?"bad":cal.hit>=0.5?"good":"bad") : "");
   h += tile("Path error", cal.n ? (cal.mae*100).toFixed(2)+"%" : "—", cal.n ? "bias "+(cal.correction*100>=0?"+":"")+(cal.correction*100).toFixed(3)+"%" : "", "");
   h += tile("Wrong candles", cal.totalWrong||0, "stored for learning", "");
@@ -4127,6 +4955,48 @@ function predictionStatusHTML() {
     if (route === "proxy") h += tile("Worker API", quota ? "quotes via proxy" : "online", quota ? "Cloudflare limit · sync paused, quotes OK · Worker saved ~5.7k/day" : "Quotes via proxy · Worker saved ~5.7k/day", "good");
     else if (route === "fallback") h += tile("Worker API", quota ? "local-only" : "online", "Quote proxy down · Worker fallback" + (quota ? " · Cloudflare limit" : ""), quota ? "bad" : "");
     else h += tile("Worker API", quota ? "local-only" : "online", quota ? "Cloudflare limit, auto-retry" : "quotes/sync available", quota ? "bad" : "good"); }
+  { const ls = (() => { try { return dynLedgerStats(); } catch (e) { return null; } })();
+    if (ls) {
+      const pct = v => v == null ? "—" : Math.round(v * 100) + "%";
+      const imp = v => v == null ? "—" : (v >= 0 ? "+" : "") + v.toFixed(3) + "%";
+      h += tile("Adjustment ledger", ls.n + " graded · " + ls.pending + " pending",
+        "current " + ls.current.n + " · next " + ls.next.n +
+        " · right moves " + pct(ls.rightMovePct), "");
+      h += tile("Adjustment improvement", imp(ls.improvePrevPct),
+        "vs previous · vs preserved " + imp(ls.improvePreservedPct) +
+        " · dir " + pct(ls.dirAcc), ls.improvePrevPct > 0 ? "good" : "");
+      const reasons = Object.entries(ls.byReason).slice(0, 3)
+        .map(([k, v]) => k + " " + v.n + " (" + imp(v.improvePrevPct) + ")")
+        .join(" · ");
+      const buckets = Object.entries(ls.byBucket).slice(0, 4)
+        .map(([k, v]) => k + " " + v.n).join(" · ");
+      h += tile("Ledger by reason / time", reasons || "—", buckets || "", "");
+      h += tile("Spike response", ls.spike.n + " graded",
+        "avg latency " + (ls.spike.avgLatencyS == null ? "—" :
+          ls.spike.avgLatencyS + "s") + " · dir " + pct(ls.spike.dirAcc) +
+        " · improve " + imp(ls.spike.improvePrevPct), "");
+      h += tile("Ledger weight (shadow)",
+        ls.weightSuggestion.proven
+          ? "suggest " + Math.round(ls.weightSuggestion.suggested * 100) + "%"
+          : "gated",
+        ls.weightSuggestion.gate + " · applied 0%", "");
+      if (ls.curve.length > 1) {
+        const vals = ls.curve.map(c => c.cum);
+        const lo = Math.min(0, ...vals), hi = Math.max(0, ...vals);
+        const pts = ls.curve.map((c, i) =>
+          (i / (ls.curve.length - 1) * 100).toFixed(1) + "," +
+          (28 - (c.cum - lo) / Math.max(0.001, hi - lo) * 26).toFixed(1))
+          .join(" ");
+        h += '<div class="fc-tile"><div class="fc-lab">' +
+          'Cumulative improvement curve</div>' +
+          '<svg viewBox="0 0 100 30" width="100%" height="30" ' +
+          'preserveAspectRatio="none" aria-label="cumulative adjustment improvement">' +
+          '<polyline fill="none" stroke="var(--up)" stroke-width="2" points="' +
+          pts + '"/></svg><div class="fc-sub">' +
+          ls.curve.length + ' graded adjustments · end ' +
+          imp(ls.curve[ls.curve.length - 1].cum) + '</div></div>';
+      }
+    } }
   return h + '</div>';
 }
 
@@ -4171,7 +5041,7 @@ function CC(k, d) { return ST.cc && ST[k] != null && ST[k] !== "" ? ST[k] : d; }
 function pathOf(open) {
   const out = new Array(16).fill(null);
   // 1) Recorded/saved window path — the authoritative minute path if present.
-  const saved = (WH2.rows || []).find(w => (w.open || (w.close - 900)) === open);
+  const saved = wh2Row(open + 900);
   if (saved) {
     let path = saved.path;
     if (typeof path === "string") { try { path = JSON.parse(path); } catch(e) { path = null; } }
@@ -4250,6 +5120,7 @@ function roll(now) {
   if (hadWindow && S.price != null) histSave({close: S.close, open: S.open, strike: S.strike, end: S.price, up: S.price >= S.strike ? 1 : 0, sigma: S.sigma, strikeSrc: S.strikeSrc, path: pathOf(S.open), snap: V.snap && V.snap.close === S.close ? V.snap : null, quote_up: (S.kq && S.kq.yesAsk > 0 ? S.kq.yesAsk / 100 : null), events: geWindowEvents(S.open, S.close, S.strike, S.price), eventsV: 1,
     swap: (() => { const pf = PRED_HIST.find(x => x.for === S.open); return pf && pf.res && pf.res.swap ? pf.res.swap : null; })(), swapV: 1, dyn: dynWindowRecord(S.open, S.price), dynV: 1, ud: UD_CANDS.filter(c => +c.window === +S.close), udV: 1, settle: settleWindowRecord(S.close), settleV: 1, ctx: ctxWindowRecord(S.close), ctxV: 1, dna: dnaWindowRecord(S.close), dnaV: 1, flags: JSON.stringify({pat: (typeof PS !== 'undefined' && PS.res && PS.res.rows ? PS.res.rows.filter(x => x.dir).slice(0,6).map(x => x.name || x.id || String(x)) : []), whale: (typeof WH !== 'undefined' && WH ? (WH.lean || null) : null)})});
   S.open = o; S.close = c; S.strike = strike; S.strikeSrc = src;
+  try { settleAll(now); } catch (e) {} // rollover settlement sweep
   setTimeout(refreshWindowPrediction, 500);
   if (hadWindow) setTimeout(loadCandles, 4000);
   setTimeout(() => loadKalshi(true), 400);
@@ -4318,6 +5189,301 @@ const sg$ = (n) => (n >= 0 ? "+" : "") + n.toFixed(1) + "¢";
 const plan = (a) => Math.max(a.evH, a.evS) <= 0 ? "SKIP" : a.evS > a.evH + 0.3 ? "SCALP" : "HOLD";
 const tier = (p) => p >= 0.75 ? "Strong" : p >= 0.6 ? "Likely" : p >= 0.45 ? "Coin flip" : p >= 0.3 ? "Unlikely" : "Long shot";
 const anText = (a) => "Win " + (a.pw * 100).toFixed(0) + "% (" + ((1 - a.pw) * 100).toFixed(0) + "% it loses) · scalp +" + a.tp + "¢ hit " + (a.ph * 100).toFixed(0) + "% · EV hold " + sg$(a.evH) + " / scalp " + sg$(a.evS) + " → " + plan(a);
+/* lp-oracle-pure:start — v85 Window Oracle grade/pressure (pure) */
+// Display-only verdict helpers. Real inputs only: model lean, edge after
+// fees vs your minimum, signal agreement, quote freshness, taker flow.
+// Grade never trades and never changes caps/min-edge/auto gates.
+function lpPressureMeter(trades, now, winSec) {
+  const sec = winSec || 300;
+  let buy = 0, sell = 0, n = 0;
+  for (const x of (trades || [])) {
+    if (!x || x[0] < now - sec || x[0] > now + 5) continue;
+    n++;
+    if (x[1] > 0) buy += Math.abs(x[2] || 0); else sell += Math.abs(x[2] || 0);
+  }
+  const tot = buy + sell;
+  const buyPct = tot > 0 ? Math.round(buy / tot * 100) : null;
+  return {buyUsd: Math.round(buy), sellUsd: Math.round(sell), count: n,
+    buyPct, sellPct: buyPct == null ? null : 100 - buyPct,
+    dir: buyPct == null ? null : buyPct >= 58 ? "UP" : buyPct <= 42 ? "DOWN" : null,
+    label: buyPct == null ? "no flow yet" :
+      buyPct >= 58 ? "buyers pressing" : buyPct <= 42 ? "sellers pressing" : "balanced flow"};
+}
+function lpSetupGrade(o) {
+  o = o || {};
+  const edge = o.edgeC == null ? null : +o.edgeC;
+  const minEdge = o.minEdge == null ? 3 : +o.minEdge;
+  const agree = o.agree || 0, agreeOf = o.agreeOf || 0;
+  const disagree = o.disagree == null ? Math.max(0, agreeOf - agree) : o.disagree;
+  if (!o.quoteFresh) return {grade: "C", verdict: "WAIT",
+    why: "no fresh Kalshi quote — grade is a guess without a real price"};
+  if (o.chill) return {grade: "C", verdict: "WAIT",
+    why: "WAIT / chill — chop between demand and supply, sit it out"};
+  if (o.timingOk === false) return {grade: "C", verdict: "WAIT",
+    why: o.timingLabel || "entry timing off — not at open, not last seconds"};
+  if (edge == null || edge < minEdge) return {grade: "C", verdict: "WAIT",
+    why: "edge " + (edge == null ? "unknown" : edge.toFixed(1) + "¢") +
+      " is under your " + minEdge + "¢ minimum after fees"};
+  if (agreeOf >= 4 && agree <= disagree) return {grade: "C", verdict: "WAIT",
+    why: "confluence against: only " + agree + "/" + agreeOf +
+      " signals agree (" + disagree + " disagree)"};
+  if (edge >= minEdge + 4 && agree >= 2 && agreeOf >= 2 &&
+      agree >= Math.ceil(agreeOf * 0.65))
+    return {grade: "A", verdict: "GO",
+      why: "edge +" + edge.toFixed(1) + "¢ after fees and confluence " +
+        agree + "/" + agreeOf + " agree"};
+  return {grade: "B", verdict: "GO",
+    why: "edge +" + edge.toFixed(1) + "¢ after fees clears your " +
+      minEdge + "¢ minimum · confluence " + agree + "/" + agreeOf};
+}
+// v86 confluence calculator: 11 real signals, agree/disagree counted
+// honestly (neutral/missing never counted as agreement). Shadow/display:
+// grade uses it, auto gates/caps/min-edge do not change without proof.
+function lpConfluenceCalc(signals, side) {
+  const rows = (signals || []).map(s => {
+    const dir = s && (s.dir === "UP" || s.dir === "DOWN") ? s.dir : null;
+    return {id: s && s.id || "", name: s && s.name || "?",
+      dir, detail: s && s.detail || "",
+      state: !dir ? "neutral" : dir === side ? "agree" : "disagree"};
+  });
+  const agree = rows.filter(r => r.state === "agree").length;
+  const disagree = rows.filter(r => r.state === "disagree").length;
+  const of = agree + disagree;
+  const ratio = of ? agree / of : null;
+  return {rows, agree, disagree, neutral: rows.length - of, of,
+    total: rows.length, ratio,
+    label: of < 4 ? "not enough signals" :
+      ratio >= 0.7 && agree >= 6 ? "strong confluence" :
+      ratio > 0.55 ? "leaning confluence" :
+      ratio >= 0.45 ? "split / chop" : "confluence against"};
+}
+function lpConfluenceBucket(agree, of) {
+  if (agree == null || !of || of < 6) return "unknown";
+  if (agree >= 8) return "8+ agree";
+  if (agree >= 6) return "6-7 agree";
+  return "<=5 agree";
+}
+// Actual supply/demand from completed 1m candles [t,open,close,high,low]:
+// supply = real recent highs, demand = real recent lows. No modeled levels.
+function lpZoneCalc(candles, price, now) {
+  const done = (candles || []).filter(c => Array.isArray(c) &&
+    c[0] + 60 <= now && c[3] > 0 && c[4] > 0 && c[2] > 0)
+    .slice(-60);
+  if (done.length < 10 || !(price > 0))
+    return {state: "unknown", label: "zones collecting candles",
+      supply: null, demand: null, posPct: null, chill: false, n: done.length};
+  const hi = xs => Math.max(...xs.map(c => c[3]));
+  const lo = xs => Math.min(...xs.map(c => c[4]));
+  const supply = hi(done), demand = lo(done);
+  const supply20 = hi(done.slice(-20)), demand20 = lo(done.slice(-20));
+  const range = supply - demand;
+  const posPct = range > 0 ? Math.round((price - demand) / range * 100) : 50;
+  let path = 0;
+  for (let i = 1; i < done.length; i++) path += Math.abs(done[i][2] - done[i-1][2]);
+  const eff = path > 0 ? Math.abs(done[done.length-1][2] - done[0][2]) / path : 0;
+  let state, label;
+  if (price > supply20) { state = "breakout-up"; label = "breaking above recent supply"; }
+  else if (price < demand20) { state = "breakout-down"; label = "breaking below recent demand"; }
+  else if (eff < 0.22 && posPct >= 25 && posPct <= 75) {
+    state = "chop"; label = "WAIT / chill — chop between demand and supply";
+  } else if (posPct >= 80) { state = "at-supply"; label = "up against supply — chasing is risky"; }
+  else if (posPct <= 20) { state = "at-demand"; label = "down at demand — selling into support is risky"; }
+  else { state = "mid-zone"; label = "mid-zone, no clean level edge"; }
+  return {state, label, supply: Math.round(supply), demand: Math.round(demand),
+    supply20: Math.round(supply20), demand20: Math.round(demand20),
+    posPct: Math.max(0, Math.min(100, posPct)),
+    efficiency: +eff.toFixed(2), chill: state === "chop", n: done.length};
+}
+function lpEntryTiming(elapsedS, leftS) {
+  if (elapsedS != null && elapsedS < 120)
+    return {state: "early", ok: false,
+      label: "too early — first 2m is noise, let the window form"};
+  if (leftS != null && leftS < 90)
+    return {state: "late", ok: false,
+      label: "late — under 90s left, spread/settlement risk"};
+  return {state: "ok", ok: true, label: "entry timing ok (not at open, not last seconds)"};
+}
+// Scalp vs hold label + plain exit plan. Display/shadow only.
+function lpExitPlan(o) {
+  o = o || {};
+  const ask = o.ask == null ? null : +o.ask;
+  const tp = o.tp == null ? 5 : +o.tp;
+  if (o.chill) return {label: "WAIT", plan: "Chill in chop. No plan until price leaves the zone or confluence stacks."};
+  if (o.timingOk === false) return {label: "WAIT", plan: "Timing off. Wait for the window to form / avoid last seconds."};
+  if (o.edgeC == null || o.edgeC < (o.minEdge == null ? 3 : o.minEdge))
+    return {label: "SKIP", plan: "Edge under your minimum after fees. Skip is the plan."};
+  const scalp = (o.evS != null && o.evH != null && o.evS > o.evH + 0.3) ||
+    (ask != null && ask >= 80 && (o.leftS == null || o.leftS > 180));
+  if (scalp) return {label: "SCALP",
+    plan: "Quick scalp: take +" + tp + "¢" + (ask != null ? " (exit ~" + Math.min(99, ask + tp) + "¢)" : "") +
+      ", do not hold through a reversal. Invalidate if price crosses back through strike/zone."};
+  return {label: "HOLD",
+    plan: "Hold toward close while confluence stays stacked. Exit early if confluence flips or price breaks the zone against you."};
+}
+
+function lpOracleAgreement(side, signals) {
+  let agree = 0, of = 0;
+  for (const s of (signals || [])) {
+    if (s !== "UP" && s !== "DOWN") continue;
+    of++;
+    if (s === side) agree++;
+  }
+  return {agree, of};
+}
+/* lp-oracle-pure:end */
+// v86: gather the 11 real signals. Every source guarded; missing =
+// neutral, never invented. Display/shadow only.
+function lpConfluenceLive(m, now, side, pressure, dynSide) {
+  const dirPct = p => p == null || !isFinite(p) ? null :
+    p >= 0.53 ? "UP" : p <= 0.47 ? "DOWN" : null;
+  const sig = [];
+  const add = (id, name, dir, detail) => sig.push({id, name, dir, detail: detail || ""});
+  add("model", "Model", m ? dirPct(m.p) : null,
+    m ? Math.round(m.p * 100) + "% UP" : "");
+  add("kalshi", "Kalshi quote", m ? dirPct(m.pk) : null,
+    m && m.pk != null ? Math.round(m.pk * 100) + "% UP" : "no quote");
+  const pr = pressure || (() => { try { return lpPressureMeter(WT, now, 300); } catch (e) { return null; } })();
+  add("pressure", "Order flow", pr ? pr.dir : null,
+    pr && pr.buyPct != null ? pr.buyPct + "% buy" : "no flow");
+  add("whale", "Whales", (typeof WL !== "undefined" && WL) ? WL.dir : null, "");
+  let momDir = null, momTxt = "";
+  try { const mo = momentum();
+    if (mo) { momDir = mo.z >= 0.5 ? "UP" : mo.z <= -0.5 ? "DOWN" : null;
+      momTxt = mo.tag + " " + mo.z.toFixed(1) + "σ"; } } catch (e) {}
+  add("momentum", "Momentum", momDir, momTxt);
+  let dyn = dynSide || null;
+  if (!dyn) { try { const d = dynamicForecast();
+    if (d && S.strike) dyn = d.end >= S.strike ? "UP" : "DOWN"; } catch (e) {} }
+  add("dynamic", "Dynamic", dyn, "");
+  let localDir = null, localTxt = "";
+  try { const lm = window.__lpLocalModel && window.__lpLocalModel.current();
+    if (lm && lm.status === "ok") { localDir = dirPct(lm.pUp);
+      localTxt = lm.pUp != null ? Math.round(lm.pUp * 100) + "% UP" : ""; } } catch (e) {}
+  add("local", "Local model", localDir, localTxt);
+  let dnaDir = null, dnaTxt = "";
+  try { if (typeof DNA !== "undefined" && DNA.live && DNA.live.open === S.open &&
+      DNA.live.match && DNA.live.match.predUp != null) {
+    dnaDir = DNA.live.match.predUp >= 53 ? "UP" :
+      DNA.live.match.predUp <= 47 ? "DOWN" : null;
+    dnaTxt = Math.round(DNA.live.match.predUp) + "% UP"; } } catch (e) {}
+  add("dna", "Candle DNA", dnaDir, dnaTxt);
+  let aiDir = null;
+  try { if (typeof AI !== "undefined" && AI.last && AI.last.close === S.close)
+    aiDir = AI.last.call === "UP" || AI.last.call === "DOWN" ? AI.last.call : null; } catch (e) {}
+  add("ai", "AI call", aiDir, aiDir ? "this window" : "not asked");
+  let geDir = null, geTxt = "";
+  try { const evs = (typeof GE !== "undefined" && GE.liveOpen === S.open) ? GE.live : [];
+    const last = evs && evs.length ? evs[evs.length - 1] : null;
+    if (last && LP_GE_TYPES[last.type]) { geDir = LP_GE_TYPES[last.type].fade;
+      geTxt = LP_GE_TYPES[last.type].label; } } catch (e) {}
+  add("events", "Graph event", geDir, geTxt);
+  let predDir = null;
+  try { if (typeof PRED !== "undefined" && PRED && PRED.for === S.open &&
+      PRED.candles && PRED.candles[14] && S.strike)
+    predDir = PRED.candles[14].c >= S.strike ? "UP" : "DOWN"; } catch (e) {}
+  add("preserved", "Preserved fcst", predDir, "");
+  return lpConfluenceCalc(sig, side);
+}
+window.__lpConfluence = {live: lpConfluenceLive, calc: lpConfluenceCalc,
+  zones: lpZoneCalc, timing: lpEntryTiming, exitPlan: lpExitPlan};
+
+const LP_CREW_ICONS = {
+  spotter: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/><circle cx="11" cy="11" r="2.6" fill="currentColor" stroke="none"/></svg>',
+  guard: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.6-3 8.4-7 10-4-1.6-7-5.4-7-10V6z"/><path d="M9 12l2 2 4-4.5"/></svg>',
+  coach: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12.5h5"/></svg>',
+  verdict: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5 13 13l-4.5 2.5L11 11z"/></svg>'};
+function renderOracle(m, now) {
+  const body = $("#oracleBody"), chip = $("#oracleChip"), sub = $("#oracleSub");
+  if (!body || !m) return;
+  const bb = (() => { try { return bestBet(m); } catch (e) { return null; } })();
+  const side = bb ? bb.side : (m.p >= 0.5 ? "UP" : "DOWN");
+  const leanPct = Math.round(Math.max(m.p, 1 - m.p) * 100);
+  const pressure = lpPressureMeter(WT, now, 300);
+  let dynSide = null;
+  try { const d = dynamicForecast(); if (d) dynSide = d.end >= S.strike ? "UP" : "DOWN"; } catch (e) {}
+  const conf = lpConfluenceLive(m, now, side, pressure, dynSide);
+  const ag = {agree: conf.agree, of: conf.of};
+  const zone = lpZoneCalc(S.candles, S.price, now);
+  const timing = lpEntryTiming(S.open != null ? now - S.open : null, m.left);
+  const quoteFresh = !!(K.at && now - K.at <= 25 && m.pk != null);
+  const g = lpSetupGrade({edgeC: bb ? bb.edgeAfterFees * 100 : null,
+    minEdge: ST.minEdge, agree: conf.agree, agreeOf: conf.of,
+    disagree: conf.disagree, quoteFresh, chill: zone.chill,
+    timingOk: timing.ok, timingLabel: timing.label});
+  const sideCall = (typeof CALLS !== "undefined" && CALLS && CALLS.rs)
+    ? CALLS.rs.find(r => r.side === side) : null;
+  const exitPlan = lpExitPlan({ask: bb ? bb.ask : sideCall ? sideCall.c : null,
+    edgeC: bb ? bb.edgeAfterFees * 100 : null, minEdge: ST.minEdge,
+    leftS: m.left, chill: zone.chill, timingOk: timing.ok,
+    evH: sideCall ? sideCall.a.evH : null,
+    evS: sideCall ? sideCall.a.evS : null,
+    tp: sideCall ? sideCall.a.tp : 5});
+  const open = A.pos.filter(q => q.status === "open").length;
+  const today = todayRealizedPnl();
+  const last = [...A.pos].reverse().find(q => q.status !== "open" && q.pnl != null);
+  const debrief = last
+    ? "Last settled: " + last.side + " " + (last.pnl >= 0 ? "won " : "lost ") +
+      fmt$(Math.abs(last.pnl)) + ". " +
+      (last.pnl >= 0 ? "Same plan only if the grade is B or better."
+                     : "One loss is noise — check the grade, not the feeling.")
+    : "No settled bets yet. Paper first, grade B or better, tiny size.";
+  const guardTxt = (ST.auto ? "Auto ON" : "Auto OFF") + " · " + open + " open · today " +
+    sgn$(today) + (ST.dailyLossOn ? " · daily-loss $" + ST.dailyLossLimit : " · daily-loss OFF");
+  const spotTxt = pressure.buyPct == null ? "Waiting for Coinbase fills…"
+    : pressure.label + " · " + pressure.buyPct + "% buy / " + pressure.sellPct +
+      "% sell (" + pressure.count + " fills, 5m)";
+  if (chip) { chip.textContent = g.grade + " · " + g.verdict;
+    chip.className = "chip " + (g.grade === "A" ? "g" : g.grade === "B" ? "a" : ""); }
+  if (sub) sub.textContent = side + " lean " + leanPct + "% · " + fmtLeft(m.left) +
+    " left · display only, never trades";
+  const crew = (icon, name, role, txt, cls) =>
+    '<div class="crew-card ' + (cls || "") + '"><div class="crew-ico">' + LP_CREW_ICONS[icon] +
+    '</div><div><b>' + name + '</b><small>' + role + '</small><p>' + txt + '</p></div></div>';
+  const bp = pressure.buyPct == null ? 50 : pressure.buyPct;
+  lpSetHtml(body,
+    '<div class="oracle-hero ' + (side === "UP" ? "up" : "dn") + '">' +
+    '<div class="oracle-grade grade-' + g.grade.toLowerCase() + '">' + g.grade + '</div>' +
+    '<div><div class="oracle-verdict">' + g.verdict + (g.verdict === "GO" ? " " + side : "") + '</div>' +
+    '<div class="tiny">' + g.why + '</div></div>' +
+    '<div class="oracle-lean"><b>' + leanPct + '%</b><small>model ' + side + '</small></div></div>' +
+    '<div class="pressure"><div class="pressure-lab"><span>Buy pressure</span><b>' +
+    (pressure.buyPct == null ? "—" : pressure.buyPct + "%") + '</b></div>' +
+    '<div class="pressure-bar"><i style="width:' + bp + '%"></i></div>' +
+    '<div class="pressure-lab"><span>' + spotTxt + '</span><span>' +
+    (pressure.buyPct == null ? "" : pressure.sellPct + "% sell") + '</span></div></div>' +
+    '<div class="conf-head"><b>Confluence ' + conf.agree + '/' + conf.of +
+    '</b><span>' + conf.label + ' · ' + conf.disagree + ' against · ' +
+    conf.neutral + ' neutral · shadow, never trades</span></div>' +
+    '<div class="conf-grid">' + conf.rows.map(r =>
+      '<span class="conf-chip ' + r.state + '" title="' +
+      escapeHtml(r.detail || r.state) + '">' + escapeHtml(r.name) +
+      (r.dir ? ' ' + (r.dir === "UP" ? "▲" : "▼") : ' ·') + '</span>').join("") +
+    '</div>' +
+    '<div class="zone-row"><span>Demand <b>' +
+    (zone.demand == null ? "—" : fmt$(zone.demand, 0)) + '</b></span>' +
+    '<div class="zone-bar"><i style="left:' + (zone.posPct == null ? 50 : zone.posPct) +
+    '%"></i></div><span>Supply <b>' +
+    (zone.supply == null ? "—" : fmt$(zone.supply, 0)) + '</b></span></div>' +
+    '<div class="tiny">' + escapeHtml(zone.label) + ' · ' +
+    escapeHtml(timing.label) + '</div>' +
+    '<div class="plan-row"><span class="chip ' +
+    (exitPlan.label === "HOLD" ? "g" : exitPlan.label === "SCALP" ? "a" : "") +
+    '">' + exitPlan.label + '</span><span>' + escapeHtml(exitPlan.plan) +
+    '</span></div>' +
+    '<div class="crew-grid">' +
+    crew("spotter", "Spotter", "flow + signals", conf.agree + "/" + conf.of +
+      " confluence agree with " + side + " (" + conf.disagree +
+      " against) · " + pressure.label) +
+    crew("guard", "Guardrail", "risk check", guardTxt, ST.dailyLossOn ? "" : "warn") +
+    crew("coach", "Coach", "plain debrief", debrief) +
+    crew("verdict", "Verdict", "setup grade", g.grade + " setup — " + g.why) +
+    '</div>' +
+    lpWhatIsThis('<div class="tiny">Grade A/B = edge after fees clears ' +
+      'your minimum with signals agreeing. C = WAIT. Confluence counts ' +
+      '11 real signals. Supply = sellers defended above, demand = buyers ' +
+      'defended below, from actual candle highs/lows. Display only — ' +
+      'the Oracle never trades.</div>'));
+}
 function renderCalls(m, now, tp) {
   const box = $("#calls"), stake = parseFloat($("#stake").value) || 10, left = fmtLeft(m.left);
   const rs = ["UP", "DOWN"].map((side) => { const c = effAskC(side, m, now), a = analyze(side, c, m, tp, now); return {side, c, a, od: odds(side, c, stake), pl: plan(a)}; });
@@ -4551,8 +5717,14 @@ function geRowPath(row) {
   return Array.isArray(path) ? path : null;
 }
 function geBackfillPending() {
-  return (WH2.rows || []).filter(w => w && w.events == null && geRowPath(w) &&
-    geRowPath(w).filter(v => v != null && +v > 0).length >= 12);
+  if (GE._pendingVer === WH2.ver && GE._pending) return GE._pending;
+  const out = [];
+  for (let i = (WH2.rows || []).length - 1, scanned = 0; i >= 0 && scanned < 8000; i--, scanned++) {
+    const w = WH2.rows[i];
+    if (w && w.events == null && !lpIsSeedOnly(w)) { const p = geRowPath(w);
+      if (p && p.filter(v => v != null && +v > 0).length >= 12) out.push(w); }
+  }
+  out.reverse(); GE._pending = out; GE._pendingVer = WH2.ver; return out;
 }
 function scheduleGraphEventBackfill() {
   if (GE.backfill.running) return;
@@ -4578,7 +5750,7 @@ function scheduleGraphEventBackfill() {
           strike: w.strike, candles: f ? f.candles : null,
           anchor: f ? f.anchor : null,
           forecastLine: f && Array.isArray(f.line) ? f.line : null,
-          quoteUp: lpQuoteUpFrac(w.quote_up), sigma: w.sigma});
+          quoteUp: lpQuoteUpFrac(w.quote_up), strike: +w.strike, sigma: w.sigma});
         w.events = lpGradeGraphEvents(evs, {end: w.end, strike: w.strike});
         w.eventsV = 1;
         try { if (HDB.db) HDB.db.transaction("windows", "readwrite").objectStore("windows").put(w); } catch (e) {}
@@ -4595,11 +5767,12 @@ function scheduleGraphEventBackfill() {
   setTimeout(step, 50);
 }
 function geAllSavedEvents() {
+  if (GE._savedVer === WH2.ver && GE._saved) return GE._saved;
   const out = [];
-  for (const w of (WH2.rows || [])) if (Array.isArray(w.events))
+  for (const w of (WH2.hot && WH2.hot.length ? WH2.hot : (WH2.rows || []))) if (Array.isArray(w.events))
     for (const e of w.events) out.push(Object.assign({}, e,
       {_src: w.source || "tablet-recorded"}));
-  return out;
+  GE._saved = out; GE._savedVer = WH2.ver; return out;
 }
 function renderGraphEvents(now) {
   const box = $("#geBody"), chip = $("#geChip"), sub = $("#geSub");
@@ -5170,6 +6343,7 @@ function syncAutoSettingsUI() {
   chk("#s_exitManual", !!ST.exitManageManual);
   set("#s_autoAiAccMin", ST.autoAiAccMin); set("#s_autoAiAccN", ST.autoAiAccN);
   syncAutoUI();
+  try { lpHeaderTiles(); } catch (e) {}
 }
 
 // ---------- Underdog candidate tracking + shadow grading (v65) ----------
@@ -5293,6 +6467,1044 @@ function udStatusText() {
 window.__lpUnderdogRestore = function (rows) { if (!Array.isArray(rows)) return 0; let n = 0; for (const c of rows) { if (!c || c.window == null) continue; if (!UD_CANDS.some(x => +x.window === +c.window && x.side === c.side && +x.at === +c.at)) { UD_CANDS.push(c); n++; } } if (n) udSave(); return n; };
 window.__lpUnderdog = {candidates: () => UD_CANDS.slice(), stats: () => lpUnderdogStats(UD_CANDS),
   live: () => udLive, backfill: udBackfill, grade: udGradePast};
+
+
+// ---------- Selective Edge Journal (v84, shadow proof) ----------
+// Records every auto candidate taken OR skipped: quote, edge after
+// fees+slippage, system, time-left, decision + why; grades net
+// ¢/contract at settlement. Proof, not influence: nothing here trades.
+/* lp-edge-journal-pure:start */
+function lpEdgeBucket(edgeC) {
+  if (edgeC == null || !isFinite(edgeC)) return "unknown";
+  if (edgeC < 0) return "<0¢";
+  if (edgeC < 3) return "0–3¢";
+  if (edgeC < 6) return "3–6¢";
+  if (edgeC < 10) return "6–10¢";
+  return "10¢+";
+}
+function lpEdgeJournalGrade(row, up) {
+  if (!row || row.ask == null) return null;
+  const win = (row.side === "UP") === !!up;
+  const slip = row.slipC || 0, fee = row.feeC || 0;
+  const netC = win ? 100 - row.ask - slip - fee : -row.ask - slip - fee;
+  return {win, netC: +netC.toFixed(2)};
+}
+function lpEdgeJournalStats(rows) {
+  const graded = (rows || []).filter(r => r.graded && r.netC != null);
+  const agg = xs => ({n: xs.length,
+    winPct: xs.length ? Math.round(xs.filter(r => r.win).length / xs.length * 100) : null,
+    netC: +xs.reduce((a, r) => a + r.netC, 0).toFixed(1),
+    avgC: xs.length ? +(xs.reduce((a, r) => a + r.netC, 0) / xs.length).toFixed(2) : null});
+  const by = key => {
+    const out = {};
+    for (const r of graded) (out[r[key] || "unknown"] =
+      out[r[key] || "unknown"] || []).push(r);
+    for (const k of Object.keys(out)) out[k] = agg(out[k]);
+    return out;
+  };
+  let cum = 0;
+  const curve = graded.slice().sort((a, b) => (a.window || 0) - (b.window || 0))
+    .map(r => ({window: r.window, cumC: +(cum += r.netC).toFixed(1)}));
+  const taken = agg(graded.filter(r => r.decision === "taken"));
+  const skipped = agg(graded.filter(r => r.decision !== "taken"));
+  const byConf = {};
+  for (const r of graded) {
+    const k = lpConfluenceBucket(r.confAgree, r.confOf);
+    (byConf[k] = byConf[k] || []).push(r);
+  }
+  for (const k of Object.keys(byConf)) byConf[k] = agg(byConf[k]);
+  return {total: agg(graded), taken, skipped,
+    bySystem: by("system"), byConfluence: byConf, byGrade: by("grade"),
+    bySymbiosis: (() => { const out = {};
+      for (const r of graded) {
+        const k = r.symPUp == null ? "unknown"
+          : (r.side === "UP") === (r.symPUp >= 50) ? "bus agree" : "bus disagree";
+        (out[k] = out[k] || []).push(r); }
+      for (const k of Object.keys(out)) out[k] = agg(out[k]);
+      return out; })(), byBucket: graded.reduce((out, r) => {
+      const k = lpEdgeBucket(r.edgeC); (out[k] = out[k] || []).push(r);
+      return out; }, {}),
+    curve,
+    proof: taken.n >= 100 && taken.avgC > 0 ? "taken edge positive (100+)"
+      : taken.n >= 100 ? "taken edge NOT positive after costs"
+      : "collecting " + taken.n + "/100 taken graded"};
+}
+function lpEdgeJournalStatsFull(rows) {
+  const st = lpEdgeJournalStats(rows);
+  for (const k of Object.keys(st.byBucket)) {
+    const xs = st.byBucket[k];
+    st.byBucket[k] = {n: xs.length,
+      avgC: xs.length ? +(xs.reduce((a, r) => a + r.netC, 0) / xs.length).toFixed(2) : null};
+  }
+  return st;
+}
+/* lp-edge-journal-pure:end */
+const EDGE_JOURNAL_KEY = "btc15_edge_journal_v1";
+let EDGE_JOURNAL = (() => { try {
+  const j = JSON.parse(localStorage.getItem(EDGE_JOURNAL_KEY) || "[]");
+  return Array.isArray(j) ? j : []; } catch (e) { return []; } })();
+let edgeJournalLast = 0;
+function edgeJournalSave() {
+  EDGE_JOURNAL = EDGE_JOURNAL.slice(-2000);
+  try { localStorage.setItem(EDGE_JOURNAL_KEY, JSON.stringify(EDGE_JOURNAL)); }
+  catch (e) {}
+}
+function edgeJournalGradePast() {
+  let changed = false;
+  for (const r of EDGE_JOURNAL) {
+    if (r.graded || r.window == null) continue;
+    const row = (WH2.rows || []).find(w => +w.close === +r.window &&
+      w.strike > 0 && w.end > 0);
+    if (!row) continue;
+    const up = row.settle_avg != null && +row.settle_avg > 0
+      ? +row.settle_avg >= row.strike : row.end >= row.strike;
+    const g = lpEdgeJournalGrade(r, up);
+    if (g) { Object.assign(r, g, {graded: true}); changed = true; }
+  }
+  if (changed) edgeJournalSave();
+}
+function edgeJournalTrack(m, now) {
+  if (now - edgeJournalLast < 15 || !m || S.close == null) return;
+  edgeJournalLast = now;
+  try {
+    edgeJournalGradePast();
+    const BBT = bestBet(m);
+    const UD = underdogCandidate(m, now);
+    const cands = [];
+    if (BBT) cands.push({system: "main-" + (ST.autoMode || "signal"),
+      side: BBT.side, ask: BBT.ask, pw: BBT.calibratedWinProb,
+      edgeC: BBT.edgeAfterFees * 100, verdict: BBT.verdict});
+    if (UD) cands.push({system: "underdog", side: UD.side, ask: UD.ask,
+      pw: UD.pw, edgeC: UD.edgeC, verdict: UD.state});
+    const zoneC = lpZoneCalc(S.candles, S.price, now);
+    const timingC = lpEntryTiming(S.open != null ? now - S.open : null, m.left);
+    for (const c of cands) {
+      const qt = quoteFor(c.side, m, now);
+      const confC = lpConfluenceLive(m, now, c.side);
+      const gradeC = lpSetupGrade({edgeC: c.edgeC, minEdge: ST.minEdge,
+        agree: confC.agree, agreeOf: confC.of, disagree: confC.disagree,
+        quoteFresh: qt.ageS != null && qt.ageS <= 25,
+        chill: zoneC.chill, timingOk: timingC.ok,
+        timingLabel: timingC.label});
+      const exitC = lpExitPlan({ask: c.ask, edgeC: c.edgeC,
+        minEdge: ST.minEdge, leftS: m.left, chill: zoneC.chill,
+        timingOk: timingC.ok});
+      const taken = (typeof A !== "undefined" && A.pos || []).some(q =>
+        q.auto && q.close === S.close && q.side === c.side);
+      const decision = taken ? "taken" : "skipped";
+      const same = EDGE_JOURNAL.filter(r => +r.window === +S.close &&
+        r.system === c.system && r.side === c.side &&
+        r.decision === decision);
+      const last = same[same.length - 1];
+      if (same.length >= 6 || (last &&
+          Math.abs(c.edgeC - last.edgeC) < 2 && now - last.at < 60)) continue;
+      EDGE_JOURNAL.push({at: Math.round(now), window: S.close,
+        system: c.system, side: c.side, decision,
+        why: taken ? "auto entry open" : (autoWhy || c.verdict || "skipped"),
+        ask: c.ask, bid: qt.bid, quoteSource: qt.source,
+        quoteAgeS: qt.ageS != null ? Math.round(qt.ageS) : null,
+        pw: +(+c.pw).toFixed(3), edgeC: +c.edgeC.toFixed(1),
+        feeC: +(7 * (c.ask / 100) * (1 - c.ask / 100)).toFixed(2),
+        slipC: lpSlipC(ST.slipC, m.left), left: Math.round(m.left),
+        minEdge: +ST.minEdge || 3, graded: false,
+        confAgree: confC.agree, confOf: confC.of,
+        symPUp: (() => { try { return lpSymbiosisLive(m, now).pUp; }
+          catch (e) { return null; } })(),
+        dnaPredUp: (() => { try { return dnaStatus().predUp; }
+          catch (e) { return null; } })(),
+        patPUp: (typeof PS !== "undefined" && PS.res)
+          ? Math.round(PS.res.pUp * 100) : null,
+        confDis: confC.disagree, grade: gradeC.grade,
+        zoneState: zoneC.state, timingState: timingC.state,
+        exitLabel: exitC.label});
+    }
+    edgeJournalSave();
+  } catch (e) { logErr("edge-journal", e); }
+}
+function edgeJournalHtml() {
+  const st = lpEdgeJournalStatsFull(EDGE_JOURNAL);
+  const fmtAgg = a => a.n ? a.n + " graded · " + a.winPct + "% win · " +
+    (a.avgC >= 0 ? "+" : "") + a.avgC + "¢/contract" : "no graded yet";
+  const rows = obj => Object.keys(obj).sort().map(k =>
+    '<div class="trow"><span class="chip">' + escapeHtml(k) + '</span><span>' +
+    obj[k].n + ' graded</span><span class="r ' +
+    (obj[k].avgC >= 0 ? "win" : "lose") + '">' +
+    (obj[k].avgC >= 0 ? "+" : "") + obj[k].avgC + '¢ avg</span></div>').join("");
+  const curveTxt = st.curve.length
+    ? "cumulative " + (st.curve[st.curve.length - 1].cumC >= 0 ? "+" : "") +
+      st.curve[st.curve.length - 1].cumC + "¢ over " + st.curve.length +
+      " graded" : "curve collects as windows settle";
+  return '<div class="tsec">Selective Edge Journal · shadow proof</div>' +
+    '<div class="tiles">' +
+    '<div class="tile"><span>Taken</span><b>' + fmtAgg(st.taken) + '</b></div>' +
+    '<div class="tile"><span>Skipped</span><b>' + fmtAgg(st.skipped) + '</b></div>' +
+    '<div class="tile"><span>Proof</span><b>' + escapeHtml(st.proof) + '</b></div>' +
+    '<div class="tile"><span>Curve</span><b>' + curveTxt + '</b></div></div>' +
+    (Object.keys(st.bySystem).length
+      ? '<div class="tiny"><b>By system</b></div>' + rows(st.bySystem) : "") +
+    (Object.keys(st.byBucket).length
+      ? '<div class="tiny"><b>By edge bucket</b></div>' + rows(st.byBucket) : "") +
+    (st.byConfluence && Object.keys(st.byConfluence).length
+      ? '<div class="tiny"><b>By confluence</b></div>' + rows(st.byConfluence) : "") +
+    (st.byGrade && Object.keys(st.byGrade).length
+      ? '<div class="tiny"><b>By Oracle grade</b></div>' + rows(st.byGrade) : "") +
+    '<div class="tiny">Every candidate taken/skipped with quote, edge, ' +
+    'system, time-left; graded net fees+slippage. Shadow only. ' +
+    '<button type="button" class="btn2" data-edge-export="1">Export journal</button></div>';
+}
+document.addEventListener("click", (e) => {
+  if (!e.target.closest || !e.target.closest("[data-edge-export]")) return;
+  try {
+    const blob = new Blob([JSON.stringify({app: "Livepred",
+      kind: "edge-journal", exportedAt: new Date().toISOString(),
+      stats: lpEdgeJournalStatsFull(EDGE_JOURNAL), rows: EDGE_JOURNAL},
+      null, 2)], {type: "application/json"});
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "livepred-edge-journal.json";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  } catch (err) { logErr("edge-journal-export", err); }
+});
+window.__lpEdgeJournal = {rows: () => EDGE_JOURNAL.slice(),
+  stats: () => lpEdgeJournalStatsFull(EDGE_JOURNAL),
+  grade: edgeJournalGradePast};
+
+
+// ---------- Symbiosis Bus + DNA<->Pattern (v87, shadow) ----------
+// Venom-style: every module publishes its signal to one shared bus and
+// reads the others. Influence weights come from graded proof (thin or
+// losing systems weigh less). Display/journal only — NO trade gate,
+// cap, edge or auto decision changes without graded proof + toggle.
+/* lp-symbiosis-pure:start */
+function lpSymWeight(graded, hitPct, base) {
+  let w = base == null ? 1 : base;
+  if (!graded || graded < 20) w *= 0.5;          // thin proof, half voice
+  else if (hitPct != null && hitPct < 45) w *= 0.4;
+  else if (hitPct != null && hitPct >= 60) w *= 1.3;
+  return +w.toFixed(3);
+}
+function lpSymbiosis(signals) {
+  const rows = (signals || []).map(s => {
+    const pUp = s && s.pUp != null && isFinite(+s.pUp)
+      ? Math.max(1, Math.min(99, +s.pUp)) : null;
+    const dir = pUp == null ? null : pUp >= 53 ? "UP" : pUp <= 47 ? "DOWN" : null;
+    const weight = lpSymWeight(s && s.graded, s && s.hitPct,
+      s && s.baseWeight);
+    return {id: s && s.id || "", name: s && s.name || "?",
+      pUp, dir, conf: s && s.conf != null ? s.conf
+        : pUp == null ? null : Math.abs(pUp - 50) * 2,
+      graded: s && s.graded || 0, hitPct: s && s.hitPct != null ? s.hitPct : null,
+      weight, detail: s && s.detail || ""};
+  });
+  const live = rows.filter(r => r.pUp != null);
+  const wSum = live.reduce((a, r) => a + r.weight, 0);
+  const pUp = wSum ? +(live.reduce((a, r) => a + r.pUp * r.weight, 0) /
+    wSum).toFixed(1) : null;
+  const side = pUp == null ? null : pUp >= 50 ? "UP" : "DOWN";
+  const agree = live.filter(r => r.dir && r.dir === side).length;
+  const disagree = live.filter(r => r.dir && r.dir !== side).length;
+  for (const r of rows) {
+    r.influencePct = wSum && r.pUp != null
+      ? Math.round(r.weight / wSum * 100) : 0;
+    r.state = !r.dir ? "neutral" : r.dir === side ? "agree" : "disagree";
+    r.output = r.pUp == null ? "no signal"
+      : Math.round(r.pUp) + "% UP · w" + r.weight;
+    r.input = side ? "bus " + Math.round(pUp) + "% UP (" + side + ")"
+      : "bus collecting";
+  }
+  return {pUp, side, agree, disagree, neutral: rows.length - agree - disagree,
+    of: agree + disagree, total: rows.length, rows,
+    state: live.length < 4 ? "collecting"
+      : agree >= 7 && disagree <= 2 ? "symbiotic — modules stacked"
+      : disagree >= agree ? "split — modules fighting"
+      : "leaning — partial agreement",
+    shadow: true};
+}
+function lpDnaPatternAdjust(dnaPredUp, patternPUp, patternActive) {
+  if (dnaPredUp == null) return {adjPredUp: null, delta: 0,
+    label: "DNA collecting"};
+  if (patternPUp == null || !patternActive)
+    return {adjPredUp: Math.round(dnaPredUp), delta: 0,
+      label: "no active pattern — DNA unadjusted"};
+  const raw = (patternPUp - 50) * 0.2;
+  const delta = Math.max(-6, Math.min(6, Math.round(raw)));
+  const dnaDir = dnaPredUp >= 50 ? "UP" : "DOWN";
+  const patDir = patternPUp >= 50 ? "UP" : "DOWN";
+  return {adjPredUp: Math.max(1, Math.min(99,
+      Math.round(dnaPredUp + delta))),
+    delta,
+    label: dnaDir === patDir
+      ? "patterns agree with DNA — confidence up " + Math.abs(delta) + " (shadow)"
+      : "patterns fight DNA — confidence down " + Math.abs(delta) + " (shadow)"};
+}
+/* lp-symbiosis-pure:end */
+function lpSymbiosisLive(m, now) {
+  now = now || nowS();
+  const sig = [];
+  const add = (id, name, pUp, graded, hitPct, detail, baseWeight) =>
+    sig.push({id, name, pUp, graded, hitPct, detail, baseWeight});
+  add("oracle", "Oracle/model", m ? m.p * 100 : null, 100, null,
+    m ? "model lean" : "waiting", 1.2);
+  try {
+    const dnaSt = dnaStatus();
+    add("dna", "Candle DNA", dnaSt.predUp, dnaSt.graded, dnaSt.hitPct,
+      dnaSt.templates + " templates", 1);
+  } catch (e) { add("dna", "Candle DNA", null, 0, null, "loading"); }
+  try {
+    const R = typeof PS !== "undefined" ? PS.res : null;
+    let lw = 0, ll = 0;
+    if (typeof PB !== "undefined")
+      for (const k of Object.keys(PB.stats || {})) {
+        lw += PB.stats[k].w || 0; ll += PB.stats[k].l || 0; }
+    add("pattern", "Pattern Scoreboard",
+      R && R.active ? R.pUp * 100 : null, lw + ll,
+      lw + ll ? Math.round(lw / (lw + ll) * 100) : null,
+      R ? R.active + " active patterns" : "collecting candles", 1);
+  } catch (e) { add("pattern", "Pattern Scoreboard", null, 0, null, ""); }
+  try {
+    const lm = window.__lpLocalModel;
+    const cur = lm && lm.current ? lm.current() : null;
+    const gate = lm && lm.gate ? lm.gate() : null;
+    add("local", "Local model",
+      cur && cur.pUp != null ? cur.pUp * 100 : null,
+      gate ? gate.n : 0, null, "shadow gate", 1);
+  } catch (e) { add("local", "Local model", null, 0, null, ""); }
+  try {
+    const st = aiMemStats();
+    const last = typeof AI_MEM !== "undefined" && AI_MEM.length
+      ? AI_MEM[AI_MEM.length - 1] : null;
+    add("ai", "AI call",
+      last && last.windowClose === S.close
+        ? (last.call === "UP" ? 50 + (last.confidence || 50) / 2
+          : last.call === "DOWN" ? 50 - (last.confidence || 50) / 2 : 50)
+        : null,
+      st.graded, st.recentAcc != null ? Math.round(st.recentAcc * 100) : null,
+      last ? "last " + last.call : "not asked", 0.8);
+  } catch (e) { add("ai", "AI call", null, 0, null, ""); }
+  try {
+    const ctx = ctxStatus();
+    const score = ctx.live && ctx.live.driver ? ctx.live.driver.score : null;
+    add("context", "Market Context",
+      score == null ? null : 50 + Math.max(-20, Math.min(20, score * 10)),
+      ctx.gradedEvents || 0, null,
+      ctx.live ? ctx.live.direction : "collecting", 0.7);
+  } catch (e) { add("context", "Market Context", null, 0, null, ""); }
+  try {
+    const st = settleStatus();
+    add("settlement", "Settlement",
+      st.live ? (st.live.side === "UP" ? st.live.lock * 100
+        : 100 - st.live.lock * 100) : null,
+      st.realGraded || 0, null, st.gate || "shadow", 0.8);
+  } catch (e) { add("settlement", "Settlement", null, 0, null, ""); }
+  try {
+    const d = dynamicForecast();
+    add("dynamic", "Dynamic forecast",
+      d && S.strike ? (d.end >= S.strike ? 65 : 35) : null,
+      DYN_LEDGER.filter(e => e.graded).length, null,
+      d ? "end " + fmt$(d.end, 0) : "collecting", 1);
+  } catch (e) { add("dynamic", "Dynamic forecast", null, 0, null, ""); }
+  try {
+    add("whales", "Whales",
+      typeof WL !== "undefined" && WL.dir ? (WL.dir === "UP" ? 65 : 35) : null,
+      0, null, typeof WL !== "undefined" && WL.dir ? WL.dir : "quiet", 0.6);
+  } catch (e) { add("whales", "Whales", null, 0, null, ""); }
+  try {
+    const pr = lpPressureMeter(WT, now, 300);
+    add("flow", "Order flow", pr.buyPct, pr.count, null,
+      pr.label, 0.9);
+  } catch (e) { add("flow", "Order flow", null, 0, null, ""); }
+  return lpSymbiosis(sig);
+}
+window.__lpSymbiosis = {live: lpSymbiosisLive, calc: lpSymbiosis,
+  dnaPattern: lpDnaPatternAdjust, weight: lpSymWeight};
+function lpSymbiosisHtml(m, now) {
+  const s = lpSymbiosisLive(m, now);
+  return '<div class="tsec">Symbiosis Bus · modules influencing each other (shadow)</div>' +
+    '<div class="tiles"><div class="tile"><span>Bus verdict</span><b>' +
+    (s.pUp == null ? "collecting" : Math.round(s.pUp) + "% UP · " + s.side) +
+    '</b><small>' + escapeHtml(s.state) + '</small></div>' +
+    '<div class="tile"><span>Agreement</span><b>' + s.agree + '/' + s.of +
+    ' agree</b><small>' + s.disagree + ' disagree · ' + s.neutral +
+    ' neutral</small></div></div>' +
+    s.rows.map(r => '<div class="proof-row"><span class="chip ' +
+      (r.state === "agree" ? "g" : r.state === "disagree" ? "r" : "a") +
+      '">' + escapeHtml(r.name) + '</span><b>' + escapeHtml(r.output) +
+      '</b><span>' + r.influencePct + '% influence</span><span>' +
+      (r.graded ? r.graded + " graded" : "thin") + '</span><small>in: ' +
+      escapeHtml(r.input) + ' · out: ' + escapeHtml(r.detail || r.output) +
+      '</small></div>').join("") +
+    '<div class="tiny">Weights come from graded proof — thin/losing ' +
+    'modules weigh less. Shadow only: bus never changes trade gates, ' +
+    'caps or edge without proof + your toggle.</div>';
+}
+
+// ---------- Proof Center + Morning Report (v87, read-only) ----------
+// One place that proves the overnight systems are actually ticking:
+// per-module count + last success + state, window gaps, morning P&L by
+// tag + systems right/wrong + alerts, calibration predicted-vs-actual
+// buckets, data quality/backup. Display only — nothing here trades,
+// changes caps, or enables any gated system.
+/* lp-proof-pure:start */
+function lpProofState(o) {
+  o = o || {};
+  if (o.off) return "off";
+  if (o.lastAt == null && !(o.count > 0)) return "unknown";
+  const age = o.lastAt == null ? null : Math.max(0, (o.now || 0) - o.lastAt);
+  const staleAfter = o.staleAfter == null ? 1800 : o.staleAfter;
+  if (age != null && age > staleAfter) return "stale";
+  return "ticking";
+}
+function lpProofRow(name, o) {
+  o = o || {};
+  const ageS = o.lastAt == null ? null
+    : Math.max(0, Math.round((o.now || 0) - o.lastAt));
+  return {name, state: lpProofState(o), count: o.count == null ? null : o.count,
+    lastAt: o.lastAt == null ? null : Math.round(o.lastAt), ageS,
+    detail: o.detail || ""};
+}
+function lpWindowGaps(closes, from, to) {
+  const set = new Set((closes || []).filter(c => c > from && c <= to)
+    .map(c => Math.round(c / 900) * 900));
+  const expected = Math.max(0, Math.floor((to - from) / 900));
+  let missing = 0, longest = 0, run = 0, firstGap = null;
+  const start = Math.ceil((from + 1) / 900) * 900;
+  for (let c = start; c <= to; c += 900) {
+    if (set.has(c)) { run = 0; }
+    else { missing++; run++; if (run > longest) longest = run;
+      if (firstGap == null) firstGap = c; }
+  }
+  return {expected, recorded: set.size, missing,
+    longestGapWindows: longest, firstGapClose: firstGap,
+    coveragePct: expected ? Math.round(set.size / expected * 100) : null};
+}
+function lpCalibrationBuckets(samples) {
+  const defs = [[0, .5, "<50%"], [.5, .6, "50–60%"], [.6, .7, "60–70%"],
+    [.7, .8, "70–80%"], [.8, .9, "80–90%"], [.9, 1.01, "90%+"]];
+  const rows = (samples || []).filter(s => s && s.p != null &&
+    isFinite(+s.p) && (s.y === 0 || s.y === 1));
+  const agg = xs => {
+    if (!xs.length) return {n: 0, predPct: null, actualPct: null, diffPct: null};
+    const pred = xs.reduce((a, s) => a + +s.p, 0) / xs.length * 100;
+    const act = xs.reduce((a, s) => a + s.y, 0) / xs.length * 100;
+    return {n: xs.length, predPct: Math.round(pred),
+      actualPct: Math.round(act), diffPct: Math.round(act - pred)};
+  };
+  const buckets = defs.map(([lo, hi, label]) => Object.assign({label},
+    agg(rows.filter(s => +s.p >= lo && +s.p < hi))));
+  const bySystem = {};
+  for (const s of rows) (bySystem[s.system || "unknown"] =
+    bySystem[s.system || "unknown"] || []).push(s);
+  for (const k of Object.keys(bySystem)) bySystem[k] = agg(bySystem[k]);
+  const total = agg(rows);
+  const verdict = total.n < 20 ? "collecting " + total.n + "/20 graded"
+    : total.diffPct <= -10 ? "overconfident — predicted higher than actual"
+    : total.diffPct >= 10 ? "underconfident — actual beats prediction"
+    : "roughly calibrated";
+  return {total, buckets, bySystem, verdict};
+}
+function lpDataQuality(rows, opts) {
+  opts = opts || {};
+  const xs = rows || [];
+  const seen = new Map(); let dup = 0;
+  let noStrike = 0, noEnd = 0, noPath = 0, noQuote = 0, noSettle = 0;
+  let lastClose = null;
+  for (const w of xs) {
+    if (!w || !(+w.close > 0)) continue;
+    const c = Math.round(+w.close);
+    if (seen.has(c)) dup++; else seen.set(c, 1);
+    if (!(+w.strike > 0)) noStrike++;
+    if (!(+w.end > 0)) noEnd++;
+    let p = w.path;
+    if (typeof p === "string") { try { p = JSON.parse(p); } catch (e) { p = null; } }
+    if (!Array.isArray(p) || p.filter(v => v != null && isFinite(+v)).length < 12) noPath++;
+    if (w.quote_up == null && !(Array.isArray(w.qpath) && w.qpath.length)) noQuote++;
+    if (!(+w.settle_avg > 0)) noSettle++;
+    if (lastClose == null || c > lastClose) lastClose = c;
+  }
+  const n = seen.size;
+  const complete = xs.filter(w => w && +w.strike > 0 && +w.end > 0).length;
+  return {rows: xs.length, unique: n, duplicates: dup,
+    missingStrike: noStrike, missingEnd: noEnd, missingPath: noPath,
+    missingQuote: noQuote, missingSettleAvg: noSettle,
+    completePct: xs.length ? Math.round(complete / xs.length * 100) : null,
+    lastClose,
+    lastAgeS: lastClose != null && opts.now != null
+      ? Math.max(0, Math.round(opts.now - lastClose)) : null,
+    seedRows: opts.seedRows || 0, recordedRows: opts.recordedRows == null ? n : opts.recordedRows,
+    backupDue: !!opts.backupDue, backupText: opts.backupText || ""};
+}
+function lpMorningReport(data, from, to) {
+  data = data || {};
+  const inW = t => t != null && +t > from && +t <= to;
+  const trades = (data.trades || []).filter(q => q && q.status !== "open" &&
+    q.status !== "void" && q.pnl != null && inW(q.close || q.ts || q.t));
+  const tagOf = q => q.simulated ? "simulated"
+    : q.probeMode ? "probe" : q.alwaysPaper ? "always-paper"
+    : q.amode === "free" ? "free-fire" : q.underdog ? "underdog"
+    : q.auto ? "auto-" + (q.amode || "signal") : "manual";
+  const byTag = {};
+  for (const q of trades) {
+    const k = tagOf(q);
+    const b = byTag[k] || (byTag[k] = {n: 0, wins: 0, pnl: 0});
+    b.n++; if (+q.pnl > 0) b.wins++; b.pnl = +(b.pnl + +q.pnl).toFixed(2);
+  }
+  const sys = (rows, f) => {
+    const xs = (rows || []).filter(f);
+    const right = xs.filter(x => x._right).length;
+    return {n: xs.length, right, wrong: xs.length - right,
+      pct: xs.length ? Math.round(right / xs.length * 100) : null};
+  };
+  const systems = {
+    local: sys((data.local || []).map(x => ({...x, _right: x.dirHit === 1,
+      _t: x.close})), x => x.dirHit != null && inW(x._t)),
+    ai: sys((data.ai || []).map(x => ({...x, _right: !!x.right,
+      _t: x.windowClose || x.at})), x => x.graded && x.right != null && inW(x._t)),
+    dna: sys((data.dna || []).map(x => ({...x, _right: !!x.hit,
+      _t: (x.open || 0) + 900})), x => x.hit != null && inW(x._t)),
+    dynamic: sys((data.dynamic || []).map(x => ({...x,
+      _right: x.dirHit === 1, _t: (x.targetOpen || 0) + 900})),
+      x => x.graded && x.dirHit != null && inW(x._t)),
+    edgeTaken: sys((data.edge || []).map(x => ({...x, _right: !!x.win,
+      _t: x.window})), x => x.graded && x.decision === "taken" && inW(x._t)),
+    edgeSkipped: sys((data.edge || []).map(x => ({...x, _right: !!x.win,
+      _t: x.window})), x => x.graded && x.decision !== "taken" && inW(x._t))};
+  const edgeNet = dec => (data.edge || []).filter(x => x.graded &&
+    x.netC != null && (dec === "taken" ? x.decision === "taken"
+      : x.decision !== "taken") && inW(x.window))
+    .reduce((a, x) => a + x.netC, 0);
+  systems.edgeTaken.netC = +edgeNet("taken").toFixed(1);
+  systems.edgeSkipped.netC = +edgeNet("skipped").toFixed(1);
+  const gaps = data.gaps || {missing: 0, recorded: 0, expected: 0};
+  const alerts = [];
+  if (gaps.missing > 0) alerts.push(gaps.missing +
+    " window(s) missing overnight — recorder gap");
+  if (data.recorderDead) alerts.push("Recorder enabled but not running");
+  if (data.kalshiOff) alerts.push("Kalshi feed Off — no real quotes recorded");
+  if (data.dailyLossOff && data.pnl < 0) alerts.push(
+    "Daily-loss OFF and overnight P&L is negative");
+  if (data.backupDue) alerts.push("Saved-windows backup due — export JSON");
+  for (const a of (data.alerts || [])) if (a) alerts.push(String(a));
+  return {from, to, hours: +((to - from) / 3600).toFixed(1),
+    windows: gaps.recorded || 0, expected: gaps.expected || 0,
+    missing: gaps.missing || 0,
+    trades: trades.length,
+    wins: trades.filter(q => +q.pnl > 0).length,
+    pnl: +trades.reduce((a, q) => a + +q.pnl, 0).toFixed(2),
+    byTag, systems, alerts};
+}
+function lpProofEdgeSummary(rows, stats) {
+  const xs = rows || [];
+  const probe = xs.filter(r => r && r.system === "main-probe");
+  const last = xs.length ? xs[xs.length - 1] : null;
+  return {rows: xs.length,
+    graded: xs.filter(r => r.graded).length,
+    taken: stats && stats.taken ? stats.taken : null,
+    skipped: stats && stats.skipped ? stats.skipped : null,
+    proof: stats ? stats.proof : null,
+    bySystem: stats ? stats.bySystem : {},
+    byConfluence: stats ? stats.byConfluence : {},
+    byGrade: stats ? stats.byGrade : {},
+    probe: {rows: probe.length,
+      graded: probe.filter(r => r.graded).length,
+      lastAt: probe.length ? probe[probe.length - 1].at : null},
+    lastAt: last ? last.at : null,
+    lastSystem: last ? last.system : null,
+    lastGrade: last ? (last.grade || null) : null,
+    lastConfluence: last && last.confOf != null
+      ? {agree: last.confAgree, of: last.confOf, disagree: last.confDis}
+      : null};
+}
+/* lp-proof-pure:end */
+
+function lpRecordedRows() {
+  try {
+    if (!WH2.counts) wh2Reindex();
+    return (WH2.hot || []).filter(w => w && w.source !== "kalshi-history");
+  } catch (e) { return []; }
+}
+function lpProofCenterData(now) {
+  now = now || nowS();
+  const recRows = lpRecordedRows();
+  const closes = recRows.map(w => +w.close);
+  const gaps24 = lpWindowGaps(closes, now - 86400, now);
+  const gaps12 = lpWindowGaps(closes, now - 43200, now);
+  const lastClose = closes.length ? Math.max(...closes.slice(-50)) : null;
+  const nat = window.__lpNative || {};
+  const rec = nat.recorder || null;
+  const lastOf = xs => xs && xs.length ? xs[xs.length - 1] : null;
+  const aiLast = lastOf(typeof AI_MEM !== "undefined" ? AI_MEM : []);
+  const edgeLast = lastOf(EDGE_JOURNAL);
+  const dynLast = lastOf(DYN_LEDGER);
+  let lmGate = null, lmCur = null;
+  try { const lm = window.__lpLocalModel;
+    if (lm) { lmGate = lm.gate ? lm.gate() : null;
+      lmCur = lm.current ? lm.current() : null; } } catch (e) {}
+  let dnaSt = null, ctxSt = null, settleSt = null, geSt = null;
+  try { dnaSt = dnaStatus(); } catch (e) {}
+  try { ctxSt = ctxStatus(); } catch (e) {}
+  try { settleSt = settleStatus(); } catch (e) {}
+  try { geSt = window.__lpGraphEvents ? window.__lpGraphEvents() : null; } catch (e) {}
+  let backupAt = 0;
+  try { backupAt = +localStorage.getItem("lp_last_windows_backup") || 0; } catch (e) {}
+  const counts = WH2.counts || {};
+  const backup = lpBackupReminder(backupAt, counts.recorded || 0,
+    Math.floor(now));
+  const modules = [
+    lpProofRow("Native recorder", {now,
+      off: nat.native && rec && rec.enabled === false,
+      count: rec ? (rec.ticksStored != null ? rec.ticksStored : null) : null,
+      lastAt: rec && rec.lastTickAgeS != null ? now - rec.lastTickAgeS
+        : rec && rec.lastTickAt ? rec.lastTickAt : null,
+      staleAfter: 300,
+      detail: !nat.native ? "web — no background recorder"
+        : !rec ? "not detected yet"
+        : (rec.running ? "running" : "not running") +
+          (rec.pendingTicks ? " · " + rec.pendingTicks + " ticks unmerged"
+            : " · ticks merged")}),
+    lpProofRow("Coinbase price", {now, count: (S.candles || []).length,
+      lastAt: S.lastTickAt || null, staleAfter: 60,
+      detail: S.wsOk ? "websocket live" : (S.priceSource || "reconnecting")}),
+    lpProofRow("Kalshi quote", {now, off: kalshiMode() === "off",
+      count: K.m && K.m.ya != null ? Math.round(K.m.ya) : null,
+      lastAt: K.at || null, staleAfter: 300,
+      detail: kalshiMode() === "off" ? "feed Off in Settings"
+        : (K.err || (K.src ? "via " + K.src : "waiting"))}),
+    lpProofRow("Saved windows", {now, count: counts.recorded || 0,
+      lastAt: lastClose, staleAfter: 2700,
+      detail: (counts.hist || 0) + " history/seed · " +
+        gaps24.recorded + "/" + gaps24.expected + " last 24h"}),
+    lpProofRow("Preserved forecast", {now,
+      count: PRED_HIST.filter(f => f.res).length,
+      lastAt: lastOf(PRED_HIST) ? lastOf(PRED_HIST).for : null,
+      staleAfter: 2700, detail: PRED_HIST.length + " forecasts stored"}),
+    lpProofRow("Dynamic ledger", {now, count: DYN_LEDGER.length,
+      lastAt: dynLast ? dynLast.at : null, staleAfter: 2700,
+      detail: DYN_LEDGER.filter(e => e.graded).length + " graded adjustments"}),
+    lpProofRow("Local model", {now, off: ST.localModel === false,
+      count: lmGate ? lmGate.n : 0,
+      lastAt: lmCur && lmCur.at ? lmCur.at : null, staleAfter: 2700,
+      detail: "gate " + (lmGate ? lmGate.n : 0) + "/100 · shadow"}),
+    lpProofRow("AI memory", {now, off: !PROF.aiOn,
+      count: typeof AI_MEM !== "undefined" ? AI_MEM.length : 0,
+      lastAt: aiLast ? aiLast.at : null, staleAfter: 86400,
+      detail: aiMemStats().graded + " graded calls"}),
+    lpProofRow("Candle DNA", {now,
+      count: dnaSt ? dnaSt.graded : 0,
+      lastAt: typeof DNA !== "undefined" && DNA.snaps.length
+        ? (lastOf(DNA.snaps).open || 0) + 900 : null,
+      staleAfter: 2700,
+      detail: dnaSt ? dnaSt.templates + " templates · shadow" : "loading"}),
+    lpProofRow("Graph events", {now,
+      count: geSt ? geSt.saved : 0,
+      lastAt: geSt && geSt.live && geSt.live.length
+        ? lastOf(geSt.live).t : null, staleAfter: 86400,
+      detail: "saved events, shadow gates"}),
+    lpProofRow("Settlement timing", {now,
+      count: settleSt ? settleSt.graded : 0,
+      lastAt: settleSt && settleSt.lastSnapAgeS != null
+        ? now - settleSt.lastSnapAgeS : null, staleAfter: 2700,
+      detail: settleSt ? settleSt.gate : "loading"}),
+    lpProofRow("Market context", {now,
+      count: ctxSt ? ctxSt.snaps : 0,
+      lastAt: ctxSt && ctxSt.bookAgeS != null ? now - ctxSt.bookAgeS : null,
+      staleAfter: 2700,
+      detail: ctxSt ? ctxSt.windowsWithCtx + " windows with context" : "loading"}),
+    lpProofRow("Edge Journal", {now, count: EDGE_JOURNAL.length,
+      lastAt: edgeLast ? edgeLast.at : null, staleAfter: 2700,
+      detail: EDGE_JOURNAL.filter(r => r.graded).length +
+        " graded candidates"}),
+    lpProofRow("Underdog tracker", {now, count: UD_CANDS.length,
+      lastAt: lastOf(UD_CANDS) ? lastOf(UD_CANDS).at : null,
+      staleAfter: 86400, detail: ST.autoUnderdog ? "entries on" : "shadow tracking"}),
+    lpProofRow("Auto trader", {now, off: !ST.auto,
+      count: A.pos.filter(q => q.auto && q.status === "open").length,
+      lastAt: lastOf(A.pos.filter(q => q.auto))
+        ? (lastOf(A.pos.filter(q => q.auto)).t || null) : null,
+      staleAfter: 86400,
+      detail: ST.auto ? (ST.autoMode || "signal") +
+        (ST.alwaysPaperTrade ? " + always-paper" : "") : "off"}),
+    lpProofRow("Windows backup", {now, count: counts.recorded || 0,
+      lastAt: backupAt || null, staleAfter: 7 * 86400,
+      detail: backup.text || "export JSON regularly"})];
+  const ticking = modules.filter(m => m.state === "ticking").length;
+  return {at: Math.round(now), modules, ticking, total: modules.length,
+    gaps12, gaps24, backupDue: backup.due, backupText: backup.text,
+    recorded: counts.recorded || 0, hist: counts.hist || 0,
+    totalWindows: (WH2.rows || []).length};
+}
+function lpCalibrationLive() {
+  const samples = [];
+  for (const q of (A.pos || [])) {
+    const y = outc(q);
+    if (q.auto && q.pw != null && y != null)
+      samples.push({system: "model-auto", p: +q.pw, y});
+  }
+  for (const x of (typeof AI_MEM !== "undefined" ? AI_MEM : [])) {
+    if (x.graded && x.right != null && x.confidence != null)
+      samples.push({system: "ai", p: Math.min(.99, Math.max(.01,
+        +x.confidence / 100)), y: x.right ? 1 : 0});
+  }
+  try {
+    const lm = window.__lpLocalModel;
+    const rows = lm && lm.exportData ? lm.exportData() : [];
+    for (const g of rows) {
+      if (g && g.openPred && g.openPred.pUp != null && g.up != null)
+        samples.push({system: "local", p: +g.openPred.pUp, y: g.up});
+      if (g && g.openPred && g.openPred.modelP != null && g.up != null)
+        samples.push({system: "model-open", p: +g.openPred.modelP, y: g.up});
+      if (g && g.openPred && g.openPred.quoteUp != null && g.up != null)
+        samples.push({system: "kalshi-quote", p: +g.openPred.quoteUp, y: g.up});
+    }
+  } catch (e) {}
+  for (const r of EDGE_JOURNAL) {
+    if (r.graded && r.pw != null && r.win != null)
+      samples.push({system: "edge-journal", p: +r.pw, y: r.win ? 1 : 0});
+  }
+  try {
+    for (const g of (typeof DNA !== "undefined" ? DNA.graded : [])) {
+      if (g && g.predUp != null && g.hit != null)
+        samples.push({system: "dna",
+          p: Math.max(g.predUp, 100 - g.predUp) / 100, y: g.hit ? 1 : 0});
+    }
+  } catch (e) {}
+  return lpCalibrationBuckets(samples.slice(-4000));
+}
+function lpDataQualityLive(now) {
+  const recRows = lpRecordedRows();
+  const counts = WH2.counts || {};
+  let backupAt = 0;
+  try { backupAt = +localStorage.getItem("lp_last_windows_backup") || 0; } catch (e) {}
+  const backup = lpBackupReminder(backupAt, counts.recorded || 0,
+    Math.floor(now || nowS()));
+  return lpDataQuality(recRows, {now: now || nowS(),
+    seedRows: counts.hist || 0, recordedRows: counts.recorded || 0,
+    backupDue: backup.due, backupText: backup.text});
+}
+function lpMorningLive(now) {
+  now = now || nowS();
+  const from = now - 43200;
+  const recRows = lpRecordedRows();
+  const gaps = lpWindowGaps(recRows.map(w => +w.close), from, now);
+  let local = [];
+  try { if (window.__lpLocalModel) local = window.__lpLocalModel.exportData(); } catch (e) {}
+  const nat = window.__lpNative || {};
+  const rec = nat.recorder || null;
+  const pnl12 = (A.pos || []).filter(q => q.status !== "open" &&
+    q.pnl != null && (q.close || q.t || 0) > from)
+    .reduce((a, q) => a + +q.pnl, 0);
+  return lpMorningReport({
+    trades: A.pos, local,
+    ai: typeof AI_MEM !== "undefined" ? AI_MEM : [],
+    dna: typeof DNA !== "undefined" ? DNA.graded : [],
+    dynamic: DYN_LEDGER, edge: EDGE_JOURNAL, gaps,
+    recorderDead: !!(nat.native && rec && rec.enabled && !rec.running),
+    kalshiOff: kalshiMode() === "off",
+    dailyLossOff: !ST.dailyLossOn, pnl: pnl12,
+    backupDue: lpDataQualityLive(now).backupDue}, from, now);
+}
+function lpProofSummaries(now) {
+  now = now || nowS();
+  let conf = null;
+  try {
+    const mm = typeof model === "function" ? model(now) : null;
+    const side = mm && mm.p < 0.5 ? "DOWN" : "UP";
+    const c = lpConfluenceLive(mm, now, side);
+    conf = {side, agree: c.agree, disagree: c.disagree,
+      neutral: c.neutral, of: c.of, total: c.total, label: c.label,
+      rows: c.rows};
+  } catch (e) { conf = {err: String(e && e.message || e)}; }
+  const edgeStats = lpEdgeJournalStatsFull(EDGE_JOURNAL);
+  const probeTrades = (A.pos || []).filter(q => q.probeMode);
+  return {
+    proof: (() => { try { return lpProofCenterData(now); }
+      catch (e) { return {err: String(e && e.message || e)}; } })(),
+    morning: (() => { try { return lpMorningLive(now); }
+      catch (e) { return {err: String(e && e.message || e)}; } })(),
+    calibration: (() => { try { return lpCalibrationLive(); }
+      catch (e) { return {err: String(e && e.message || e)}; } })(),
+    dataQuality: (() => { try { return lpDataQualityLive(now); }
+      catch (e) { return {err: String(e && e.message || e)}; } })(),
+    edgeJournal: lpProofEdgeSummary(EDGE_JOURNAL, edgeStats),
+    probe: {modeOn: !!ST.auto && ST.autoMode === "probe",
+      trades: probeTrades.length,
+      open: probeTrades.filter(q => q.status === "open").length,
+      settledPnl: +probeTrades.filter(q => q.pnl != null)
+        .reduce((a, q) => a + +q.pnl, 0).toFixed(2),
+      journal: lpProofEdgeSummary(EDGE_JOURNAL, edgeStats).probe,
+      simulatedWhenNoQuote: ST.probeSimulated !== false},
+    autoDecisionLog: (typeof AUTO_LOG !== "undefined" ? AUTO_LOG.slice(-10) : []),
+    autoWhy: typeof autoWhy !== "undefined" ? autoWhy : "",
+    forceFire: {available: !ST.kDemo, mirror: !!ST.kDemo,
+      note: "paper-only override, confirm tap, hard caps respected"},
+    confluence: conf,
+    symbiosis: (() => { try { return lpSymbiosisLive(null, now); }
+      catch (e) { return {err: String(e && e.message || e)}; } })()};
+}
+
+// ---------- Beginner mode + glossary + copy (v87) ----------
+// For a new user who knows less: plain tiles, first-run choice, glossary
+// (supply/demand/edge/confluence...), safe paper defaults applied only
+// when Beginner is chosen, What-is-this on the main cards. Beginner mode
+// never enables real money; it forces mirror off.
+/* lp-beginner-pure:start */
+const LP_GLOSSARY = [
+  ["Paper trading", "Fake money, real prices. You cannot lose real money in paper mode."],
+  ["Strike / price to beat", "The BTC price the window is judged against. Finish above it = UP wins, below = DOWN wins."],
+  ["Supply zone", "A price area where sellers pushed BTC down before (actual recent candle highs). Price back there may get pushed down again. Breaking above it with buying pressure is a breakout."],
+  ["Demand zone", "A price area where buyers defended BTC before (actual recent candle lows). Price back there may bounce. Breaking below it is a breakdown."],
+  ["Chop / WAIT chill", "Price bouncing sideways between demand and supply with no clear winner. Best move is usually no trade."],
+  ["Edge", "How much better the model's chance is than the contract price, after fees. Example: model 70%, contract 60¢, fees ~2¢ = about +8¢ edge. Under your minimum = skip."],
+  ["Confluence", "How many independent signals agree: model, Kalshi quote, order flow, whales, momentum, dynamic, local model, DNA, AI, graph event, preserved forecast. 8/11 agree is strong; 5/11 is a coin flip."],
+  ["Grade A/B/C", "A = good edge + strong confluence. B = edge clears your minimum. C = WAIT — thin edge, chop, bad timing, or no fresh quote."],
+  ["Ask / bid / spread", "Ask = price you pay to buy. Bid = price you get to sell. Spread = gap between them; wide spread eats profit."],
+  ["Scalp vs hold", "Scalp = take a quick +5¢ and leave. Hold = stay until the window closes. Scalping a favorite avoids a late reversal."],
+  ["Calibration", "When the app says 70%, does it actually win about 70% of the time? Proof Center checks predicted vs actual."],
+  ["Shadow", "A system being graded but not allowed to trade yet. It must prove itself after fees first."],
+  ["Probe", "Paper-only tiny 1-contract bet each window so you can watch the whole pipeline learn."],
+  ["Mirror / REAL MONEY", "Copying paper bets to real Kalshi money. Off by default, fail-closed. Only arm after Check connection shows your balance and paper caps are proven."],
+  ["Settlement average", "Kalshi judges the average BTC price over the final 60 seconds, not one last tick."]];
+function lpBeginnerSafeDefaults(st) {
+  st = st || {};
+  return {beginnerMode: true, beginnerSeen: true,
+    kDemo: false, autoMode: "signal", alwaysPaperTrade: false,
+    autoMax: Math.min(+st.autoMax || 3, 3),
+    maxOpenPos: st.maxOpenPos > 0 ? Math.min(+st.maxOpenPos, 3) : 3,
+    dailyLossOn: true,
+    dailyLossLimit: st.dailyLossLimit > 0
+      ? Math.min(+st.dailyLossLimit, 5) : 5,
+    minEdge: Math.max(+st.minEdge || 3, 3)};
+}
+function lpFirstRunDecision(st) {
+  st = st || {};
+  if (st.beginnerSeen) return {show: false, why: "already chosen"};
+  return {show: true,
+    why: "first run — pick Beginner for plain English + safe paper defaults, or Advanced to keep your settings"};
+}
+function lpGlossaryHtml() {
+  return LP_GLOSSARY.map(([term, def]) =>
+    '<details class="lp-details"><summary>' + escapeHtml(term) +
+    '</summary><div class="tiny">' + escapeHtml(def) + '</div></details>'
+  ).join("");
+}
+/* lp-beginner-pure:end */
+function lpApplyBeginner() {
+  Object.assign(ST, lpBeginnerSafeDefaults(ST));
+  saveST(); applySettings();
+  try { syncAutoUI(); } catch (e) {}
+  toast("Beginner mode ON · paper safe · mirror OFF · small caps");
+  renderBeginner();
+}
+function renderBeginner() {
+  const body = $("#beginnerBody"), chip = $("#beginnerChip"),
+    sub = $("#beginnerSub");
+  if (!body) return;
+  const first = lpFirstRunDecision(ST);
+  const card = $("#beginnerCard");
+  if (card) card.hidden = !(ST.beginnerMode || first.show);
+  if (chip) chip.textContent = ST.kDemo ? "mirror ON — careful" : "paper safe";
+  if (sub) sub.textContent = ST.beginnerMode
+    ? "Beginner mode · plain English · mirror OFF"
+    : "New here? Start plain and safe";
+  const tiles = [
+    ["1 · Look at the grade", "Window Oracle A/B = maybe. C = WAIT. Waiting is a real decision."],
+    ["2 · Check confluence", "8+ of 11 signals agree = strong. Split signals = chop, sit out."],
+    ["3 · Mind the zones", "Near supply, chasing UP is risky. Near demand, selling DOWN is risky."],
+    ["4 · Paper first", "Fake money until Proof Center shows systems right after fees. Mirror stays OFF."]];
+  lpSetHtml(body,
+    (first.show
+      ? '<div class="tiny"><b>First time?</b> ' + escapeHtml(first.why) +
+        '</div><div style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0">' +
+        '<button type="button" class="btn2" data-beginner="start">Start Beginner (safe paper)</button>' +
+        '<button type="button" class="btn2" data-beginner="advanced">I know trading — Advanced</button></div>'
+      : "") +
+    '<div class="tiles">' + tiles.map(([t, d]) =>
+      '<div class="tile"><span>' + escapeHtml(t) + '</span><small>' +
+      escapeHtml(d) + '</small></div>').join("") + '</div>' +
+    lpWhatIsThis('<div class="tiny">Every module explains itself: tap ' +
+      '<b>What is this?</b> on Oracle, Proof Center, Auto Trader and the ' +
+      'glossary below. Status is tiles and chips, not paragraphs. ' +
+      'Long-press any text to select and copy it.</div>') +
+    '<div class="tsec">Glossary · tap a word</div>' + lpGlossaryHtml() +
+    '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">' +
+    (ST.beginnerMode
+      ? '<button type="button" class="btn2" data-beginner="off">Turn Beginner mode off</button>'
+      : '<button type="button" class="btn2" data-beginner="start">Turn Beginner mode on</button>') +
+    '<button type="button" class="btn2" data-copy-glossary="1">Copy glossary</button></div>');
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest && e.target.closest("[data-beginner]");
+  if (b) {
+    const act = b.dataset.beginner;
+    if (act === "start") lpApplyBeginner();
+    else if (act === "advanced") {
+      ST.beginnerSeen = true; ST.beginnerMode = false;
+      saveST(); applySettings(); renderBeginner();
+      toast("Advanced mode · your settings unchanged");
+    } else if (act === "off") {
+      ST.beginnerMode = false; ST.beginnerSeen = true;
+      saveST(); applySettings(); renderBeginner();
+    }
+    return;
+  }
+  if (e.target.closest && e.target.closest("[data-copy-glossary]")) {
+    lpCopyText(LP_GLOSSARY.map(([t, d]) => t + ": " + d).join("\n"),
+      "Glossary copied");
+  }
+  if (e.target.closest && e.target.closest("[data-copy-proof]")) {
+    try {
+      const s = lpProofSummaries(nowS());
+      const mo = s.morning, p = s.proof;
+      lpCopyText("Livepred Proof Center " + new Date().toLocaleString() +
+        "\nModules ticking " + p.ticking + "/" + p.total +
+        "\nWindows 24h " + p.gaps24.recorded + "/" + p.gaps24.expected +
+        " gaps " + p.gaps24.missing +
+        "\nMorning 12h P&L " + sgn$(mo.pnl || 0) + " · " +
+        (mo.trades || 0) + " settled" +
+        "\nAlerts: " + ((mo.alerts || []).join("; ") || "none") +
+        "\nCalibration: " + (s.calibration.verdict || "") +
+        "\n" + (p.modules || []).map(m => m.name + ": " + m.state +
+          " count " + m.count + " last " + lpAgeTxt(m.ageS)).join("\n"),
+        "Proof summary copied");
+    } catch (err) { toast("Copy failed — long-press text to select it"); }
+  }
+});
+function lpCopyText(text, okMsg) {
+  const done = () => toast(okMsg || "Copied");
+  const fallback = () => {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta); ta.select();
+      document.execCommand("copy"); ta.remove(); done();
+    } catch (e) { toast("Copy failed — long-press text to select it"); }
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText)
+    navigator.clipboard.writeText(text).then(done).catch(fallback);
+  else fallback();
+}
+window.__lpBeginner = {glossary: LP_GLOSSARY,
+  safeDefaults: lpBeginnerSafeDefaults, firstRun: lpFirstRunDecision,
+  render: renderBeginner, copy: lpCopyText};
+setTimeout(() => { try { renderBeginner(); } catch (e) {} }, 1200);
+setInterval(() => { try {
+  if (ST.beginnerMode || !ST.beginnerSeen) renderBeginner();
+} catch (e) {} }, 30000);
+
+window.__lpProof = {center: lpProofCenterData, morning: lpMorningLive,
+  calibration: lpCalibrationLive, quality: lpDataQualityLive,
+  summaries: lpProofSummaries};
+function lpAgeTxt(ageS) {
+  if (ageS == null) return "never";
+  if (ageS < 90) return ageS + "s ago";
+  if (ageS < 5400) return Math.round(ageS / 60) + "m ago";
+  if (ageS < 172800) return (ageS / 3600).toFixed(1) + "h ago";
+  return Math.round(ageS / 86400) + "d ago";
+}
+function renderProof(now) {
+  const body = $("#proofBody"), chip = $("#proofChip"), sub = $("#proofSub");
+  if (!body || ST.showProof === false) return;
+  now = now || nowS();
+  const s = lpProofSummaries(now);
+  const p = s.proof, mo = s.morning, cal = s.calibration, dq = s.dataQuality;
+  if (chip && p.modules) {
+    chip.textContent = p.ticking + "/" + p.total + " ticking";
+    chip.className = "chip " + (p.ticking >= p.total - 2 ? "g" : "a");
+  }
+  if (sub) sub.textContent = "Last 24h windows " + p.gaps24.recorded + "/" +
+    p.gaps24.expected + " · gaps " + p.gaps24.missing +
+    " · read-only, never trades";
+  const stateChip = st => '<span class="chip ' +
+    (st === "ticking" ? "g" : st === "stale" ? "r" : "a") + '">' + st + '</span>';
+  const modRows = (p.modules || []).map(m =>
+    '<div class="proof-row"><span>' + stateChip(m.state) + '</span>' +
+    '<b>' + escapeHtml(m.name) + '</b><span>' +
+    (m.count == null ? "—" : m.count) + '</span><span>' +
+    lpAgeTxt(m.ageS) + '</span><small>' + escapeHtml(m.detail) +
+    '</small></div>').join("");
+  const sysRows = mo.systems ? Object.entries(mo.systems).map(([k, v]) =>
+    '<div class="trow"><span class="chip">' + escapeHtml(k) + '</span><span>' +
+    v.right + ' right · ' + v.wrong + ' wrong</span><span class="r">' +
+    (v.pct == null ? "—" : v.pct + "%") +
+    (v.netC != null ? " · " + (v.netC >= 0 ? "+" : "") + v.netC + "¢" : "") +
+    '</span></div>').join("") : "";
+  const tagRows = mo.byTag ? Object.entries(mo.byTag).sort().map(([k, v]) =>
+    '<div class="trow"><span class="chip">' + escapeHtml(k) + '</span><span>' +
+    v.n + ' trades · ' + v.wins + ' wins</span><span class="r ' +
+    (v.pnl >= 0 ? "win" : "lose") + '">' + sgn$(v.pnl) + '</span></div>').join("") : "";
+  const calRows = cal.buckets ? cal.buckets.filter(b => b.n).map(b =>
+    '<div class="proof-cal"><span>' + b.label + '</span><div class="proof-bar">' +
+    '<i style="width:' + Math.min(100, b.actualPct || 0) + '%"></i>' +
+    '<em style="left:' + Math.min(100, b.predPct || 0) + '%"></em></div>' +
+    '<span>pred ' + b.predPct + '% · actual ' + b.actualPct + '% · n=' +
+    b.n + '</span></div>').join("") : "";
+  const calSys = cal.bySystem ? Object.entries(cal.bySystem).sort().map(([k, v]) =>
+    '<div class="trow"><span class="chip">' + escapeHtml(k) + '</span><span>n=' +
+    v.n + '</span><span class="r">pred ' + v.predPct + '% · actual ' +
+    v.actualPct + '%</span></div>').join("") : "";
+  lpSetHtml(body,
+    '<div class="tiles">' +
+    '<div class="tile"><span>Modules ticking</span><b>' + p.ticking + '/' +
+    p.total + '</b><small>count + last success below</small></div>' +
+    '<div class="tile"><span>Windows 24h</span><b>' + p.gaps24.recorded +
+    '/' + p.gaps24.expected + '</b><small>' + p.gaps24.missing +
+    ' missing · longest gap ' + p.gaps24.longestGapWindows + '</small></div>' +
+    '<div class="tile"><span>Morning P&amp;L 12h</span><b class="' +
+    (mo.pnl >= 0 ? "win" : "lose") + '">' + sgn$(mo.pnl || 0) +
+    '</b><small>' + (mo.trades || 0) + ' settled · ' + (mo.wins || 0) +
+    ' wins</small></div>' +
+    '<div class="tile"><span>Calibration</span><b>' +
+    escapeHtml(cal.verdict || "collecting") + '</b><small>n=' +
+    (cal.total ? cal.total.n : 0) + ' graded predictions</small></div></div>' +
+    '<div class="tsec">Recorder modules · count · last success</div>' + modRows +
+    '<div class="tsec">Morning report · last 12h</div>' +
+    (tagRows || '<div class="tiny">No settled paper trades in last 12h.</div>') +
+    '<div class="tiny"><b>Systems right / wrong</b></div>' + sysRows +
+    (mo.alerts && mo.alerts.length
+      ? mo.alerts.map(a => '<div class="tiny proof-alert">⚠ ' +
+          escapeHtml(a) + '</div>').join("")
+      : '<div class="tiny">No overnight alerts.</div>') +
+    '<div class="tsec">Calibration · predicted vs actual</div>' +
+    (calRows || '<div class="tiny">Collecting graded predictions — buckets appear as systems grade.</div>') +
+    calSys +
+    lpSymbiosisHtml(null, now) +
+    '<div class="tsec">Data quality / backup</div>' +
+    '<div class="tiles">' +
+    '<div class="tile"><span>Recorded windows</span><b>' + dq.recordedRows +
+    '</b><small>' + dq.seedRows + ' history/seed separate</small></div>' +
+    '<div class="tile"><span>Complete</span><b>' +
+    (dq.completePct == null ? "—" : dq.completePct + "%") +
+    '</b><small>strike + end present</small></div>' +
+    '<div class="tile"><span>Duplicates</span><b>' + dq.duplicates +
+    '</b><small>same close time</small></div>' +
+    '<div class="tile"><span>Last window</span><b>' + lpAgeTxt(dq.lastAgeS) +
+    '</b><small>newest recorded close</small></div></div>' +
+    '<div class="tiny">Missing in recorded rows: path ' + dq.missingPath +
+    ' · quote ' + dq.missingQuote + ' · settle avg ' + dq.missingSettleAvg +
+    ' · strike ' + dq.missingStrike + ' · end ' + dq.missingEnd + '.</div>' +
+    '<div class="tiny' + (dq.backupDue ? " proof-alert" : "") + '">' +
+    (dq.backupDue ? "⚠ " : "") + escapeHtml(dq.backupText || "") +
+    ' Export saved windows JSON from Settings to back up.</div>' +
+    '<div class="tiny">Edge Journal: ' + s.edgeJournal.rows + ' candidates · ' +
+    s.edgeJournal.graded + ' graded · Probe ' +
+    (s.probe.modeOn ? "ON" : "off") + ' · Confluence ' +
+    (s.confluence && s.confluence.of != null
+      ? s.confluence.agree + "/" + s.confluence.of + " agree (" +
+        escapeHtml(s.confluence.label || "") + ")" : "collecting") +
+    '. All shadow/read-only.</div>' +
+    lpWhatIsThis('<div class="tiny">Proof Center proves the overnight ' +
+      'systems are actually recording: each module shows its count and ' +
+      'last success. Morning report is the last 12h. Calibration checks ' +
+      'predicted % vs actual %. Nothing here trades.</div>') +
+    '<div style="margin-top:6px"><button type="button" class="btn2" ' +
+    'data-copy-proof="1">Copy proof / morning summary</button></div>');
+}
+setInterval(() => { try {
+  if (ST.showProof !== false && lpPerfModuleVisible("proofCard"))
+    renderProof(nowS());
+} catch (e) {} }, 15000);
+
+
 
 // ---------- Settlement Timing Analyzer (v69, shadow only) ----------
 // Historical audit: saved windows carry minute path, one quote_up (UP ask
@@ -5744,6 +7956,8 @@ function ctxFmtUsd(n) {
 }
 function renderCtx(now) {
   const body = $("#ctxBody"); if (!body) return;
+  if (body.contains(document.activeElement) &&
+      /INPUT|TEXTAREA/.test(document.activeElement.tagName || "")) return;
   if (now - CTX.lastRender < 3) return;
   CTX.lastRender = now;
   const ctx = CTX.live || ctxCompute(now);
@@ -5824,7 +8038,7 @@ function renderCtx(now) {
     h += '<div class="tiny">No graded context tags yet — they accumulate as windows close. Shadow only; no trade influence.</div>';
   }
   if (CTX.err) h += '<div class="tiny" style="color:var(--dn)">Context error: ' + escapeHtml(CTX.err) + '</div>';
-  body.innerHTML = h;
+  if (!lpSetHtml(body, h)) return;
   const markBtn = $("#ctxMarkBtn");
   if (markBtn) markBtn.onclick = () => {
     const note = ($("#ctxMarkNote") || {}).value || "";
@@ -5858,7 +8072,7 @@ function dynCandleTrack(now) {
   let changed = false;
   for (const snap of DYNC.snaps) {
     if (snap.graded || snap.open >= S.open) continue;
-    const row = (WH2.rows || []).find(w => +w.close === snap.open + 900);
+    const row = wh2Row(snap.open + 900);
     if (!row || !Array.isArray(row.path)) continue;
     const byMin = {};
     for (let i = 0; i < 15; i++) if (+row.path[i + 1] > 0) byMin[i] = +row.path[i + 1];
@@ -5910,28 +8124,51 @@ window.__lpDynCandles = {stats: dynCandleStats,
 const DNA_KEY = "btc15_dna_v1";
 let DNA = {snaps: [], graded: [], live: null, lastRun: 0, lastRender: 0,
   lastBucket: null, templatesAt: 0, templates: [], err: "",
-  sandbox: {on: false, segs: null, sel: 0, swapArm: null, name: ""},
-  scenarios: [], sbGraded: []};
+  templatesCountCached: 0, templatesStale: false, restoring: false,
+  sandbox: {on: false, segs: null, sel: 0, swapArm: null, name: "", topHidden: false, autoFill: false, autoFillNote: "", autoFillOpen: null},
+  scenarios: [], sbGraded: [],
+  lab: {running: false, paused: false, done: 0, target: 500, results: [], err: ""}};
 try {
   const d = JSON.parse(localStorage.getItem(DNA_KEY) || "null");
   if (d && Array.isArray(d.snaps)) { DNA.snaps = d.snaps.slice(-320);
     DNA.graded = (d.graded || []).slice(-640);
     DNA.scenarios = (d.scenarios || []).slice(-50);
-    DNA.sbGraded = (d.sbGraded || []).slice(-200); }
+    DNA.sbGraded = (d.sbGraded || []).slice(-200);
+    if (d.lab && Array.isArray(d.lab.results)) DNA.lab.results = d.lab.results.slice(-1000);
+    if (d.ui) { DNA.sandbox.topHidden = !!d.ui.topHidden;
+      DNA.sandbox.autoFill = !!d.ui.autoFill;
+      DNA.sandbox.autoFillNote = d.ui.autoFillNote || "";
+      DNA.templatesCountCached = +d.ui.templatesCount || 0; } }
 } catch (e) {}
 function dnaSave() {
   try { localStorage.setItem(DNA_KEY, JSON.stringify(
     {snaps: DNA.snaps.slice(-320), graded: DNA.graded.slice(-640),
      scenarios: DNA.scenarios.slice(-50),
-     sbGraded: DNA.sbGraded.slice(-200)})); } catch (e) {}
+     sbGraded: DNA.sbGraded.slice(-200),
+     lab: {results: DNA.lab.results.slice(-1000)},
+     ui: {topHidden: !!DNA.sandbox.topHidden,
+       autoFill: !!DNA.sandbox.autoFill,
+       autoFillNote: DNA.sandbox.autoFillNote || "",
+       templatesCount: Math.max(DNA.templates.length,
+         DNA.templatesCountCached || 0)}})); } catch (e) {}
 }
 function dnaTemplates(now) {
   if (now - DNA.templatesAt < 120 && DNA.templates.length) return DNA.templates;
-  DNA.templatesAt = now;
-  const rows = (WH2.rows || []).filter(w => w && Array.isArray(w.path) &&
-    w.path.filter(v => v != null && +v > 0).length >= 14 && +w.strike > 0 &&
-    +w.close < S.open);
-  DNA.templates = rows.slice(-1000).map(w => {
+  // v83: windows still loading/restoring after app switch/reload: keep
+  // cached templates (or last known count) instead of scanning an empty
+  // WH2 and showing 0 templates until restore lands.
+  DNA.restoring = !WH2.ready && !(WH2.rows || []).length;
+  if (DNA.restoring && DNA.templates.length) {
+    DNA.templatesStale = true; return DNA.templates;
+  }
+  const rows = [];
+  for (let i = (WH2.rows || []).length - 1, scanned = 0; i >= 0 && scanned < 8000 && rows.length < 1000; i--, scanned++) {
+    const w = WH2.rows[i];
+    if (w && Array.isArray(w.path) && +w.strike > 0 && +w.close < S.open &&
+        w.path.filter(v => v != null && +v > 0).length >= 14) rows.push(w);
+  }
+  rows.reverse();
+  const scanned = rows.map(w => {
     const end = +w.settle_avg > 0 ? +w.settle_avg : (+w.end > 0 ? +w.end : +w.path[15]);
     const tags = [];
     if (w.ctx && w.ctx.snaps) for (const sn of w.ctx.snaps)
@@ -5942,6 +8179,15 @@ function dnaTemplates(now) {
       quoteUp: lpQuoteUpFrac(w.quote_up),
       source: w.source || "tablet-recorded"};
   });
+  const decision = lpDnaTemplateCacheDecision(DNA.templates.length,
+    scanned.length, !!WH2.ready);
+  DNA.templatesStale = decision.stale;
+  if (!decision.keepCached) {
+    DNA.templates = scanned; DNA.templatesAt = now;
+    if (scanned.length > (DNA.templatesCountCached || 0)) {
+      DNA.templatesCountCached = scanned.length; dnaSave();
+    }
+  }
   return DNA.templates;
 }
 function dnaLiveDna(now) {
@@ -6003,7 +8249,7 @@ function dnaRepairGraded() {
     const g = DNA.graded[i];
     if (!g || g.dnaQuoteFixV71 || g.shadowNetC == null) continue;
     const snap = DNA.snaps.find(s => +s.open === +g.open && +s.left === +g.left);
-    const row = (WH2.rows || []).find(w => +w.close === +g.open + 900);
+    const row = wh2Row(+g.open + 900);
     const ng = snap && row ? lpDnaGrade(snap, row) : null;
     if (ng && ng.shadowNetC != null) { DNA.graded[i] = ng; repaired++; }
     else {
@@ -6022,7 +8268,7 @@ function dnaGradeAll() {
   let changed = dnaRepairGraded();
   for (const snap of DNA.snaps) {
     if (snap.graded || snap.open >= S.open) continue;
-    const row = (WH2.rows || []).find(w => +w.close === snap.open + 900);
+    const row = wh2Row(snap.open + 900);
     if (!row) continue;
     const g = lpDnaGrade(snap, row);
     if (g) { DNA.graded.push(g); snap.graded = true; changed = true; }
@@ -6030,7 +8276,7 @@ function dnaGradeAll() {
   DNA.graded = DNA.graded.slice(-640);
   for (const sc of DNA.scenarios) {
     if (sc.graded || sc.open == null || sc.open >= S.open) continue;
-    const row = (WH2.rows || []).find(w => +w.close === sc.open + 900);
+    const row = wh2Row(sc.open + 900);
     const g = row ? lpDnaSandboxGrade(sc, row) : null;
     if (g) { DNA.sbGraded.push(g); sc.graded = true; changed = true; }
   }
@@ -6047,6 +8293,10 @@ function dnaTrack(m, now) {
   try {
     DNA.live = dnaCompute(now);
     DNA.err = "";
+    // v83 auto-fill: new window -> refill sandbox from best clone.
+    try { if (DNA.sandbox.autoFill &&
+        DNA.sandbox.autoFillOpen !== S.open)
+      dnaAutoFillSandbox("window"); } catch (e) {}
     const left = DNA.live.left;
     const bucket = left >= 12 ? 12 : left >= 9 ? 9 : left >= 6 ? 6 : left >= 3 ? 3 : 0;
     const key = S.open + ":" + bucket;
@@ -6073,7 +8323,9 @@ function dnaWindowRecord(close) {
 }
 function dnaStatus() {
   const st = lpDnaStats(DNA.graded);
-  return {templates: DNA.templates.length,
+  return {templates: Math.max(DNA.templates.length,
+      DNA.restoring ? (DNA.templatesCountCached || 0) : 0),
+    templatesStale: !!DNA.templatesStale, restoring: !!DNA.restoring,
     stability: DNA.live ? DNA.live.vsForecast.stability : null,
     predUp: DNA.live ? DNA.live.match.predUp : null,
     graded: st.n, hitPct: st.hitPct, thin: st.thin, err: DNA.err,
@@ -6098,12 +8350,13 @@ window.__lpDnaRestore = function (data) {
     if (!scSeen.has(k)) { DNA.scenarios.push(sc); scSeen.add(k); n++; }
   }
   DNA.sbGraded = DNA.sbGraded.concat(data.sbGraded || []).slice(-200);
+  if (data.lab && Array.isArray(data.lab.results) && data.lab.results.length > DNA.lab.results.length) { DNA.lab.results = data.lab.results.slice(-1000); n++; }
   DNA.snaps = DNA.snaps.slice(-320); DNA.graded = DNA.graded.slice(-640);
   try { if (dnaRepairGraded()) n++; } catch (e) {}
   if (n) dnaSave();
   return n;
 };
-window.__lpDna = {status: dnaStatus, live: () => DNA.live,
+window.__lpDna = {status: dnaStatus, live: () => DNA.live, lab: () => ({running: DNA.lab.running, done: DNA.lab.done, target: DNA.lab.target, stats: lpDnaLabStats(DNA.lab.results)}), labRun: dnaLabRun,
   stats: () => lpDnaStats(DNA.graded)};
 function dnaSandboxEvalNow() {
   const sb = DNA.sandbox, live = DNA.live;
@@ -6111,12 +8364,127 @@ function dnaSandboxEvalNow() {
   return lpDnaSandboxEval(sb.segs, live.actual, live.forecast,
     live.dynamic, dnaTemplates(nowS()), live.elapsed, S.open);
 }
+
+// ---- Local Model DNA Lab runtime: chunked async, never blocks GUI ----
+function dnaLabRun(target) {
+  const lab = DNA.lab;
+  if (lab.running) { lab.paused = false; return; }
+  const templates = dnaTemplates(nowS()).filter(t => t.close < S.open && t.dna);
+  if (templates.length < 20) { lab.err = "needs 20+ templates with price paths (have " + templates.length + ")"; DNA.lastRender = 0; renderDna(nowS()); return; }
+  if (!window.__lpLocalModel || !window.__lpLocalModel.predict) { lab.err = "local model unavailable"; return; }
+  const sorted = templates.slice().sort((a, b) => a.close - b.close);
+  const cut = Math.floor(sorted.length * 0.8);
+  lab.trainPool = sorted.slice(0, cut); lab.holdoutPool = sorted.slice(cut);
+  lab.running = true; lab.paused = false; lab.done = 0;
+  lab.target = Math.max(50, Math.min(2000, target || 500)); lab.err = "";
+  const step = () => {
+    if (!lab.running) return;
+    if (lab.paused) { setTimeout(step, 300); return; }
+    const t0 = Date.now();
+    while (lab.done < lab.target && Date.now() - t0 < 24) { // bounded chunk
+      const holdoutPhase = lab.done >= lab.target * 0.8;
+      const pool = holdoutPhase && lab.holdoutPool.length ? lab.holdoutPool : lab.trainPool;
+      const tpl = pool[Math.floor(Math.random() * pool.length)];
+      const elapsed = 3 + Math.floor(Math.random() * 10); // 3..12m
+      const segs = lpDnaLabMutate(tpl.dna, Math.random, 0.25);
+      const open = tpl.close - 900;
+      const built = lpDnaLabCandles(segs, tpl.strike, open, elapsed);
+      let pred = null;
+      try { pred = window.__lpLocalModel.predict({price: built.price, strike: tpl.strike,
+        open, close: tpl.close, now: open + elapsed * 60, candles: built.candles}); } catch (e) {}
+      const stab = lpDnaPrefix(segs, tpl.dna, elapsed);
+      const g = lpDnaLabGrade(pred, tpl, elapsed, stab.stability, stab.layers,
+        holdoutPhase ? "holdout" : "train");
+      if (g) lab.results.push(g);
+      lab.done++;
+    }
+    lab.results = lab.results.slice(-1000);
+    if (lab.done % 100 < 20) dnaSave();
+    DNA.lastRender = 0; renderDna(nowS());
+    if (lab.done < lab.target) setTimeout(step, 0);
+    else { lab.running = false; dnaSave(); DNA.lastRender = 0; renderDna(nowS()); }
+  };
+  setTimeout(step, 0);
+}
+function dnaLabHtml() {
+  const lab = DNA.lab, st = lpDnaLabStats(lab.results);
+  const pct = lab.target ? Math.round(lab.done / lab.target * 100) : 0;
+  const layerRows = Object.entries(st.layers).map(([k, v]) =>
+    '<div class="dna-clone-stat"><span>' + k + '</span><b>' +
+    (v.importance != null ? (v.importance >= 0 ? "+" : "") + v.importance + "%" : "—") +
+    '</b><small>hi ' + (v.hi.acc != null ? v.hi.acc + "% n=" + v.hi.n : "—") +
+    ' · lo ' + (v.lo.acc != null ? v.lo.acc + "% n=" + v.lo.n : "—") + '</small></div>').join("");
+  return '<div class="dna-lab"><div class="tiny" style="margin-top:10px">' +
+    '<b>Local Model DNA Lab</b> <span class="chip">SHADOW · excluded from gates/trades</span></div>' +
+    '<div class="tiny">Local model mutates template scenarios, predicts direction/end/band, ' +
+    'grades vs source outcome. Newest 20% templates = holdout final eval only.</div>' +
+    (lab.err ? '<div class="tiny">' + escapeHtml(lab.err) + '</div>' : "") +
+    '<div class="dna-sb-btns">' +
+    (lab.running
+      ? '<button type="button" class="btn2 dna-sb-big" data-lab="pause">' + (lab.paused ? "Resume lab" : "Pause lab") + '</button>' +
+        '<button type="button" class="btn2" data-lab="stop">Stop</button>'
+      : '<button type="button" class="btn2 dna-sb-big" data-lab="run">Run 500 scenarios</button>') +
+    '<button type="button" class="btn2" data-lab="clear">Clear lab results</button></div>' +
+    (lab.running || lab.done ? '<progress value="' + lab.done + '" max="' + lab.target +
+      '" style="width:100%"></progress><div class="tiny">' + lab.done + "/" + lab.target +
+      " scenarios · " + pct + "%" + (lab.paused ? " · paused" : "") + "</div>" : "") +
+    '<div class="tiles">' +
+    '<div class="tile"><span>Lab accuracy</span><b>' + (st.total.acc != null ? st.total.acc + "%" : "—") +
+    '</b><small>n=' + st.total.n + ' · band hit ' + (st.total.bandHit != null ? st.total.bandHit + "%" : "—") +
+    ' · end err ' + (st.total.endErrBps != null ? st.total.endErrBps + "bps" : "—") + '</small></div>' +
+    '<div class="tile"><span>Train / holdout</span><b>' +
+    (st.train.acc != null ? st.train.acc + "%" : "—") + " / " +
+    (st.holdout.acc != null ? st.holdout.acc + "%" : "—") + '</b><small>n=' +
+    st.train.n + " / " + st.holdout.n + '</small></div>' +
+    '<div class="tile"><span>By stability</span><b>' +
+    ["<45", "45-65", "65+"].map(k => k + " " + (st.byStability[k].acc != null ? st.byStability[k].acc + "%" : "—")).join(" · ") +
+    '</b><small>scenario vs template stability</small></div></div>' +
+    '<div class="tiny"><b>Layer importance</b> (accuracy hi-match minus lo-match)</div>' + layerRows +
+    '<div class="tiny">Calibration: ' + Object.entries(st.calibration).map(([k, v]) =>
+      k + "% conf → " + (v.acc != null ? v.acc + "% n=" + v.n : "—")).join(" · ") + '</div></div>';
+}
+function dnaScanEnsure(live, clone) {
+  const sb = DNA.sandbox, now = nowS();
+  const filled = (sb.segs || []).filter(Boolean).length;
+  const templatesN = Math.max(DNA.templates.length,
+    DNA.restoring ? (DNA.templatesCountCached || 0) : 0);
+  if (clone && clone.clonePct != null) {
+    sb.scanSince = null; sb.scanNote = "";
+    return {live, state: lpCloneScanState({clonePct: clone.clonePct})};
+  }
+  if (!sb.scanSince) sb.scanSince = now;
+  const state = lpCloneScanState({clonePct: null, templatesN,
+    windowsReady: !!WH2.ready, restoring: !!DNA.restoring,
+    sandboxFilled: filled, elapsed: live ? live.elapsed : 0,
+    scanAgeS: now - sb.scanSince});
+  sb.scanState = state.state; sb.scanNote = state.note || "";
+  const retryDue = state.retry &&
+    (!sb.scanTryAt || now - sb.scanTryAt >= 5);
+  if (retryDue) {
+    sb.scanTryAt = now;
+    // Templates-ready gate + forced recompute (resume/rollover recovery).
+    DNA.templatesAt = 0; DNA.lastRun = 0;
+    try { live = dnaCompute(now); DNA.live = live; } catch (e) {
+      sb.scanNote = "Scan error: " + (e && e.message || e) +
+        " — tap Rescan to retry.";
+    }
+    if (state.fill || sb.autoFill ||
+        !(sb.segs || []).filter(Boolean).length) {
+      if (!dnaAutoFillSandbox("scan-ensure", true) && live &&
+          (live.actual || []).filter(Boolean).length) {
+        sb.segs = live.actual.map(x => x ? Object.assign({}, x) : null);
+        while (sb.segs.length < 15) sb.segs.push(null);
+      }
+    }
+  }
+  return {live, state};
+}
 function dnaSandboxHtml(live) {
   const sb = DNA.sandbox;
   let h = '<div class="dna-sandbox"><div class="tiny" style="margin-top:10px">' +
     '<b>DNA Clone Scanner</b> <span class="chip">SANDBOX · shadow</span> ' +
     '<button type="button" class="btn2" data-sb="toggle">' +
-    (sb.on ? "Close scanner" : "Open clone scanner") + '</button></div>';
+    (sb.on ? "✕ Close scanner" : "Open clone scanner") + '</button></div>';
   if (!sb.on) {
     return h + '<div class="tiny">Change segments around and see stability, ' +
       'template matches and predicted completion live. Never trades or ' +
@@ -6124,8 +8492,17 @@ function dnaSandboxHtml(live) {
   }
   if (!sb.segs) sb.segs = (live.actual || []).map(s => s ? Object.assign({}, s) : null);
   while (sb.segs.length < 15) sb.segs.push(null);
-  const ev = dnaSandboxEvalNow();
-  const clone = lpDnaCloneMatch(live.actual || [], sb.segs, live.elapsed);
+  let ev = dnaSandboxEvalNow();
+  let clone = lpDnaCloneMatch(live.actual || [], sb.segs, live.elapsed);
+  const scanEnsured = dnaScanEnsure(live, clone);
+  if (scanEnsured.live && scanEnsured.live !== live) live = scanEnsured.live;
+  if (scanEnsured.state.state !== "ready") {
+    ev = dnaSandboxEvalNow();
+    clone = lpDnaCloneMatch(live.actual || [], sb.segs, live.elapsed);
+    if (clone.clonePct != null) { sb.scanSince = null; sb.scanNote = ""; }
+  }
+  const scanState = clone.clonePct != null
+    ? lpCloneScanState({clonePct: clone.clonePct}) : scanEnsured.state;
   const pix = (seg) => {
     const p = lpDnaClonePattern(seg);
     return '<span class="dna-clone-pix" aria-hidden="true">' +
@@ -6168,7 +8545,70 @@ function dnaSandboxHtml(live) {
       '" title="segment ' + (i + 1) + ' ' + st + '">' + sym + '</div>';
   };
   const idx15 = Array.from({length: 15}, (_, i) => i);
-  h += '<div class="dna-clone" id="dnaCloneScanner">' +
+  // v82 simple Clone Scanner: fingerprint corner + top matches + one-tap
+  // actions first; strip dragging/editing lives in Advanced (collapsed).
+  const topClones = ev && ev.match ? ev.match.top.slice(0, 5) : [];
+  const topPlan = lpTopClonesPlan(sb.topHidden, topClones.length);
+  const verdict = scanState.label;
+  h += '<div class="dna-fp" id="dnaFingerprint">' +
+    '<div class="dna-fp-scan" aria-hidden="true">' +
+    idx15.map(i => {
+      const st = clone.states[i] || "missing";
+      return '<span class="dna-fp-seg dna-fp-' + st + '" title="segment ' +
+        (i + 1) + ' ' + st + '">' + (i + 1) + '</span>';
+    }).join("") + '<span class="dna-fp-line"></span></div>' +
+    '<div class="dna-fp-main"><div class="dna-fp-pct">' +
+    (clone.clonePct != null ? clone.clonePct + '%' : '—') + '</div>' +
+    '<div><b>' + verdict + '</b><div class="tiny">' +
+    clone.matched + ' matched · ' + clone.partial + ' partial · ' +
+    clone.mismatch + ' mismatch' +
+    (ev && ev.predUp != null ? ' · clones closed UP ' + ev.predUp + '%' : '') +
+    (ev && ev.endBps != null && S.strike > 0
+      ? ' · end ~' + fmt$(S.strike * (1 + ev.endBps / 10000), 0) : '') +
+    '</div>' + (sb.scanNote ? '<div class="tiny">' +
+      escapeHtml(sb.scanNote) + '</div>' : '') +
+    '<div class="tiny">Shadow only — never trades.</div></div></div>' +
+    '<div class="dna-fp-btns">' +
+    '<button type="button" class="btn2 dna-sb-big" data-sb="applyBest"' +
+    (topClones.length ? "" : " disabled") + '>Apply best clone</button>' +
+    '<button type="button" class="btn2" data-sb="random">Random clone</button>' +
+    '<button type="button" class="btn2 dna-sb-big" data-sb="clearAll">Clear</button>' +
+    '<button type="button" class="btn2" data-sb="scan">Rescan</button>' +
+    '<button type="button" class="btn2" data-sb="toggle">✕ Close</button>' +
+    '<button type="button" class="btn2" data-sb="toggleAutoFill" ' +
+    'aria-pressed="' + !!sb.autoFill + '">Auto-fill: ' +
+    (sb.autoFill ? "ON" : "OFF") + '</button></div>' +
+    '<div class="tiny">' + escapeHtml(lpAutoFillState(sb.autoFill,
+      sb.autoFillNote, topClones.length ? topClones[0].stability : null)) +
+    '</div>' +
+    (topClones.length
+      ? '<div class="tiny"><b>Top clone matches</b> ' +
+        '<button type="button" class="btn2" data-sb="toggleTop">' +
+        (topPlan.summary ? "Show" : "✕ Hide") + '</button></div>' +
+        (topPlan.summary
+          ? '<div class="tiny">Best clone ' + topClones[0].stability +
+            '% match hidden — tap Show to reopen.</div>'
+          : topClones.map((t, i) =>
+          '<div class="dna-fp-row"><span>#' + (i + 1) + ' <b>' +
+          t.stability + '%</b> match</span><span class="' +
+          (t.up ? "win" : "lose") + '">closed ' + (t.up ? "UP" : "DOWN") +
+          '</span><span class="tiny">' +
+          (t.endVsStrikeBps != null
+            ? (t.endVsStrikeBps >= 0 ? "+" : "") +
+              Math.round(t.endVsStrikeBps) + "bps vs strike · " : "") +
+          (t.source === "kalshi-history" ? "history" : "recorded") +
+          (t.close ? " · " + new Date(t.close * 1000).toLocaleDateString() : "") +
+          '</span><button type="button" class="btn2" data-sb-applyclone="' +
+          i + '">Apply</button></div>').join(""))
+      : '<div class="tiny">No clone matches yet — keep recording windows.</div>') +
+    '<div class="tiny">Segments: ' + idx15.map(i =>
+      (i + 1) + ":" + escapeHtml(sb.segs[i] ? lpDnaSegLabel(sb.segs[i]) : "empty")
+    ).join(" · ") + '</div></div>' +
+    '<details class="dna-advanced" id="dnaAdvanced"' +
+    (sb.advancedOpen ? " open" : "") +
+    '><summary>Advanced edit · drag / cycle / segment editor</summary>';
+  h += '<div class="tiny">Tap a strip to select it · ⟳ cycles its variant · arrows: ✓ match ~ partial ✗ mismatch · drag to reorder</div>' +
+    '<div class="dna-clone" id="dnaCloneScanner">' +
     '<div class="dna-clone-main">' +
     '<div class="dna-clone-col"><div class="dna-clone-head">COMPONENTS · ACTUAL</div>' +
     '<div class="dna-clone-strips">' +
@@ -6221,6 +8661,9 @@ function dnaSandboxHtml(live) {
     (sb.swapArm != null ? ' · tap another segment to swap with #' +
       (sb.swapArm + 1) : "") + '</div>' +
     '<div class="tiny">Drag segments to reorder (touch, pen or mouse) · tap a segment to edit it below.</div>' +
+    '<details class="dna-sb-editor" id="dnaSbEditor"' +
+    (sb.editorOpen ? " open" : "") +
+    '><summary>Segment editor · tap to expand</summary>' +
     '<div class="dna-sb-sheet" id="dnaSbSheet">' +
     segCtl("Direction", "dir", cur.dir, [[1, "Up"], [-1, "Down"], [0, "Flat"]]) +
     segCtl("Body", "bodySize", cur.bodySize,
@@ -6232,21 +8675,21 @@ function dnaSandboxHtml(live) {
     segCtl("Context", "tag", (cur.tags || [])[0] || "",
       [["", "None"], ["aggressive-buying", "Aggr. buying"],
        ["aggressive-selling", "Aggr. selling"], ["thin-book", "Thin book"],
-       ["news", "News"]]) + '</div>' +
-    '<div style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0">' +
-    '<button type="button" class="btn2 dna-sb-big" data-sb="undo"' +
+       ["news", "News"]]) + '</div></details>' +
+    '<div class="dna-actions">' +
+    '<button type="button" class="btn2" data-sb="undo" title="Undo"' +
     ((sb.undo || []).length ? "" : " disabled") + '>↩ Undo</button>' +
-    '<button type="button" class="btn2 dna-sb-big" data-sb="redo"' +
+    '<button type="button" class="btn2" data-sb="redo"' +
     ((sb.redo || []).length ? "" : " disabled") + '>↪ Redo</button>' +
     '<button type="button" class="btn2" data-sb="swap">Swap with…</button>' +
     '<button type="button" class="btn2" data-sb="left">◀ Move</button>' +
     '<button type="button" class="btn2" data-sb="right">Move ▶</button>' +
-    '<button type="button" class="btn2 dna-sb-big" data-sb="copyActual">Copy actual</button>' +
+    '<button type="button" class="btn2" data-sb="copyActual">Copy actual</button>' +
     '<button type="button" class="btn2" data-sb="copyPreserved">Copy preserved</button>' +
     '<button type="button" class="btn2" data-sb="copyDynamic">Copy dynamic</button>' +
-    '<button type="button" class="btn2 dna-sb-big" data-sb="random">Randomize</button>' +
+    '<button type="button" class="btn2" data-sb="random">Randomize</button>' +
     '<button type="button" class="btn2" data-sb="clearFuture">Clear future</button>' +
-    '<button type="button" class="btn2 dna-sb-big" data-sb="reset">Reset</button></div>';
+    '<button type="button" class="btn2" data-sb="reset">Reset</button></div>';
   if (ev) {
     const pct = (v) => v == null ? "—" : v + "%";
     h += '<div class="tiles">' +
@@ -6275,7 +8718,7 @@ function dnaSandboxHtml(live) {
   h += '<div style="display:flex;flex-wrap:wrap;gap:6px;margin:8px 0">' +
     '<input id="sbName" class="field" placeholder="Scenario name" value="' +
     escapeHtml(sb.name || "") + '" aria-label="Scenario name">' +
-    '<button type="button" class="btn2" data-sb="save">Save scenario</button></div>';
+    '<button type="button" class="btn2" data-sb="save">Save scenario</button></div>' + dnaLabHtml();
   if (DNA.scenarios.length) {
     h += '<div class="tiny"><b>Saved scenarios</b> (manual-sandbox, excluded ' +
       'from DNA gate/stats)</div>' + DNA.scenarios.map((sc, i) => {
@@ -6289,13 +8732,35 @@ function dnaSandboxHtml(live) {
           i + '">Delete</button></div>';
       }).join("");
   }
-  return h + '</div>';
+  return h + '</details></div>';
 }
 function dnaSandboxPushHistory() {
   const sb = DNA.sandbox;
   sb.undo = sb.undo || []; sb.redo = [];
   sb.undo.push(JSON.stringify(sb.segs || []));
   if (sb.undo.length > 50) sb.undo.shift();
+}
+function dnaAutoFillSandbox(reason, force) {
+  const sb = DNA.sandbox, live = DNA.live;
+  if ((!sb.autoFill && !force) || !live || !live.match || !live.match.top.length)
+    return false;
+  const t = live.match.top[0];
+  if (!t || !t.dna) return false;
+  sb.segs = t.dna.map(x => x ? Object.assign({}, x) : null);
+  while (sb.segs.length < 15) sb.segs.push(null);
+  sb.autoFillOpen = S.open;
+  sb.autoFillNote = "";
+  return true;
+}
+function dnaSandboxManualEdit(cleared) {
+  const sb = DNA.sandbox;
+  if (sb.autoFill || cleared) {
+    sb.autoFill = false;
+    sb.autoFillNote = cleared
+      ? "Sandbox cleared — auto-fill paused. Re-enable to resume."
+      : "Auto-fill paused — manual edit. Re-enable to resume.";
+    dnaSave();
+  }
 }
 function dnaSandboxAction(action, arg) {
   const sb = DNA.sandbox, live = DNA.live;
@@ -6305,9 +8770,20 @@ function dnaSandboxAction(action, arg) {
     const to = action === "undo" ? (sb.redo = sb.redo || []) : (sb.undo = sb.undo || []);
     if (from.length) { to.push(JSON.stringify(sb.segs)); sb.segs = JSON.parse(from.pop()); }
   } else if (action === "toggle") sb.on = !sb.on;
-  else if (["swap","save","del"].includes(action)) { /* no history */ }
+  else if (["swap","save","del","scan","toggleTop","toggleAutoFill"].includes(action)) { /* no history */ }
   else dnaSandboxPushHistory();
   if (action === "toggle") {}
+  else if (action === "toggleAutoFill") {
+    sb.autoFill = !sb.autoFill;
+    sb.autoFillNote = sb.autoFill ? "" :
+      "Auto-fill OFF · sandbox is manual";
+    if (sb.autoFill) dnaAutoFillSandbox("enable");
+    dnaSave();
+    toast(lpAutoFillState(sb.autoFill, sb.autoFillNote,
+      live && live.match && live.match.top.length
+        ? live.match.top[0].stability : null));
+  }
+  else if (action === "toggleTop") { sb.topHidden = !sb.topHidden; dnaSave(); }
   else if (action === "swap") sb.swapArm = sb.sel;
   else if (action === "left" && sb.sel > 0) {
     sb.segs = lpDnaSandboxMove(sb.segs, sb.sel, sb.sel - 1); sb.sel--;
@@ -6320,6 +8796,24 @@ function dnaSandboxAction(action, arg) {
   else if (action === "copyDynamic")
     sb.segs = (live.dynamic || []).map(s => s ? Object.assign({}, s) : null);
   else if (action === "random") sb.segs = lpDnaSandboxRandom();
+  else if (action === "clearAll") sb.segs = new Array(15).fill(null);
+  else if (action === "scan") {
+    sb.scanAt = Date.now(); sb.scanSince = null; sb.scanTryAt = 0;
+    DNA.templatesAt = 0; DNA.lastRun = 0;
+    try { DNA.live = dnaCompute(nowS()); } catch (e) {}
+    dnaAutoFillSandbox("rescan",
+      !(sb.segs || []).filter(Boolean).length);
+  }
+  else if (action === "applyBest" || action === "applyClone") {
+    const ev2 = dnaSandboxEvalNow();
+    const t = ev2 && ev2.match.top[action === "applyBest" ? 0 : +arg];
+    if (t && t.dna) {
+      sb.segs = t.dna.map(s => s ? Object.assign({}, s) : null);
+      while (sb.segs.length < 15) sb.segs.push(null);
+      toast("Clone applied: " + t.stability + "% match, closed " +
+        (t.up ? "UP" : "DOWN") + " (shadow)");
+    }
+  }
   else if (action === "clearFuture")
     sb.segs = sb.segs.map((s, i) => i >= (live.elapsed || 0) ? null : s);
   else if (action === "reset")
@@ -6342,16 +8836,31 @@ function dnaSandboxAction(action, arg) {
   } else if (action === "del") {
     DNA.scenarios.splice(+arg, 1); dnaSave();
   }
+  if (["left","right","copyActual","copyPreserved","copyDynamic",
+       "random","clearFuture","reset","load","undo","redo",
+       "applyClone"].includes(action)) dnaSandboxManualEdit(false);
+  if (action === "clearAll") dnaSandboxManualEdit(true);
   DNA.lastRender = 0;
   renderDna(nowS());
 }
 function dnaSandboxWire(body) {
   if (!body || body.dataset.sbWired) return;
   body.dataset.sbWired = "1";
+  body.addEventListener("pointerdown", () => { DNA._pointerDown = true; }, true);
+  ["pointerup", "pointercancel"].forEach(ev =>
+    body.addEventListener(ev, () => { DNA._pointerDown = false; }, true));
+  body.addEventListener("scroll", () => { DNA._scrollAt = Date.now(); }, true);
+  // v84: Advanced/editor <details> open state survives innerHTML
+  // rebuilds; losing it collapsed height and shot the page on click.
+  body.addEventListener("toggle", (e) => {
+    if (e.target.id === "dnaAdvanced") DNA.sandbox.advancedOpen = !!e.target.open;
+    if (e.target.id === "dnaSbEditor") DNA.sandbox.editorOpen = !!e.target.open;
+  }, true);
   body.addEventListener("click", (e) => {
     const cyc = e.target.closest("[data-sb-cycle]");
     if (cyc) {
       const sb = DNA.sandbox;
+      dnaSandboxManualEdit(false);
       dnaSandboxPushHistory();
       sb.segs = sb.segs.slice();
       sb.segs[sb.sel] = lpDnaCloneCycle(sb.segs[sb.sel],
@@ -6362,12 +8871,16 @@ function dnaSandboxWire(body) {
     if (seg) {
       const i = +seg.dataset.sbSeg, sb = DNA.sandbox;
       if (sb.swapArm != null && sb.swapArm !== i) {
+        dnaSandboxManualEdit(false);
         dnaSandboxPushHistory();
         sb.segs = lpDnaSandboxSwap(sb.segs, sb.swapArm, i);
         sb.swapArm = null; sb.sel = i;
       } else { sb.sel = i; sb.editor = true; }
       DNA.lastRender = 0; renderDna(nowS()); return;
     }
+    const applyClone = e.target.closest("[data-sb-applyclone]");
+    if (applyClone) return dnaSandboxAction("applyClone",
+      applyClone.dataset.sbApplyclone);
     const load = e.target.closest("[data-sb-load]");
     if (load) return dnaSandboxAction("load", load.dataset.sbLoad);
     const del = e.target.closest("[data-sb-del]");
@@ -6377,10 +8890,18 @@ function dnaSandboxWire(body) {
       const sb2 = DNA.sandbox, k = setBtn.dataset.sbSet, v = setBtn.dataset.sbVal;
       const patch = k === "dir" ? {dir: +v}
         : k === "tag" ? {tags: v ? [v] : []} : {[k]: v};
+      dnaSandboxManualEdit(false);
       dnaSandboxPushHistory();
       sb2.segs = lpDnaSandboxEdit(sb2.segs, sb2.sel, patch);
       DNA.lastRender = 0; renderDna(nowS()); return;
     }
+    const labBtn = e.target.closest("[data-lab]");
+    if (labBtn) { const a = labBtn.dataset.lab;
+      if (a === "run") dnaLabRun(500);
+      else if (a === "pause") DNA.lab.paused = !DNA.lab.paused;
+      else if (a === "stop") { DNA.lab.running = false; dnaSave(); }
+      else if (a === "clear") { DNA.lab.results = []; DNA.lab.done = 0; dnaSave(); }
+      DNA.lastRender = 0; renderDna(nowS()); return; }
     const btn = e.target.closest("[data-sb]");
     if (btn) dnaSandboxAction(btn.dataset.sb);
   });
@@ -6391,6 +8912,7 @@ function dnaSandboxWire(body) {
     const patch = k === "dir" ? {dir: +ctl.value}
       : k === "tag" ? {tags: ctl.value ? [ctl.value] : []}
       : {[k]: ctl.value};
+    dnaSandboxManualEdit(false);
     dnaSandboxPushHistory();
     sb.segs = lpDnaSandboxEdit(sb.segs, sb.sel, patch);
     DNA.lastRender = 0; renderDna(nowS());
@@ -6437,6 +8959,7 @@ function dnaSandboxWire(body) {
     body.querySelectorAll(".dna-sb-drop,.dna-sb-dragging").forEach(el =>
       el.classList.remove("dna-sb-drop", "dna-sb-dragging"));
     if (d.active && d.over != null && d.over !== d.from) {
+      dnaSandboxManualEdit(false);
       dnaSandboxPushHistory();
       DNA.sandbox.segs = lpDnaSandboxMove(DNA.sandbox.segs, d.from, d.over);
       DNA.sandbox.sel = d.over;
@@ -6459,6 +8982,7 @@ function dnaSandboxWire(body) {
     e.preventDefault();
     const from = +e.dataTransfer.getData("text/plain");
     if (isFinite(from)) {
+      dnaSandboxManualEdit(false);
       dnaSandboxPushHistory();
       DNA.sandbox.segs = lpDnaSandboxMove(DNA.sandbox.segs, from,
         +seg.dataset.sbSeg);
@@ -6475,12 +8999,25 @@ function renderDna(now) {
   const live = DNA.live;
   const chip = $("#dnaChip"), sub = $("#dnaSub");
   if (!live || live.open !== S.open) {
-    body.innerHTML = '<div class="empty">Scanning candle DNA against saved windows…</div>';
+    // v83: keep last rendered DNA on screen while windows restore /
+    // window rolls over; only a never-rendered body shows scanning.
+    const known = Math.max(DNA.templates.length,
+      DNA.templatesCountCached || 0);
+    if (chip) chip.textContent = known
+      ? known + " templates · restoring…" : "restoring…";
+    if (sub) sub.textContent =
+      "Saved windows restoring — cached DNA kept, merge runs async";
+    if (!body.dataset.dnaRendered)
+      body.innerHTML = '<div class="empty">Scanning candle DNA against ' +
+        'saved windows…' + (known ? " (" + known +
+        " templates cached, restoring)" : "") + '</div>';
     return;
   }
+  body.dataset.dnaRendered = "1";
   const vf = live.vsForecast, m = live.match;
-  if (chip) chip.textContent = vf.stability != null
-    ? "stability " + vf.stability + "%" : "shadow";
+  if (chip) chip.textContent = (vf.stability != null
+    ? "stability " + vf.stability + "%" : "shadow") +
+    (DNA.templatesStale || DNA.restoring ? " · restoring…" : "");
   if (sub) sub.textContent = "Fingerprint match vs saved windows + forecast · shadow only";
   const colFor = (state) => state === "matched" ? "var(--up)"
     : state === "partial" ? "#ffd166" : state === "mismatch" ? "var(--dn)"
@@ -6491,7 +9028,10 @@ function renderDna(now) {
   let h = '<div class="dna-scanner">' +
     '<div class="dna-scan-head"><div><div class="dna-scan-title">CANDLE DNA SCAN</div>' +
     '<div class="tiny">segment fingerprint vs preserved forecast · ' +
-    live.templates + ' saved templates</div></div>' +
+    Math.max(live.templates, DNA.restoring
+      ? (DNA.templatesCountCached || 0) : 0) +
+    ' saved templates' + (DNA.restoring ? ' · restoring…' : '') +
+    '</div></div>' +
     '<div class="dna-stab"><b>' + (stab != null ? stab + "%" : "—") + '</b>' +
     '<span>STABILITY</span></div></div>' +
     '<div class="dna-strip" role="img" aria-label="Candle DNA strip, stability ' +
@@ -6578,6 +9118,14 @@ function renderDna(now) {
         b.key + " " + b.dirPct + "% (n=" + b.snaps + ")").join(" · ") : "")
       : "grading accumulates as windows close (separate from preserved)") + '</div>';
   const st = lpDnaStats(DNA.graded);
+  try {
+    const R = typeof PS !== "undefined" ? PS.res : null;
+    const adj = lpDnaPatternAdjust(live.match.predUp,
+      R ? R.pUp * 100 : null, R ? R.active : 0);
+    h += '<div class="tiny" style="margin-top:6px"><b>DNA ↔ Patterns:</b> ' +
+      'DNA ' + Math.round(live.match.predUp) + '% UP → pattern-adjusted ' +
+      adj.adjPredUp + '% UP · ' + escapeHtml(adj.label) + '</div>';
+  } catch (e) {}
   h += '<div class="tiny" style="margin-top:8px"><b>Graded DNA snapshots:</b> ' + st.n +
     (st.hitPct != null ? " · direction right " + st.hitPct + "%" : "") +
     (st.avgEndErrBps != null ? " · avg end error " + st.avgEndErrBps + "bps" : "") +
@@ -6595,18 +9143,58 @@ function renderDna(now) {
       'Details');
   if (DNA.err) h += '<div class="tiny" style="color:var(--dn)">DNA error: ' + escapeHtml(DNA.err) + '</div>';
   try { h += dnaSandboxHtml(live); } catch (e) {}
+  // v79: GUI reset bug — innerHTML rebuild every tick reset page/strip
+  // scroll and rebuilt click targets under the finger. Skip identical
+  // HTML, defer while pointer is down / just scrolled, restore scroll.
+  if (DNA._lastHtml === h) return;
+  if (DNA._pointerDown || (DNA._scrollAt && Date.now() - DNA._scrollAt < 600)) {
+    DNA.lastRender = now - 3; return; // retry shortly, state preserved
+  }
+  const scrolls = [...body.querySelectorAll(".dna-clone-strips,.dna-clone-arrows")]
+    .map(el => el.scrollTop);
+  const winY = window.scrollY, sel = DNA.sandbox.sel;
+  const panel = document.getElementById("sidePanel");
+  const panelY = panel ? panel.scrollTop : 0;
+  const adv = body.querySelector("#dnaAdvanced");
+  if (adv) DNA.sandbox.advancedOpen = !!adv.open;
+  const ed = body.querySelector("#dnaSbEditor");
+  if (ed) DNA.sandbox.editorOpen = !!ed.open;
+  const ae = document.activeElement;
+  const focusKey = ae && body.contains(ae)
+    ? (ae.dataset && (ae.dataset.sb || ae.dataset.sbSeg != null
+        ? "sb:" + (ae.dataset.sb || "") + ":" + (ae.dataset.sbSeg || "")
+        : ae.id ? "id:" + ae.id : "")) : "";
+  DNA._lastHtml = h;
   body.innerHTML = h;
   dnaSandboxWire(body);
+  body.querySelectorAll(".dna-clone-strips,.dna-clone-arrows")
+    .forEach((el, i) => { if (scrolls[i]) el.scrollTop = scrolls[i]; });
+  const restoreScroll = () => {
+    if (panel && panel.scrollTop !== panelY) panel.scrollTop = panelY;
+    if (window.scrollY !== winY) window.scrollTo(window.scrollX, winY);
+  };
+  restoreScroll();
+  requestAnimationFrame(restoreScroll);
+  if (focusKey) {
+    const parts = focusKey.split(":");
+    const target = parts[0] === "id" ? body.querySelector("#" + parts[1])
+      : body.querySelector('[data-sb="' + parts[1] + '"]') ||
+        body.querySelector('[data-sb-seg="' + parts[2] + '"]');
+    if (target && target.focus) {
+      try { target.focus({preventScroll: true}); } catch (e) {}
+    }
+  }
+  DNA.sandbox.sel = sel;
 }
 
 /* lp-layout-pure:start — Graph Focus layout option (v70) */
 const LP_LAYOUT_MODES = ["balanced", "auto", "modules", "graph"];
 const LP_GF_SLIDES = {
-  trade: ["callCard", "tellCard", "coachCard", "whaleCard"],
+  trade: ["beginnerCard", "oracleCard", "callCard", "tellCard", "coachCard", "whaleCard"],
   prediction: ["forecasterCard", "localCard", "aiCard"],
   auto: ["autoCard"],
   learning: ["learnCard", "eventsCard", "settleCard", "ctxCard", "dnaCard", "patCard", "boardCard"],
-  system: ["gfSystemCard"]
+  system: ["proofCard", "gfSystemCard"]
 };
 const LP_GF_SLIDE_NAMES = ["trade", "prediction", "auto", "learning", "system"];
 function lpLayoutModeValid(m) { return LP_LAYOUT_MODES.includes(m) ? m : "balanced"; }
@@ -6815,9 +9403,20 @@ function applyLayout() {
   }
 }
 window.__lpApplyLayout = applyLayout;
+let gfCacheAt = 0, gfReadiness = "", gfWatchdogN = 0;
 function gfRender(m, now) {
   if (!window.__lpGuiPlanNow || window.__lpGuiPlanNow.resolved !== "graph") return;
   if (now - gfLastRender < 2) return;
+  if (now - gfCacheAt > 5) {
+    gfCacheAt = now;
+    try {
+      const rc = JSON.parse(localStorage.getItem("lp_readiness_cache") || "null");
+      gfReadiness = rc && rc.summary ? rc.summary : "";
+    } catch (e) { gfReadiness = ""; }
+    try { gfWatchdogN =
+      (JSON.parse(localStorage.getItem("lp_watchdog_log_v1") || "[]") || []).length;
+    } catch (e) { gfWatchdogN = 0; }
+  }
   gfLastRender = now;
   if (!gfEnsureDom()) return;
   // Open bets strip — every slide, always visible.
@@ -6851,8 +9450,8 @@ function gfRender(m, now) {
             (autoWhy ? ' · ' + autoWhy : "")
           : 'Auto off';
     } catch (e) {}
-    body.innerHTML = (rows.length ? rows.join("") : '<span class="tiny">No open bets</span>') +
-      '<span class="gf-bet gf-next">' + escapeHtml(next) + '</span>';
+    lpSetHtml(body, (rows.length ? rows.join("") : '<span class="tiny">No open bets</span>') +
+      '<span class="gf-bet gf-next">' + escapeHtml(next) + '</span>');
     const head = document.querySelector("#gfOpenBets .gf-ob-head");
     if (head) head.textContent = "Open bets · always visible" +
       (open.length ? " · net " + sgn$(net) : "");
@@ -6860,11 +9459,7 @@ function gfRender(m, now) {
   // Bottom status strip.
   const bar = $("#gfStatus");
   if (bar) {
-    let readiness = "";
-    try {
-      const rc = JSON.parse(localStorage.getItem("lp_readiness_cache") || "null");
-      if (rc && rc.summary) readiness = rc.summary.split("||")[0].trim();
-    } catch (e) {}
+    const readiness = gfReadiness.split("||")[0].trim();
     const rec = window.__lpNative && window.__lpNative.recorder;
     bar.textContent = [
       S.price != null ? "BTC " + fmt$(S.price) : "BTC —",
@@ -6880,16 +9475,12 @@ function gfRender(m, now) {
   // System slide body.
   const sys = $("#gfSystemBody");
   if (sys) {
-    let readiness = "Run full diagnostic in Settings → Data feeds";
-    try {
-      const rc = JSON.parse(localStorage.getItem("lp_readiness_cache") || "null");
-      if (rc && rc.summary) readiness = rc.summary;
-    } catch (e) {}
+    const readiness = gfReadiness ||
+      "Run full diagnostic in Settings → Data feeds";
     const rec = window.__lpNative && window.__lpNative.recorder;
-    let wd = 0;
-    try { wd = (JSON.parse(localStorage.getItem("lp_watchdog_log_v1") || "[]") || []).length; } catch (e) {}
+    const wd = gfWatchdogN;
     const ctx = (() => { try { return ctxStatus(); } catch (e) { return null; } })();
-    sys.innerHTML =
+    lpSetHtml(sys,
       '<div class="tiny"><b>Readiness:</b> ' + escapeHtml(readiness) + '</div>' +
       '<div class="tiny"><b>Recorder:</b> ' + (rec
         ? (rec.running ? "running" : rec.enabled ? "enabled, not running" : "off") +
@@ -6900,7 +9491,7 @@ function gfRender(m, now) {
         escapeHtml((ctx.live && ctx.live.tags || []).join(", ")) +
         ' · news ' + ctx.newsCount + ' headlines</div>' : "") +
       '<div class="tiny">Help &amp; Guides, Dev Link and Claude panel live in Settings; ' +
-      'they stay there so this slide stays readable.</div>';
+      'they stay there so this slide stays readable.</div>');
   }
 }
 window.__lpGfRender = gfRender;
@@ -6913,6 +9504,8 @@ function settleFmtAgg(a) {
 }
 function renderSettle(now) {
   const body = $("#settleBody"); if (!body) return;
+  if (body.contains(document.activeElement) &&
+      /INPUT|TEXTAREA/.test(document.activeElement.tagName || "")) return;
   if (now - settleLastRender < 2) return;
   settleLastRender = now;
   const st = lpSettleStats(SETTLE_CANDS);
@@ -6949,7 +9542,7 @@ function renderSettle(now) {
         Math.round(a.implied * 100) + "% · buying it net " + (a.avgPnlC >= 0 ? "+" : "") +
         a.avgPnlC + "¢/contract" + (a.thin ? " · thin" : "")
       : "no saved quotes") + '</div>').join("");
-  body.innerHTML = liveHtml +
+  lpSetHtml(body, liveHtml +
     '<div class="tiny" style="margin-top:8px"><b>Candidates (live state):</b> ' + settleFmtAgg(st.live) +
     '<br>Real-quote: ' + settleFmtAgg(st.real) + '<br>Proxy backfill: ' + settleFmtAgg(st.proxy) +
     '<br>Gate before any trade influence: 100+ graded real-quote candidates, positive net after costs, your toggle. Now ' +
@@ -6964,7 +9557,7 @@ function renderSettle(now) {
     calRows + '</div>', 'Breakdowns: seconds / distance / ask / favorite trap / calibration') +
     '<label class="srow" style="margin-top:8px"><span>Candidate min edge after fees (¢)<small>Shadow recording threshold only — never trades</small></span>' +
     '<input type="number" id="s_settleMinEdge" min="1" max="20" step="1" value="' +
-    (+ST.settleMinEdge > 0 ? +ST.settleMinEdge : 5) + '" style="width:70px"></label>';
+    (+ST.settleMinEdge > 0 ? +ST.settleMinEdge : 5) + '" style="width:70px"></label>');
   const inp = $("#s_settleMinEdge");
   if (inp) inp.onchange = () => { ST.settleMinEdge = clamp(parseFloat(inp.value) || 5, 1, 20); saveST(); };
 }
@@ -7093,6 +9686,313 @@ function exitTickCheck() {
 }
 window.__lpExitTickCheck = exitTickCheck;
 window.__lpLastExitCheckAt = () => lastExitCheckAt;
+
+/* lp-auto-diag-pure:start — v84 why auto is/isn't firing + Probe */
+// Probe: paper-only, exactly 1 tiny contract/window to see/learn the
+// pipeline end-to-end. Caps/daily-loss/cooldown/quote gates still block.
+function lpAutoProbeDecision(o) {
+  o = o || {};
+  if (!o.auto || o.mode !== "probe")
+    return {allow: false, why: "Probe mode off"};
+  if (o.mirror) return {allow: false,
+    why: "Probe is paper-only — turn mirror/REAL MONEY off"};
+  if ((o.probeCount || 0) >= 1)
+    return {allow: false, why: "Probe already fired this window (1/window)"};
+  if (o.risk) return {allow: false, why: o.risk};
+  if (o.left != null && o.left < 45)
+    return {allow: false, why: "Probe waits for next window (" +
+      Math.round(o.left) + "s left)"};
+  if (!o.quoteOk) return {allow: false,
+    why: o.quoteWhy || "Probe waiting for a fillable quote"};
+  if (o.balance != null && o.need != null && o.balance < o.need)
+    return {allow: false, why: "Probe needs $" + o.need.toFixed(2) +
+      " paper balance"};
+  return {allow: true, why: "Probe firing 1 tiny paper contract"};
+}
+function lpAutoDiag(o) {
+  o = o || {};
+  const chk = (label, ok, detail) =>
+    ({label, state: ok ? "ok" : "blocked", detail});
+  const rows = [
+    chk("Auto", !!o.auto, o.auto ? "on · " + (o.mode || "signal") : "OFF — turn Auto on"),
+    chk("Quote", !!o.quoteOk, o.quoteWhy ||
+      (o.quoteSource || "model") + (o.quoteAgeS != null
+        ? " · " + Math.round(o.quoteAgeS) + "s old" : "")),
+    chk("Edge", o.mode === "probe" || o.mode === "free" ||
+        (o.edgeC != null && o.edgeC >= (o.minEdge || 3)),
+      o.edgeC == null ? "no candidate yet"
+        : o.edgeC.toFixed(1) + "¢ vs min " + (o.minEdge || 3) + "¢" +
+          (o.mode === "probe" ? " (Probe ignores edge)" : "")),
+    chk("Window cap", (o.count || 0) < (o.maxWin || 1),
+      (o.count || 0) + "/" + (o.maxWin || 1) + " this window"),
+    chk("Open cap", !o.maxOpen || (o.open || 0) < o.maxOpen,
+      (o.open || 0) + " open" + (o.maxOpen ? " / max " + o.maxOpen : " · no cap")),
+    chk("Exposure", o.exposureRoom == null || o.exposureRoom > 0,
+      o.exposureRoom == null ? "—"
+        : "$" + o.exposureRoom.toFixed(2) + " room (8% window cap)"),
+    chk("Daily loss", !o.dailyLossBlock,
+      o.dailyLossBlock || (o.dailyLossOn
+        ? "limit $" + o.dailyLossLimit + " · today " + o.todayPnl
+        : "off")),
+    chk("Cooldown", !o.cooldownLeft,
+      o.cooldownLeft ? Math.ceil(o.cooldownLeft) + "s left" : "ready"),
+    chk("Balance", o.balance == null || o.balance > 0,
+      o.balance == null ? "—" : "$" + o.balance.toFixed(2) + " paper"),
+    chk("Time left", o.left == null || o.left >= 45,
+      o.left == null ? "—" : Math.round(o.left) + "s"),
+    chk("Mirror/kill", o.mode !== "probe" || !o.mirror,
+      o.mirror ? "mirror ON (real money)" : "paper only")];
+  const first = rows.find(r => r.state === "blocked");
+  return {rows, blocked: first ? first.label + ": " + first.detail : "",
+    ready: !first};
+}
+/* lp-auto-diag-pure:end */
+
+/* lp-auto-audit-pure:start — v87 quote blocker / mode harness / force */
+function lpQuoteBlockerText(o) {
+  o = o || {};
+  if (o.maintenance) return "Kalshi maintenance — trading paused" +
+    (o.resumeAt ? ", markets resume ~" +
+      new Date(o.resumeAt * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"}) : "") +
+    " · Auto retries every tick · Probe/Force Fire can fire SIMULATED paper";
+  if (o.mode === "off") return "Kalshi feed Off in Settings — no real quote · " +
+    "turn Optional for real quotes, or Probe/Force Fire SIMULATED paper";
+  if (o.source === "kalshi" && o.ageS != null && o.ageS > 10)
+    return "Kalshi quote stale " + Math.round(o.ageS) +
+      "s — Auto waits and retries every tick";
+  if (o.source !== "kalshi") return "No fresh Kalshi quote (" +
+    (o.err || "model price only") + ") — Auto waits and retries every tick · " +
+    "Probe/Force Fire can fire SIMULATED paper, labeled, never mirror";
+  return "fresh Kalshi quote";
+}
+function lpForceFireDecision(o) {
+  o = o || {};
+  if (o.mirror) return {allow: false,
+    why: "Force Fire refuses: mirror/REAL MONEY is ON — paper only"};
+  if (!(o.balance > 0)) return {allow: false,
+    why: "Force Fire blocked: paper balance is $0"};
+  if (o.maxOpen > 0 && (o.open || 0) >= o.maxOpen) return {allow: false,
+    why: "Force Fire blocked: max open cap " + o.open + "/" + o.maxOpen};
+  if (o.dailyLossOn && o.dailyLossLimit > 0 &&
+      o.todayPnl <= -Math.abs(o.dailyLossLimit))
+    return {allow: false,
+      why: "Force Fire blocked: daily loss hard cap reached"};
+  if (o.left != null && o.left < 10) return {allow: false,
+    why: "Force Fire waits: window closing (" + Math.round(o.left) + "s)"};
+  return {allow: true, simulated: !o.quoteOk,
+    why: o.quoteOk ? "Force Fire paper at fresh quote (override)"
+      : "Force Fire SIMULATED paper — no fresh quote, labeled, never mirror"};
+}
+// Simulated gate chain for every auto mode (harness + diagnostics).
+// Order mirrors autoTrade: auto -> risk -> edge -> timing -> quote ->
+// caps -> cooldown -> balance/exposure -> time.
+function lpAutoModeDecision(o) {
+  o = o || {};
+  const mode = o.mode || "signal";
+  const block = why => ({allow: false, mode, why, simulated: false});
+  if (!o.auto && mode !== "force") return block("Auto OFF — turn Auto on");
+  if ((mode === "probe" || mode === "force") && o.mirror)
+    return block(mode + " is paper-only — mirror/REAL MONEY must be off");
+  if (o.risk && mode !== "force") return block(o.risk);
+  if (mode === "force") {
+    const f = lpForceFireDecision(o);
+    return {allow: f.allow, mode, why: f.why, simulated: !!f.simulated};
+  }
+  const edgeModes = ["signal", "scalp", "hold", "trend", "late"];
+  if (edgeModes.includes(mode) && !o.underdog &&
+      (o.edgeC == null || o.edgeC < (o.minEdge || 3)))
+    return block("best edge " + (o.edgeC == null ? "unknown"
+      : o.edgeC.toFixed(1) + "¢") + " under your " + (o.minEdge || 3) +
+      "¢ minimum");
+  if (mode === "late" && o.left > (o.lateSec || 150))
+    return block("late entry opens with " + (o.lateSec || 150) + "s left");
+  if (mode === "trend" && o.trendOk === false)
+    return block("waiting for BTC trend to agree");
+  if (o.left != null && o.left < 45 && mode !== "free")
+    return block("waiting for next window (min time left)");
+  let simulated = false;
+  if (!o.quoteOk) {
+    if (mode === "probe" && o.probeSimulated !== false) simulated = true;
+    else if (mode === "free" && o.always && o.left <= (o.deadlineLeft || 120))
+      simulated = true;
+    else if (o.allowSimulated) simulated = true;
+    else return block(o.quoteWhy ||
+      "no fresh Kalshi quote — Auto waits and retries every tick");
+  }
+  const maxWin = mode === "probe" ? 1 : (o.maxWin || 4);
+  if ((o.count || 0) >= maxWin)
+    return block(mode === "probe" ? "Probe already fired this window (1/window)"
+      : "max bets for this window reached");
+  if (o.maxOpen > 0 && (o.open || 0) >= o.maxOpen)
+    return block("Max open positions cap (" + o.open + "/" + o.maxOpen + ")");
+  if (o.cooldownLeft > 0 && !o.always)
+    return block("cooldown between bets (" + Math.ceil(o.cooldownLeft) + "s left)");
+  if (!(o.balance > 0)) return block("not enough paper balance");
+  if (o.exposureRoom != null && o.exposureRoom < 0.02)
+    return block("per-window exposure cap (8% of balance)");
+  return {allow: true, mode, simulated,
+    why: simulated ? mode + " firing SIMULATED paper (labeled, never mirror)"
+      : mode + " firing at fresh quote"};
+}
+/* lp-auto-audit-pure:end */
+
+function autoDiagNow(m, now) {
+  const BBT = m ? bestBet(m) : null;
+  const side = BBT ? BBT.side : "UP";
+  const qt = m ? quoteFor(side, m, now) : {source: "model", ageS: null};
+  const chkA = m ? lpFillCheck({realistic: realisticOn(), quote: qt,
+    left: m.left, auto: true, allowSimulated: !!ST.allowSimulatedFills})
+    : {ok: false, reason: "waiting for live price"};
+  const count = A.pos.filter(q => q.auto && q.close === S.close).length;
+  const open = A.pos.filter(q => q.status === "open").length;
+  const windowExposure = A.pos.filter(q => q.auto && q.close === S.close &&
+    q.status === "open").reduce((x, q) => x + (q.cost || 0) + (q.fee || 0), 0);
+  const probeSim = ST.autoMode === "probe" && ST.probeSimulated !== false &&
+    !ST.kDemo;
+  return lpAutoDiag({auto: !!ST.auto, mode: ST.autoMode || "signal",
+    quoteOk: chkA.ok || probeSim,
+    quoteWhy: chkA.ok ? null : probeSim
+      ? lpQuoteBlockerText({mode: kalshiMode(), source: qt.source,
+          ageS: qt.ageS, err: K.err || "", maintenance: !!K.maintenance,
+          resumeAt: K.resumeAt || null}) +
+        " · Probe will fire SIMULATED paper"
+      : lpQuoteBlockerText({mode: kalshiMode(), source: qt.source,
+          ageS: qt.ageS, err: K.err || chkA.reason,
+          maintenance: !!K.maintenance, resumeAt: K.resumeAt || null}),
+    quoteSource: qt.source, quoteAgeS: qt.ageS,
+    edgeC: BBT ? BBT.edgeAfterFees * 100 : null, minEdge: +ST.minEdge || 3,
+    count, maxWin: ST.autoMode === "probe" ? 1
+      : clamp(parseInt(ST.autoMax, 10) || 4, 1, 12),
+    open, maxOpen: ST.activeTradeLimitOn !== false ? (+ST.maxOpenPos || 0) : 0,
+    exposureRoom: Math.min(A.balance, Math.max(1.5, A.balance * 0.08)) -
+      windowExposure,
+    dailyLossOn: !!ST.dailyLossOn, dailyLossLimit: ST.dailyLossLimit,
+    todayPnl: sgn$(todayRealizedPnl()),
+    dailyLossBlock: ST.dailyLossOn && ST.dailyLossLimit > 0 &&
+      todayRealizedPnl() <= -Math.abs(ST.dailyLossLimit)
+      ? "daily loss limit reached" : "",
+    cooldownLeft: ST.tradeCooldownOn !== false && autoLastEntry &&
+      autoLastWindow === S.close
+      ? Math.max(0, (+ST.autoCooldown || 0) - (now - autoLastEntry)) : 0,
+    balance: A.balance, left: m ? m.left : null, mirror: !!ST.kDemo});
+}
+function autoDiagHtml() {
+  const m = model(nowS());
+  const d = autoDiagNow(m, nowS());
+  return '<div class="tsec">Why isn\'t Auto firing?</div>' +
+    '<div class="tiny"><b>' + escapeHtml(d.ready
+      ? "All checks pass — Auto should fire on next tick"
+      : "Blocked: " + d.blocked) + '</b>' +
+    (autoWhy ? ' · last: ' + escapeHtml(autoWhy) : "") + '</div>' +
+    d.rows.map(r => '<div class="trow"><span class="chip ' +
+      (r.state === "ok" ? "g" : "r") + '">' + escapeHtml(r.label) +
+      '</span><span>' + escapeHtml(r.detail) + '</span></div>').join("") +
+    '<div style="margin:8px 0;display:flex;gap:6px;flex-wrap:wrap">' +
+    '<button type="button" class="btn2" data-force-fire="1">Force Fire (paper override)</button>' +
+    '<span class="tiny">Ignores edge/timing/AI/quote (SIMULATED labeled). ' +
+    'Respects balance / max-open / daily-loss hard caps. Mirror ON refuses.</span></div>' +
+    autoLogHtml();
+}
+
+// Auto decision log: last decisions/blockers, deduped, persisted.
+const AUTO_LOG_KEY = "lp_auto_log_v1";
+let AUTO_LOG = (() => { try {
+  const j = JSON.parse(localStorage.getItem(AUTO_LOG_KEY) || "[]");
+  return Array.isArray(j) ? j.slice(-50) : []; } catch (e) { return []; } })();
+function lpAutoLog(decision, why, mode) {
+  const now = Math.round(nowS());
+  const last = AUTO_LOG[AUTO_LOG.length - 1];
+  if (last && last.why === why && last.decision === decision &&
+      now - last.at < 120) return;
+  AUTO_LOG.push({at: now, mode: mode || ST.autoMode || "signal",
+    decision, why: String(why || "").slice(0, 180)});
+  AUTO_LOG = AUTO_LOG.slice(-50);
+  try { localStorage.setItem(AUTO_LOG_KEY, JSON.stringify(AUTO_LOG)); } catch (e) {}
+}
+let autoLogLastWhy = "";
+setInterval(() => { try {
+  if (autoWhy && autoWhy !== autoLogLastWhy) {
+    autoLogLastWhy = autoWhy;
+    lpAutoLog(/firing|entered|bought/i.test(autoWhy) ? "fire" : "blocked",
+      autoWhy);
+  }
+} catch (e) {} }, 4000);
+window.__lpAutoLog = () => AUTO_LOG.slice();
+function autoLogHtml() {
+  if (!AUTO_LOG.length) return "";
+  return '<div class="tsec">Last Auto decisions</div>' +
+    AUTO_LOG.slice(-6).reverse().map(x =>
+      '<div class="trow"><span class="chip ' +
+      (x.decision === "fire" ? "g" : "a") + '">' + escapeHtml(x.mode) +
+      '</span><span>' + escapeHtml(x.why) + '</span><span class="r">' +
+      new Date(x.at * 1000).toLocaleTimeString([], {hour: "numeric",
+        minute: "2-digit", second: "2-digit"}) + '</span></div>').join("");
+}
+// Force Fire: user override, paper-only. Ignores edge/timing/AI/quote
+// (simulated labeled when no fresh quote). Respects balance, max-open
+// and daily-loss hard caps. Mirror ON refuses. Confirm-tap in UI.
+let forceFireArmAt = 0;
+function forceFirePaper() {
+  const now = nowS(), m = model(now);
+  if (!m) { toast("Force Fire: waiting for live price…"); return false; }
+  const bb = (() => { try { return bestBet(m); } catch (e) { return null; } })();
+  const side = bb ? bb.side : (m.p >= 0.5 ? "UP" : "DOWN");
+  const qt = quoteFor(side, m, now);
+  const chk = lpFillCheck({realistic: realisticOn(), quote: qt,
+    left: m.left, auto: true, allowSimulated: false});
+  const d = lpForceFireDecision({mirror: !!ST.kDemo, balance: A.balance,
+    open: A.pos.filter(q => q.status === "open").length,
+    maxOpen: ST.activeTradeLimitOn !== false ? (+ST.maxOpenPos || 0) : 0,
+    dailyLossOn: !!ST.dailyLossOn, dailyLossLimit: +ST.dailyLossLimit || 0,
+    todayPnl: todayRealizedPnl(), left: m.left, quoteOk: chk.ok});
+  if (!d.allow) { autoWhy = d.why; lpAutoLog("blocked", d.why, "force");
+    toast(d.why); return false; }
+  const before = A.pos.length;
+  bet(side, {auto: true, pw: side === "UP" ? m.p : 1 - m.p, pa: "neutral",
+    plan: "HOLD", amode: "force", forceFire: true,
+    forceSimulated: !!d.simulated,
+    stakeUsd: Math.min(parseFloat($("#stake").value) || 10, A.balance),
+    autoReason: "Force Fire override (paper)" +
+      (d.simulated ? " · SIMULATED no fresh quote" : " · fresh quote") +
+      " · ignores edge/timing/AI · hard caps respected"});
+  const landed = A.pos.length > before;
+  autoWhy = landed ? d.why + " · " + side : "Force Fire did not land — see toast";
+  lpAutoLog(landed ? "fire" : "blocked", autoWhy, "force");
+  if (landed) {
+    try {
+      EDGE_JOURNAL.push({at: Math.round(now), window: S.close,
+        system: "main-force", side, decision: "taken",
+        why: "Force Fire override (paper)" +
+          (d.simulated ? " SIMULATED" : ""),
+        ask: qt.ask, bid: qt.bid, quoteSource: qt.source,
+        quoteAgeS: qt.ageS != null ? Math.round(qt.ageS) : null,
+        pw: +(side === "UP" ? m.p : 1 - m.p).toFixed(3),
+        edgeC: bb ? +(bb.edgeAfterFees * 100).toFixed(1) : 0,
+        feeC: +(7 * (qt.ask / 100) * (1 - qt.ask / 100)).toFixed(2),
+        slipC: lpSlipC(ST.slipC, m.left), left: Math.round(m.left),
+        minEdge: +ST.minEdge || 3, graded: false,
+        grade: "F", exitLabel: "FORCE"});
+      edgeJournalSave();
+    } catch (e) {}
+  }
+  return landed;
+}
+window.__lpForceFire = forceFirePaper;
+document.addEventListener("click", (e) => {
+  const b = e.target.closest && e.target.closest("[data-force-fire]");
+  if (!b) return;
+  const nowMs = Date.now();
+  if (nowMs - forceFireArmAt > 5000) {
+    forceFireArmAt = nowMs;
+    b.textContent = "Confirm Force Fire PAPER (override)?";
+    toast("Force Fire is paper-only override. Tap again to confirm.");
+    setTimeout(() => { try { b.textContent = "Force Fire (paper override)"; } catch (err) {} }, 5200);
+    return;
+  }
+  forceFireArmAt = 0;
+  b.textContent = "Force Fire (paper override)";
+  forceFirePaper();
+});
 function autoTrade(m, now) {
   const ap0 = alwaysPaperState();
   const apPending0 = ap0.active && ap0.remaining > 0 && !ST.kDemo && !ap0.kill;
@@ -7102,16 +10002,31 @@ function autoTrade(m, now) {
       entered: ap0.entered, enteredSide: ap0.enteredSide, left: m.left}).status;
   }
   try { runExitManager(m, now); } catch (e) { logErr("exit-manager", e); }
-  if (!ST.auto) { autoAlwaysStatus = ""; return; }
+  if (!ST.auto) { autoAlwaysStatus = ""; autoWhy = "Auto OFF — turn Auto on (Force Fire paper override still available)"; return; }
   if (!TELL || TELL.close !== S.close) {
-    if (ap0.active) { autoAlwaysStatus = "Always-trade: waiting for live signals — retries every tick"; autoWhy = autoAlwaysStatus; }
+    autoWhy = ap0.active
+      ? "Always-trade: waiting for live signals — retries every tick"
+      : "waiting for live signals for this window — retries every tick";
+    if (ap0.active) autoAlwaysStatus = autoWhy;
     return;
   }
   // Stale tick / required-Kalshi normally fail closed. A pending guaranteed
   // PAPER entry still retries and, at the deadline, fills SIMULATED at the
   // model price (tagged, excluded) — never real money.
-  if (now - S.lastTickAt > 8 && !apPending0) return;
-  if (kalshiRequired() && !kFresh(now) && !apPending0) return;
+  if (now - S.lastTickAt > 8 && !apPending0 &&
+      !(ST.autoMode === "probe" && ST.probeSimulated !== false && !ST.kDemo)) {
+    autoWhy = "Coinbase price stale " +
+      Math.round(now - S.lastTickAt) + "s — Auto waits, retries every tick";
+    return;
+  }
+  if (kalshiRequired() && !kFresh(now) && !apPending0 &&
+      !(ST.autoMode === "probe" && ST.probeSimulated !== false && !ST.kDemo)) {
+    autoWhy = lpQuoteBlockerText({mode: "required", source: "model",
+      ageS: K.at ? now - K.at : null, err: K.err || "",
+      maintenance: !!K.maintenance, resumeAt: K.resumeAt || null}) +
+      " · Kalshi set to Required";
+    return;
+  }
   // Run AI prediction if enabled and not already querying
   if (PROF.aiOn && PROF.aiEndpoint && !AI.busy && S.close != null) {
     try { maybeAutoAskAI(now); } catch (_) {}
@@ -7129,7 +10044,7 @@ function autoTrade(m, now) {
   }
   if (autoLastWindow !== S.close) { autoLastWindow = S.close; autoLastEntry = 0; autoGoSince = 0; AUTO_TAPE.UP.length = 0; AUTO_TAPE.DOWN.length = 0; }
   if (autoStopWindow === S.close && !apPending0) { autoWhy = "stopped out — waiting for next window"; return; }
-  const late = mode === "late", free = mode === "free";
+  const late = mode === "late", free = mode === "free", probe = mode === "probe";
   // keep both sides' ask history running so the dip filter always has real data
   for (const sd of ["UP", "DOWN"]) { const a0 = askC(sd, m); if (a0 != null) { const tp = AUTO_TAPE[sd]; tp.push({t: now, c: a0}); while (tp.length && now - tp[0].t > 90) tp.shift(); } }
   autoWhy = "";
@@ -7142,17 +10057,25 @@ function autoTrade(m, now) {
   // enter even when the favorite verdict is WAIT / min-win would block.
   const UD = !free && ST.autoUnderdog ? underdogCandidate(m, now) : null;
   const udEntry = !!(UD && UD.allow);
-  if (!free && !udEntry && (!BBT || BBT.verdict !== "GO")) { autoGoSince = 0;
+  if (!free && !probe && !udEntry && (!BBT || BBT.verdict !== "GO")) { autoGoSince = 0;
     autoWhy = (UD && UD.state ? UD.why + " · " : "") + (BBT ? "best edge " + (BBT.edgeAfterFees * 100).toFixed(1) + "¢ is under your " + ST.minEdge + "¢ minimum" : "waiting for prices"); return; }
   // Underdog ON also raises the bar for in-band BBT picks: no cheap entry
   // under the underdog min edge just because it cleared the normal bar.
-  if (!free && ST.autoUnderdog && BBT && BBT.ask >= (+ST.udLo || 30) && BBT.ask <= (+ST.udHi || 45) &&
+  if (!free && !probe && ST.autoUnderdog && BBT && BBT.ask >= (+ST.udLo || 30) && BBT.ask <= (+ST.udHi || 45) &&
       !udEntry && BBT.edgeAfterFees * 100 < (+ST.udMinEdge || 6)) {
     autoWhy = "underdog " + BBT.side + " " + BBT.ask + "¢ edge " + (BBT.edgeAfterFees * 100).toFixed(1) +
       "¢ under your " + (+ST.udMinEdge || 6) + "¢ underdog minimum"; return; }
-  if (!free && !autoGoSince) autoGoSince = now;
+  if (!free && !probe && !autoGoSince) autoGoSince = now;
   let timing = {allow: true, probe: false, stakeFrac: 1, why: ""};
-  if (!free) {
+  if (probe) {
+    const pd = lpAutoProbeDecision({auto: !!ST.auto, mode,
+      mirror: !!ST.kDemo,
+      probeCount: A.pos.filter(q => q.auto && q.probeMode &&
+        q.close === S.close).length,
+      risk: riskBlock, left: m.left, quoteOk: true,
+      balance: A.balance, need: 0.02});
+    if (!pd.allow) { autoWhy = pd.why; return; }
+  } else if (!free) {
     timing = udEntry ? {allow: true, probe: false, stakeFrac: UD.stakeFrac, why: UD.why}
       : lpEntryTiming({timing: ST.autoTiming || "balanced", left: m.left,
       edgeC: BBT.edgeAfterFees * 100, minEdge: +ST.minEdge || 3,
@@ -7170,13 +10093,13 @@ function autoTrade(m, now) {
     if (apPending0) autoAlwaysStatus = autoWhy;
     return;
   }
-  const pick = free ? (ST.freeSide === "best" && BBT ? BBT.side : ST.freeSide === "random" ? (Math.random() < 0.5 ? "UP" : "DOWN") : (m.p >= 0.5 ? "UP" : "DOWN")) : udEntry ? UD.side : BBT.side;
+  const pick = probe ? (BBT ? BBT.side : (m.p >= 0.5 ? "UP" : "DOWN")) : free ? (ST.freeSide === "best" && BBT ? BBT.side : ST.freeSide === "random" ? (Math.random() < 0.5 ? "UP" : "DOWN") : (m.p >= 0.5 ? "UP" : "DOWN")) : udEntry ? UD.side : BBT.side;
   // v68: freeSide change mid-window repicks immediately (was cached all window).
   if (free && (autoFreePick.close !== S.close || autoFreePick.mode !== (ST.freeSide || "lean")))
     autoFreePick = {close: S.close, side: pick, mode: ST.freeSide || "lean"};
   const side = free ? autoFreePick.side : pick, ask = askC(side, m);
   const isUnderdog = udEntry && side === UD.side;
-  if (!free && ST.autoUnderdog && !isUnderdog && ask != null && ask >= (+ST.udLo || 30) && ask <= (+ST.udHi || 45) && UD) {
+  if (!free && !probe && ST.autoUnderdog && !isUnderdog && ask != null && ask >= (+ST.udLo || 30) && ask <= (+ST.udHi || 45) && UD) {
     autoWhy = UD.why; return; } // caps/late/guard block cheap entries too
   if (ask == null) { autoWhy = "waiting for a " + side + " price"; return; }
   // AI gate runs only after model edge/filters approved this side; it can
@@ -7187,7 +10110,7 @@ function autoTrade(m, now) {
   // v68: bypass applies to every always-paper entry up to max/window,
   // not just the first (that was the one-bet bug).
   const apPending = apNow.active && apNow.remaining > 0 && !ST.kDemo && !apNow.kill;
-  if (apPending && !aiGate.allow) {
+  if ((apPending || probe) && !aiGate.allow) {
     // v67 root-cause fix: AI veto/confirm/required must not silently stop
     // paper free-fire when Always-trade is on. Record the bypass plainly.
     aiGate = Object.assign({}, aiGate, {allow: true, bypassed: true,
@@ -7195,7 +10118,7 @@ function autoTrade(m, now) {
   }
   if (!aiGate.allow) { autoWhy = aiGate.reason; return; }
   const tape = AUTO_TAPE[side], recentHigh = tape.length ? Math.max(...tape.map(x => x.c)) : ask, dip = recentHigh - ask;
-  if (!free) {
+  if (!free && !probe) {
     const dipNeeded = Math.max(0, +ST.autoDip || 0);
     if (!isUnderdog && !((ST.autoTiming === "early") || late || dipNeeded === 0 || dip >= dipNeeded || now - autoGoSince >= (+ST.autoDipWait || 45))) { autoWhy = "GO " + side + " · waiting for a " + dipNeeded + "¢ dip (now " + dip.toFixed(0) + "¢)"; return; }
     if (!isUnderdog && sideGuard(side, m)) { autoWhy = "GO " + side + " blocked: BTC is clearly on the other side of the strike"; return; }
@@ -7205,7 +10128,7 @@ function autoTrade(m, now) {
     if (!isUnderdog && (+ST.autoMinPw || 0) > 0 && BBT && BBT.calibratedWinProb * 100 < ST.autoMinPw) { autoWhy = "win chance under your " + ST.autoMinPw + "% minimum"; return; }
   }
   const count = A.pos.filter(q => q.auto && q.close === S.close).length;
-  const maxWin = clamp(parseInt(ST.autoMax, 10) || 4, 1, 12);
+  const maxWin = probe ? 1 : clamp(parseInt(ST.autoMax, 10) || 4, 1, 12);
   const openN = A.pos.filter(q => q.status === "open").length;
   const apDec = (extra) => lpAlwaysPaperPlan(Object.assign({
     count, max: maxWin, open: openN, mirror: !!ST.kDemo, kill: apNow.kill,
@@ -7233,14 +10156,24 @@ function autoTrade(m, now) {
   const chkA = lpFillCheck({realistic: realisticOn(), quote: qtA, left: m.left, auto: true, allowSimulated: !!ST.allowSimulatedFills});
   let forceSimulated = false;
   if (!chkA.ok) {
-    if (apPending) {
+    if (probe && ST.probeSimulated !== false && !ST.kDemo) {
+      forceSimulated = true;
+      autoWhy = lpQuoteBlockerText({mode: kalshiMode(), source: qtA.source,
+        ageS: qtA.ageS, err: K.err || "", maintenance: !!K.maintenance,
+        resumeAt: K.resumeAt || null}) +
+        " · Probe firing SIMULATED paper";
+    } else if (apPending) {
       const d = apDec({quoteOk: false});
       autoAlwaysStatus = d.status; autoWhy = d.status;
       if (!d.allow) return; // retry next tick; simulated at deadline
       forceSimulated = !!d.simulated;
-    } else { autoWhy = chkA.reason; return; }
+    } else { autoWhy = chkA.reason + " · " +
+      lpQuoteBlockerText({mode: kalshiMode(), source: qtA.source,
+        ageS: qtA.ageS, err: K.err || "", maintenance: !!K.maintenance,
+        resumeAt: K.resumeAt || null}); return; }
   }
   let stake = (+ST.autoStakePct > 0 ? Math.max(1, A.balance * ST.autoStakePct / 100) : (parseFloat($("#stake").value) || 10)) * (timing.stakeFrac || 1);
+  if (probe) stake = Math.min(stake, 1.05); // 1 tiny contract, caps below still apply
   const windowExposure = A.pos.filter(q => q.auto && q.close === S.close && q.status === "open").reduce((s, q) => s + (q.cost || 0) + (q.fee || 0), 0);
   const exposureRoom = Math.min(A.balance, Math.max(1.5, A.balance * 0.08)) - windowExposure;
   if (apPending) {
@@ -7277,9 +10210,9 @@ function autoTrade(m, now) {
   }
   autoLastEntry = now;
   const pwRaw = side === "UP" ? m.p : 1 - m.p;
-  bet(side, {auto: true, pw: pwRaw, pa: TELL.patDir === side ? "agree" : "neutral", plan: isUnderdog ? "HOLD" : mode === "scalp" ? "SCALP" : mode === "signal" && BBT ? BBT.plan : "HOLD", amode: mode, dip, recentHigh, underdog: isUnderdog, udAsk: isUnderdog ? UD.ask : null, udEdgeC: isUnderdog ? +UD.edgeC.toFixed(1) : null, autoReason: (apPending ? (count === 0 ? "always-paper guaranteed entry" : "always-paper additional entry " + (count + 1) + "/" + maxWin) + (forceSimulated ? " · SIMULATED by deadline (no fresh quote)" : " · realistic fill") : free ? "free-fire" : isUnderdog ? "underdog " + UD.ask + "¢ · model " + Math.round(UD.pw * 100) + "% · edge " + UD.edgeC.toFixed(1) + "¢ ≥ " + (+ST.udMinEdge || 6) + "¢" : "edge " + (BBT.edgeAfterFees * 100).toFixed(1) + "¢ ≥ " + ST.minEdge + "¢") + " · " + aiGate.reason, aiState: aiGate.state, aiCall: aiGate.aiCall, aiConf: aiGate.aiConf, stakeFrac: timing.stakeFrac || 1, probe: !!timing.probe, timingWhy: timing.why,
+  bet(side, {auto: true, pw: pwRaw, pa: TELL.patDir === side ? "agree" : "neutral", plan: isUnderdog ? "HOLD" : mode === "scalp" ? "SCALP" : mode === "signal" && BBT ? BBT.plan : "HOLD", amode: mode, dip, recentHigh, underdog: isUnderdog, udAsk: isUnderdog ? UD.ask : null, udEdgeC: isUnderdog ? +UD.edgeC.toFixed(1) : null, autoReason: (probe ? "probe tiny paper contract (learn pipeline)" + (forceSimulated ? " · SIMULATED no fresh quote" : "") : apPending ? (count === 0 ? "always-paper guaranteed entry" : "always-paper additional entry " + (count + 1) + "/" + maxWin) + (forceSimulated ? " · SIMULATED by deadline (no fresh quote)" : " · realistic fill") : free ? "free-fire" : isUnderdog ? "underdog " + UD.ask + "¢ · model " + Math.round(UD.pw * 100) + "% · edge " + UD.edgeC.toFixed(1) + "¢ ≥ " + (+ST.udMinEdge || 6) + "¢" : "edge " + (BBT.edgeAfterFees * 100).toFixed(1) + "¢ ≥ " + ST.minEdge + "¢") + " · " + aiGate.reason, aiState: aiGate.state, aiCall: aiGate.aiCall, aiConf: aiGate.aiConf, stakeFrac: timing.stakeFrac || 1, probe: !!timing.probe, timingWhy: timing.why,
     alwaysPaper: !!apPending, alwaysPaperKind: apPending ? (count === 0 ? "guaranteed" : "additional") : null,
-    forceSimulated, stakeUsd: stake,
+    forceSimulated, stakeUsd: stake, probeMode: !!probe,
     aiBypassed: !!aiGate.bypassed});
   if (apPending) {
     const after = alwaysPaperState();
@@ -7320,6 +10253,10 @@ document.addEventListener("click", (e) => {
       if (!ST.alwaysPaperExplicit) ST.alwaysPaperTrade = true;
       autoJournalWrite("turned on by you");
       done("Auto trader ON · paper free-fire" + (ST.alwaysPaperTrade ? " · Always trade on paper ON" : ""));
+    } else if (val === "probe") {
+      if (ST.kDemo) return toast("Probe is paper-only — turn mirror/REAL MONEY off first");
+      ST.auto = true; ST.autoMode = "probe"; autoJournalWrite("turned on by you");
+      done("Probe ON · 1 tiny paper contract/window · caps still apply");
     } else { ST.auto = true; ST.autoMode = "signal"; autoJournalWrite("turned on by you"); done("Auto trader ON · signal picks"); }
   } else if (act === "exitpreset") {
     ST.exitPreset = val; ST.exitPresetExplicit = true;
@@ -7374,8 +10311,10 @@ function autoControlsHtml(au) {
 const segBtn = (act, val, label, on) => '<button type="button" class="at-seg-b' + (on ? " on" : "") + '" data-auto-act="' + act + '" data-auto-val="' + val + '" aria-pressed="' + !!on + '">' + label + '</button>';
 const modeSeg = '<div class="at-seg" role="group" aria-label="Auto trader mode">' +
   segBtn("mode", "off", "Off", !ST.auto) +
-  segBtn("mode", "signal", "Signal picks", ST.auto && ST.autoMode !== "free") +
-  segBtn("mode", "free", "Free-fire", ST.auto && ST.autoMode === "free") + '</div>';
+  segBtn("mode", "signal", "Signal picks", ST.auto && ST.autoMode !== "free" && ST.autoMode !== "probe") +
+  segBtn("mode", "probe", "Probe", ST.auto && ST.autoMode === "probe") +
+  segBtn("mode", "free", "Free-fire", ST.auto && ST.autoMode === "free") + '</div>' +
+  lpWhatIsThis('<div class="tiny">Probe: paper-only, exactly 1 tiny contract per window so you can see/learn the whole pipeline. Ignores edge/timing/AI; caps, daily loss, cooldown, quote and exposure gates still block, and diagnostics below name the blocker. Never real money.</div>');
 const alwaysSeg = '<div class="at-row"><span class="at-lbl">Always trade on paper</span><div class="at-seg at-seg4" role="group" aria-label="Always trade on paper">' +
   segBtn("always", "off", "Off", !ST.alwaysPaperTrade) +
   segBtn("always", "on", "On", !!ST.alwaysPaperTrade) + '</div></div>' +
@@ -7439,7 +10378,7 @@ const statusLines = '<div class="at-status">' + escapeHtml(autoAiStatusText()) +
   (autoLastDecision ? '<br>Last decision: ' + escapeHtml(autoLastDecision.reason) : "") + '</div>';
   return {
     quick: '<div class="at-quick-lbl">Auto Trader settings</div>' + modeSeg + alwaysSeg + exitSeg + aiSeg,
-    more: timingSeg + udSeg + steps + presetChips + statusLines
+    more: autoDiagHtml() + timingSeg + udSeg + steps + presetChips + statusLines
   };
 }
 function renderAuto(now) {
@@ -7475,7 +10414,7 @@ function renderAuto(now) {
     else if (TELL.b && TELL.b.v === "GO") autoSub = "On · GO signal — checking entry conditions";
     else autoSub = "On · watching for a GO signal";
   }
-  if (ST.auto) autoSub += " · " + ({signal: "signal pick", scalp: "scalp", hold: "hold to close", trend: "trend follow", late: "late entry", free: "paper free-fire"}[ST.autoMode || "signal"] || "");
+  if (ST.auto) autoSub += " · " + ({signal: "signal pick", scalp: "scalp", hold: "hold to close", trend: "trend follow", late: "late entry", free: "paper free-fire", probe: "probe tiny paper"}[ST.autoMode || "signal"] || "");
   $("#autoSub").textContent = autoSub;
   const ctl = autoControlsHtml(au);
   const quickEl = $("#autoQuick");
@@ -7493,6 +10432,7 @@ function renderAuto(now) {
   const rows = grp("▲ UP", (q) => q.side === "UP") + grp("▼ DOWN", (q) => q.side === "DOWN") + grp("Patterns agreed", (q) => q.pa === "agree") + grp("Patterns neutral", (q) => q.pa === "neutral") + grp("Hold plan", (q) => q.plan === "HOLD") + grp("Scalp plan", (q) => q.plan === "SCALP") + grp("Mode: hold", (q) => q.amode === "hold") + grp("Mode: trend", (q) => q.amode === "trend") + grp("Mode: late", (q) => q.amode === "late") + grp("Stop rule hit", (q) => ["stop", "trail", "reversal"].includes(q.exitWhy)) + grp("Always-paper entries", (q) => q.alwaysPaper) + grp("Underdog entries", (q) => q.underdog) + grp("Favorite entries", (q) => !q.underdog);
   if (rows) html += '<div class="tsec">What is working</div><div>' + rows + '</div>';
   if (ST.autoTape !== false && au.length) html += '<div class="tsec">Auto tape</div><div>' + au.slice(-6).reverse().map((q) => '<div class="trow"><span class="chip ' + (q.side === "UP" ? "g" : "r") + '">' + q.side + '</span><span>' + q.n + ' @ ' + q.c + '¢ · ' + q.status + (q.exitWhy ? " (" + q.exitWhy + ")" : "") + (q.autoReason ? '<br><small>' + escapeHtml(q.autoReason) + '</small>' : "") + '</span><span class="r ' + (q.pnl == null ? "" : q.pnl >= 0 ? "win" : "lose") + '">' + (q.pnl == null ? "open" : sgn$(q.pnl)) + '</span></div>').join("") + '</div>';
+  try { html += edgeJournalHtml(); } catch (e) {}
   html += '<div class="tiny" style="margin-top:10px">Runs only while this page is open.</div>';
   box.innerHTML = html;
 }
@@ -7558,6 +10498,16 @@ function renderBoard(now) {
       '<div class="sbar"><i style="width:' + (hp == null ? 0 : clamp(hp, 0, 100)) + '%;background:' + barC + '"></i><u></u></div>' +
       '<div class="sd"><span class="chip">' + (r.n ? "Past " + hp.toFixed(0) + "% · " + r.hits + "/" + r.n : "No past cases") + '</span>' + (r.n ? '<span class="chip g">▲ ' + r.hu + '/' + r.nu + '</span><span class="chip r">▼ ' + r.hd + '/' + r.nd + '</span>' + (r.rn ? '<span class="chip">last ' + r.rn + ': ' + r.rh + '/' + r.rn + '</span>' : '') : '') + '<span class="chip ' + (r.lw + r.ll ? (r.lw >= r.ll ? "g" : "r") : "") + '">' + (r.lw + r.ll ? "Live " + r.lw + "W–" + r.ll + "L" : "Live: waiting") + '</span></div></div>';
   });
+  try {
+    const dnaSt = dnaStatus();
+    const adj = lpDnaPatternAdjust(dnaSt.predUp, R.pUp * 100, R.active);
+    html += '<div class="tiny" style="margin-top:6px"><b>DNA context:</b> ' +
+      (dnaSt.predUp == null ? "DNA collecting"
+        : "DNA " + Math.round(dnaSt.predUp) + "% UP · stability " +
+          (dnaSt.stability == null ? "—" : dnaSt.stability + "%") +
+          " · pattern-adjusted " + adj.adjPredUp + "% UP · " +
+          escapeHtml(adj.label)) + ' · shadow</div>';
+  } catch (e) {}
   box.innerHTML = html + '</div>';
 }
 
@@ -7672,11 +10622,27 @@ function done(q, win, final, src) {
 // ---------- settlement of finished windows ----------
 // Official Kalshi result when the bet was placed on a real Kalshi market; otherwise the average
 // of the last 60 s of Coinbase ticks (or the closing 1-min candle) against the strike.
+function recordedFinalPx(close) {
+  // Recorded saved window is settlement evidence after resume/rollover
+  // when live ticks/candles for that window are gone.
+  try {
+    const row = typeof wh2Row === "function" ? wh2Row(close) : null;
+    if (!row) return null;
+    if (+row.settle_avg > 0) return {px: +row.settle_avg, src: "recorded-settlement"};
+    if (+row.end > 0) return {px: +row.end, src: "recorded-close"};
+    if (Array.isArray(row.path)) {
+      for (let i = row.path.length - 1; i >= 0; i--)
+        if (+row.path[i] > 0) return {px: +row.path[i], src: "recorded-path"};
+    }
+  } catch (e) {}
+  return null;
+}
 function finalPx(close) {
   const w = S.ticks.filter(([t]) => t >= close - 60 && t <= close);
   if (w.length >= 3) return {px: avg(w.map((x) => x[1])), src: "avg"};
   const c = S.candles.find((x) => x[0] === close - 60);
-  return c ? {px: c[2], src: "candle"} : null;
+  if (c) return {px: c[2], src: "candle"};
+  return recordedFinalPx(close);
 }
 const resSeen = new Map(); let resLast = 0;
 async function kalshiResult(q) {
@@ -7701,6 +10667,8 @@ function voidBet(q) {
 }
 function settle(now) {
   for (const q of A.pos.slice()) {
+    if (q.close == null && q.t > 0)
+      q.close = (Math.floor(q.t / WINDOW) + 1) * WINDOW;
     if (q.close == null || now < q.close + 2) continue;
     const open = q.status === "open";
     // v78: bets graded early from Coinbase get regraded once Kalshi's
@@ -7730,11 +10698,25 @@ function settle(now) {
       loadHistCandle(q.close).then((ok) => { q._histDone = true; q._histOk = !!ok; if (!ok) { q._histReq = false; q._histDone = false; } dirty = true; });
     }
     const fin = finalPx(q.close);
+    const rec = recordedFinalPx(q.close);
+    const sweep = lpSettleSweepDecision({now, close: q.close,
+      kres: q.kres, ticker: q.ticker,
+      recordedPx: rec ? rec.px : null, finalPx: fin ? fin.px : null,
+      histDone: q._histDone, histTries: q._histTries});
+    if (open) {
+      q.settleState = sweep.action;
+      q.awaitingSince = q.awaitingSince || q.close;
+      q.settleLabel = sweep.label;
+    }
     let win = null, src = "";
     if (q.kres) { win = (q.kres === "yes") === (q.side === "UP"); src = "kalshi"; }
+    else if (sweep.action === "grade-recorded" && rec &&
+        q.strike != null) {
+      win = (rec.px >= q.strike) === (q.side === "UP"); src = rec.src;
+    }
     else if (fin && q.strike != null && (!q.ticker || now > q.close + 90)) { win = (fin.px >= q.strike) === (q.side === "UP"); src = fin.src; }
     if (win == null) {
-      if (open && now > q.close + 1800 && q._histDone && (q._histTries || 0) >= 3) voidBet(q);
+      if (open && sweep.action === "void") voidBet(q);
       continue;
     }
     if (open) done(q, win, fin ? fin.px : null, src);
@@ -7924,9 +10906,14 @@ function bet(side, opts) {
   const now = nowS(), m = model(now);
   if (!m) return toast("Waiting for live price…");
   if (m.left < 10) return toast("Window closing. Wait for the next one.");
-  if (kalshiRequired() && !kFresh(now)) return toast("Kalshi is set to Required — waiting for a fresh Kalshi quote.");
+  const paperSim = !!(opts && opts.forceSimulated &&
+    (opts.probeMode || opts.forceFire || opts.alwaysPaper));
+  if (kalshiRequired() && !kFresh(now) && !paperSim)
+    return toast("Kalshi is set to Required — waiting for a fresh Kalshi quote.");
   const block = checkRiskGuardrail();
-  if (block) return toast("Blocked: " + block);
+  if (block && !(opts && opts.forceFire &&
+      /Loss-streak cooldown/.test(block)))
+    return toast("Blocked: " + block);
   const stake = (opts && opts.stakeUsd > 0) ? opts.stakeUsd
     : ((opts && opts.auto && +ST.autoStakePct > 0) ? Math.max(1, A.balance * ST.autoStakePct / 100) : parseFloat($("#stake").value)) * (opts && opts.stakeFrac ? clamp(opts.stakeFrac, 0.1, 1) : 1);
   if (!(stake > 0)) return toast("Enter a stake above $0");
@@ -7939,11 +10926,15 @@ function bet(side, opts) {
       ageS: qt.ageS, source: "model"};
   }
   const ask = qt.ask, ov = parseInt($("#entry").value, 10);
+  // v84 Probe: exactly one tiny contract regardless of ask price.
+  let probeStake = stake;
+  if (opts && opts.probeMode)
+    probeStake = Math.min(stake, (ask + (realisticOn() ? lpSlipC(ST.slipC, m.left) : 0)) / 100 + 0.05);
   if (!(opts && opts.auto) && ov >= 1 && ov <= 99 && ov < ask) return toast("Entry limit below ask (" + ask + "¢). Order would not fill.");
   const realistic = realisticOn(), feeOn = realistic ? true : $("#fee").checked;
   const chk = lpFillCheck({realistic, quote: qt, left: m.left, auto: !!(opts && opts.auto), allowSimulated: !!ST.allowSimulatedFills || !!(opts && opts.forceSimulated)});
   if (!chk.ok) return toast("No fill: " + chk.reason);
-  const fill = lpEntryFill({stake, ask, slipC: ST.slipC, left: m.left,
+  const fill = lpEntryFill({stake: probeStake, ask, slipC: ST.slipC, left: m.left,
     realistic, feeOn, askSize: qt.source === "kalshi" ? qt.askSize : null});
   if (!fill.ok) return toast("No fill: " + fill.reason);
   const c = fill.price, n = fill.n, cost = fill.cost, fee = fill.fee;
@@ -7972,6 +10963,8 @@ function bet(side, opts) {
     if (opts.aiState) q.aiState = opts.aiState;
     if (opts.aiCall) { q.aiCall = opts.aiCall; q.aiConf = opts.aiConf; }
     if (opts.alwaysPaper) { q.alwaysPaper = true; q.paperOnly = true; q.alwaysPaperKind = opts.alwaysPaperKind || "guaranteed"; }
+    if (opts.probeMode) { q.probeMode = true; q.paperOnly = true; }
+    if (opts.forceFire) { q.forceFire = true; q.paperOnly = true; }
     if (opts.aiBypassed) q.aiBypassed = true;
   }
   A.pos.push(q); save(); dirty = true;
@@ -8004,9 +10997,16 @@ const hideToast = () => { const t = $("#toast"); if (t) t.classList.remove("show
 // ---------- UI Sync ----------
 let lastList = 0, lastAn = 0, lastTell = 0;
 function ui(now) {
+  const perfPlan = lpPerfNowPlan();
   const m = model(now);
-  try { renderMom(); } catch (e) { logErr("momentum", e); }
-  try { renderStakes(); } catch (e) { logErr("stakes", e); }
+  if (lpPerfDue(LP_PERF.last.mom, now, perfPlan.moduleMs)) {
+    LP_PERF.last.mom = now; lpPerfCount("momentum");
+    try { renderMom(); } catch (e) { logErr("momentum", e); }
+  }
+  if (dirty || lpPerfDue(LP_PERF.last.stakes, now, 1000)) {
+    LP_PERF.last.stakes = now;
+    try { renderStakes(); } catch (e) { logErr("stakes", e); }
+  }
   const age = now - S.lastTickAt;
   const live = S.wsOk && age < 5;
   $("#dot").style.background = live ? "var(--up)" : age < 8 ? "#f5a524" : "var(--dn)";
@@ -8028,7 +11028,8 @@ function ui(now) {
       price: S.price, cbAgeS: S.lastTickAt ? now - S.lastTickAt : null,
       cbErr: S.cbErr || DBG.wsErr || "", kalshiMode: kmode,
       kalshiAt: K.at || null, kalshiAgeS: K.at ? now - K.at : null,
-      kalshiErr: K.err || ""});
+      kalshiErr: K.err || "", kalshiMaintenance: !!K.maintenance,
+      kalshiResumeAt: K.resumeAt || null});
     const fb = $("#feedBanner");
     if (fb) { fb.hidden = !fs.show;
       if (fs.show) $("#feedBannerTxt").textContent = fs.text; }
@@ -8044,6 +11045,15 @@ function ui(now) {
   if (riskMsg) $("#riskBannerTxt").textContent = riskMsg;
   $("#riskOverrideBtn").hidden = !(riskMsg && riskMsg.indexOf("Loss-streak cooldown") === 0);
   $("#stWalletName").textContent = activeWallet.name;
+  // v83: header tiles live values (1s throttle; runs even with no model
+  // so tiles never sit on dashes while price/strike render).
+  if (lpPerfDue(LP_PERF.last.header, now, 1000)) {
+    LP_PERF.last.header = now;
+    try { lpHeaderTiles(); } catch (e) { logErr("header-tiles", e); }
+    // v83: 1s dynamic tick so spike velocity ring/trigger never waits
+    // on chart static-layer cache or module render cadence.
+    try { dynamicForecast(); } catch (e) {}
+  }
 
   if (!m) return;
   const diff = S.price - S.strike;
@@ -8075,9 +11085,11 @@ function ui(now) {
     kmode === "off" ? "Paper money only. Kalshi support is off; quotes are Coinbase/model estimates." :
     "Paper money only. Kalshi support is offline; Coinbase/model estimates keep the app running.";
   samplePaths(m, now);
+  if (lpPerfDue(LP_PERF.last.prediction, now, perfPlan.moduleMs)) {
+  LP_PERF.last.prediction = now; lpPerfCount("prediction");
   try {
     refreshWindowPrediction();
-    const pe = $("#predictionStatus"); if (pe) pe.innerHTML = predictionStatusHTML();
+    const pe = $("#predictionStatus"); if (pe) lpSetHtml(pe, predictionStatusHTML());
     const latestGraded = [...PRED_HIST].reverse().find((f) => f.res && f.res.candleErrs && f.res.candleErrs.some(Number.isFinite));
     const curErrs = latestGraded ? latestGraded.res.candleErrs : null;
     const wrong = wrongCandleCount(curErrs);
@@ -8099,7 +11111,12 @@ function ui(now) {
         "Learned per-minute correction (%): " + fixes + " · " + cal.totalWrong + " wrong candles across " + cal.n + " graded windows";
     }
   } catch(e) { logErr("forecast", e); }
+  }
   try { maybeAutoAskAI(now); } catch(e) {}
+  if (lpPerfDue(LP_PERF.last.coach, now, perfPlan.moduleMs) &&
+      (lpPerfModuleVisible("coachCard") || lpPerfModuleVisible("oracleCard"))) {
+  LP_PERF.last.coach = now; lpPerfCount("coach");
+  try { if (ST.showOracle !== false && lpPerfModuleVisible("oracleCard")) renderOracle(m, now); } catch (e) { logErr("oracle", e); }
   try {
     const coach = $("#tradeCoachText");
     if (coach) {
@@ -8117,32 +11134,68 @@ function ui(now) {
       } catch (e) {}
       const leanLab = '<span class="chip ' + (side === "UP" ? "g" : "r") + '">Model lean ' + side + ' ' + prob + '%</span>';
       const betLab = bb ? '<span class="chip ' + (bb.verdict === "GO" ? "g" : "a") + '">Best bet ' + bb.side + ' · ' + (bb.edgeAfterFees >= 0 ? "+" : "") + (bb.edgeAfterFees*100).toFixed(1) + '¢ · ' + bb.verdict + '</span>' : '<span class="chip a">Best bet —</span>';
-      coach.innerHTML = stale ? '<div class="tiny">Live BTC feed is stale. Auto entries are paused until fresh prices return.</div>' :
+      lpSetHtml(coach, stale ? '<div class="tiny">Live BTC feed is stale. Auto entries are paused until fresh prices return.</div>' :
         '<div class="tiles"><div class="tile"><span>Model lean</span><b style="color:' + (side === "UP" ? "var(--up)" : "var(--dn)") + '">' + side + ' ' + prob + '%</b></div>' +
         '<div class="tile"><span>Best bet</span><b>' + (bb ? bb.side + ' @ ' + bb.ask + '¢' : '—') + '</b></div>' +
         '<div class="tile"><span>Vs strike</span><b>' + (dist >= 0 ? "+" : "-") + fmt$(Math.abs(dist), 0) + '</b></div>' +
         '<div class="tile"><span>Time left</span><b>' + fmtLeft(m.left) + '</b></div></div>' +
         '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">' + leanLab + betLab + '</div>' +
         (patTxt ? '<div style="margin-top:6px"><span class="chip a">' + patTxt + '</span></div>' : "") +
-        '<div class="tiny" style="margin-top:6px">Break-even ' + (bb ? bb.breakEvenPct.toFixed(0) + '% · ' : '') + (bb ? (bb.verdict === "GO" ? "edge clears your " + ST.minEdge + "¢ minimum." : "edge is under your " + ST.minEdge + "¢ minimum — wait.") : "waiting for live odds.") + '</div>';
+        '<div class="tiny" style="margin-top:6px">Break-even ' + (bb ? bb.breakEvenPct.toFixed(0) + '% · ' : '') + (bb ? (bb.verdict === "GO" ? "edge clears your " + ST.minEdge + "¢ minimum." : "edge is under your " + ST.minEdge + "¢ minimum — wait.") : "waiting for live odds.") + '</div>');
     }
   } catch(e) {}
+  }
 
-  if (now - lastAn > 3) { lastAn = now; try { runAnalysis(m, now); } catch (e) { logErr("call-maker", e); } if (ST.showPat) { try { renderPatterns(now); } catch (e) { logErr("patterns", e); } } if (ST.showBoard) { try { renderBoard(now); } catch (e) { logErr("scoreboard", e); } } try { renderWhales(now); } catch (e) { logErr("whales", e); } if (ST.showForecaster !== false) { try { renderForecaster(now); } catch (e) { logErr("forecaster", e); } } try { renderAuto(now); } catch (e) { logErr("auto-card", e); } try { renderGraphEvents(now); } catch (e) { logErr("graph-events", e); } dirty = true; }
+  // v80 frame budget: heavy modules are staggered (max 1-2 per 250ms
+  // tick), skipped when collapsed/offscreen, and never all rebuilt in
+  // one frame. Auto card stays 1s because exits/status matter.
+  if (lpPerfDue(LP_PERF.last.auto, now, 1000) &&
+      (ST.auto || lpPerfModuleVisible("autoCard"))) {
+    LP_PERF.last.auto = now; lpPerfCount("auto");
+    try { renderAuto(now); } catch (e) { logErr("auto-card", e); }
+  }
+  const heavyTasks = [
+    ["call", "callCard", () => runAnalysis(m, now)],
+    ["patterns", "patCard", () => { if (ST.showPat) renderPatterns(now); }],
+    ["board", "boardCard", () => { if (ST.showBoard) renderBoard(now); }],
+    ["whales", "whaleCard", () => renderWhales(now)],
+    ["forecaster", "forecasterCard", () => {
+      if (ST.showForecaster !== false) renderForecaster(now); }],
+    ["events", "eventsCard", () => renderGraphEvents(now)],
+    ["settle", "settleCard", () => renderSettle(now)],
+    ["ctx", "ctxCard", () => renderCtx(now)],
+    ["dna", "dnaCard", () => renderDna(now)],
+    ["proof", "proofCard", () => renderProof(now)]];
+  let heavyRun = 0;
+  for (let k = 0; k < heavyTasks.length &&
+       heavyRun < perfPlan.maxHeavyPerTick; k++) {
+    const [name, cardId, fn] =
+      heavyTasks[(LP_PERF.heavyIdx + k) % heavyTasks.length];
+    if (!lpPerfDue(LP_PERF.last[name], now, perfPlan.heavyMs)) continue;
+    if (!lpPerfModuleVisible(cardId)) continue;
+    LP_PERF.last[name] = now; lpPerfCount(name); heavyRun++;
+    try { fn(); } catch (e) { logErr(name, e); }
+  }
+  LP_PERF.heavyIdx = (LP_PERF.heavyIdx + 1) % heavyTasks.length;
+  if (heavyRun) dirty = true;
 try { const _fcEl = $("#predictionStatus"); if (_fcEl) _fcEl.setAttribute("aria-live", "polite"); _fcEl.setAttribute("aria-atomic", "false"); } catch (e) {}
   try { udTrack(m, now); } catch (e) { logErr("underdog-track", e); }
-  try { settleTrack(m, now); renderSettle(now); } catch (e) { logErr("settle-track", e); }
-  try { ctxTrack(m, now); renderCtx(now); } catch (e) { logErr("ctx-track", e); }
+  try { edgeJournalTrack(m, now); } catch (e) { logErr("edge-journal", e); }
+  try { settleTrack(m, now); } catch (e) { logErr("settle-track", e); }
+  try { ctxTrack(m, now); } catch (e) { logErr("ctx-track", e); }
   try { dynCandleTrack(now); } catch (e) { logErr("dyn-candles", e); }
-  try { dnaTrack(m, now); renderDna(now); } catch (e) { logErr("dna-track", e); }
+  try { dnaTrack(m, now); } catch (e) { logErr("dna-track", e); }
   try { gfRender(m, now); } catch (e) { logErr("graph-focus", e); }
   if ((ST.showTell || ST.auto || A.pos.some(q => q.status === "open" && (q.auto || ST.exitManageManual))) && now - lastTell > 1) { lastTell = now; try { renderTeller(m, now); } catch (e) { logErr("teller", e); } try { autoTrade(m, now); } catch (e) { logErr("auto-trade", e); } }
   if (ST.auto && PROF.aiOn && PROF.aiEndpoint) { try { runAutoAI(now); } catch (_) {} }
   if (dirty || now - lastList > 1) {
-    renderLists();
+    lpPerfCount("lists"); renderLists();
     if (curView === "home") renderHome();
     if (curView === "plugins") { updatePluginFeedStatus(); renderAI(); }
     lastList = now; dirty = false;
+  }
+  if (ST.perfHud && lpPerfDue(LP_PERF.last.hud, now, 500)) {
+    LP_PERF.last.hud = now; lpPerfHudPaint();
   }
 }
 
@@ -8226,7 +11279,11 @@ function renderLists() {
       const bb = markC(q, mm), basis = q.cost + q.fee;
       if (bb != null) { const pn = sellPnl(q, bb); cls = pn >= 0 ? "win" : "lose"; right = sgn$(pn) + " (" + pc(pn / basis * 100) + ")"; q._val = q.n * bb / 100; q._bb = bb; }
       else { right = winning ? "winning" : "losing"; q._val = null; }
-      sub = "Target " + fmt$(q.strike) + " · " + (winning ? "winning" : "losing") + " · " + fmtLeft(Math.max(q.close - nowS(), 0)) + " left";
+      sub = "Target " + fmt$(q.strike) + " · " + (winning ? "winning" : "losing") + " · " +
+        (nowS() >= q.close
+          ? (q.settleLabel || ("awaiting settlement · " +
+              Math.floor((nowS() - q.close) / 60) + "m elapsed"))
+          : fmtLeft(Math.max(q.close - nowS(), 0)) + " left");
     } else {
       cls = q.status === "won" || (q.status === "sold" && q.pnl > 0) ? "win" : q.status === "lost" || (q.status === "sold" && q.pnl < 0) ? "lose" : "";
       right = q.status === "void" ? "void (refund)" : sgn$(q.pnl);
@@ -8242,7 +11299,11 @@ function renderLists() {
       if (q._val != null) { const v = document.createElement("div"); v.className = "valrow"; v.innerHTML = "<span>Value now " + fmt$(q._val) + " (" + q._bb + "¢)</span><span>Paid " + fmt$(q.cost + q.fee) + "</span>"; div.appendChild(v); }
       const b = markC(q, mm), x = document.createElement("div"), t = document.createElement("span");
       x.className = "tiny"; x.style.cssText = "grid-column:1/-1;display:flex;justify-content:space-between;align-items:center;gap:8px";
-      t.textContent = (b != null ? "Sell all " + q.n + " now → " + sgn$(sellPnl(q, b)) : "Awaiting result") + (q.goal != null ? " · scalp goal " + q.goal + "¢ = " + sgn$(q.sp) : "");
+      t.textContent = (b != null ? "Sell all " + q.n + " now → " + sgn$(sellPnl(q, b))
+        : nowS() >= q.close
+          ? (q.settleLabel || "awaiting settlement") +
+            " · grading from Kalshi/recorded close"
+          : "Awaiting result") + (q.goal != null ? " · scalp goal " + q.goal + "¢ = " + sgn$(q.sp) : "");
       x.appendChild(t);
       if (b != null) { const bt = document.createElement("button"); const cf = armed.id === q.id && nowS() - armed.t < 3; bt.className = "sellbtn" + (cf ? " cf" : ""); bt.dataset.sell = q.id; bt.textContent = cf ? "Confirm sell" : "Sell"; x.appendChild(bt); }
       div.appendChild(x);
@@ -8499,6 +11560,9 @@ $("#jList").addEventListener("change", (e) => {
 const MOD_DEFS = [
   {key: "showCalls", ico: "🎯", name: "Call Maker", desc: "Monte Carlo win chance estimates blended with Kalshi quotes and hold vs scalp EV."},
   {key: "showTell", ico: "🧭", name: "Entry & Exit Teller", desc: "Real-time GO / WAIT / STAY OUT entry verdicts and open-position exit alerts."},
+  {key: "showOracle", ico: "🧭", name: "Window Oracle", desc: "One-screen verdict: confluence 11 signals, supply/demand chop WAIT, pressure, scalp/hold exit plan, crew roles. Display/shadow only — never trades."},
+  {key: "showProof", ico: "✅", name: "Proof Center", desc: "Overnight recorder proof, morning report, calibration buckets, data quality/backup. Read-only — never trades."},
+  {key: "beginnerMode", ico: "🌱", name: "Beginner mode", desc: "Plain-English tiles, first-run guide, glossary, safe paper defaults. For learning — never real money by itself."},
   {key: "showCoach", ico: "📘", name: "Trade Coach", desc: "Plain-English explanation of the current window, edge, and suggested plan."},
   {key: "showAI", ico: "🧠", name: "AI Prediction Advisor", desc: "Optional OpenAI-compatible model call for UP/DOWN/WAIT with confidence."},
   {key: "auto", ico: "🤖", name: "Auto Trader", desc: "Paper-trades Teller signals on pullbacks with cooldowns, caps, and self-calibration.", special: true},
@@ -8543,6 +11607,7 @@ function bugReportText() {
   const lines = [
     "BTC 15m Paper Trader bug report",
     "Build: web " + LP_BUILD.web + " · cache " + LP_BUILD.cache + " · Android " + LP_BUILD.android,
+    "Runtime: " + lpRuntime().label + " · origin " + lpRuntime().origin + " · " + lpRuntime().note,
     "Generated: " + new Date().toISOString(),
     "URL: " + (location && location.href ? location.href : ""),
     "User agent: " + (navigator && navigator.userAgent ? navigator.userAgent : ""),
@@ -9120,7 +12185,7 @@ $("#accExportCsv").onclick = exportCsv;
 window.__lpExportWorkspaceBackup = () => {
   const safeProfile = Object.assign({}, PROF, {webhookUrl: "", webhookOn: false, aiApiKey: "", aiEndpoint: ""});
   const payload = {schemaVersion: SCHEMA_VERSION, exportedAt: new Date().toISOString(), profile: safeProfile, settings: ST, wallets: W, aiMemory: AI_MEM, localModel: (window.__lpLocalModel ? window.__lpLocalModel.exportData() : []),
-    learning: (window.__lpLearningExport ? window.__lpLearningExport() : null), dynamicForecast: {snaps: DYN.snaps.slice(-320), open: DYN.open, version: DYN.version}};
+    learning: (window.__lpLearningExport ? window.__lpLearningExport() : null), dynamicForecast: {snaps: DYN.snaps.slice(-320), open: DYN.open, version: DYN.version}, dynLedger: DYN_LEDGER.slice(-2000)};
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], {type: "application/json"})); a.download = "btc15-suite-backup.json"; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000); toast("Exported JSON backup");
 };
@@ -9208,6 +12273,15 @@ window.__lpImportWorkspaceObject = function (data) {
   if (Array.isArray(data.aiMemory)) { try { window.__lpAiMemoryImport(data.aiMemory); } catch (e) {} }
   if (Array.isArray(data.localModel) && window.__lpLocalModel) { try { window.__lpLocalModel.importData(data.localModel); } catch (e) {} }
   if (data.learning && window.__lpLearningImport) { try { window.__lpLearningImport(data.learning); } catch (e) {} }
+  if (Array.isArray(data.dynLedger)) {
+    const seenL = new Set(DYN_LEDGER.map(e =>
+      e.kind + ":" + e.targetOpen + ":" + e.v + ":" + e.at));
+    for (const e of data.dynLedger)
+      if (e && e.targetOpen && e.end > 0 &&
+          !seenL.has(e.kind + ":" + e.targetOpen + ":" + e.v + ":" + e.at))
+        DYN_LEDGER.push(e);
+    DYN_LEDGER = DYN_LEDGER.slice(-2000); dynLedgerSave();
+  }
   if (data.dynamicForecast && Array.isArray(data.dynamicForecast.snaps)) {
     const seen = new Set(DYN.snaps.map(x => x.open + ":" + x.v));
     for (const x of data.dynamicForecast.snaps)
@@ -9342,11 +12416,26 @@ function drawArrow(g, AR, X, Y, now, L, T, PW, PH, upCol, dnCol) {
   if (ST.arrowLabel) drawChartLabel(g, "Momentum arrow " + (upD ? "UP" : "DOWN") + " · strength " + Math.min(99, Math.round(conf * 100)) + "% (not win chance)", xEnd - 210, y1 - hs * 1.6 - 18, CC("arrowFontColor", c), L, PW, 30);
   g.restore();
 }
-const chartLabelMode = () => ST.chartLabels === "off" ? "off" : ST.chartLabels === "minimal" ? "minimal" : "full";
+const chartLabelMode = () => ST.chartLabels === "off" ? "off" : ST.chartLabels === "balanced" ? "balanced" : ST.chartLabels === "full" ? "full" : "simple";
 /* lp-label-pure:start — extracted verbatim by synthetic tests */
 // Collision avoidance for chart labels: place by priority, clamp inside
 // plot, stagger vertically in 18px steps until no overlap; low-priority
 // labels hide when no slot fits instead of jumbling over important ones.
+// v82 label density: Simple = max 6 high-priority labels (strike, dynamic
+// end, pred end, local end, invalidated chip, largest gap). Balanced adds
+// mid-priority context. Full = perf budget, everything.
+function lpLabelDensityPlan(mode, perfBudget) {
+  if (mode === "off") return {max: 0, minPri: 999};
+  if (mode === "balanced") return {max: 10, minPri: 40};
+  if (mode === "full") return {max: perfBudget || 14, minPri: 0};
+  return {max: 6, minPri: 65};
+}
+function lpLargestGapBreak(breaks) {
+  let best = null;
+  for (const b of breaks || [])
+    if (b && b.kind === "gap" && (!best || (b.dt || 0) > (best.dt || 0))) best = b;
+  return best;
+}
 function lpPlaceLabels(labels, bounds) {
   const placed = [];
   const overlapArea = (a, b) => {
@@ -9360,7 +12449,8 @@ function lpPlaceLabels(labels, bounds) {
     const x = Math.max(bounds.x + 2, Math.min(lb.x, bounds.x + bounds.w - w - 2));
     const y0 = Math.max(bounds.y + 2, Math.min(lb.y, bounds.y + bounds.h - h - 2));
     let best = null, bestOverlap = Infinity;
-    for (let step = 0; step <= 24; step++) {
+    const maxStep = Math.max(12, Math.ceil(bounds.h / 9));
+    for (let step = 0; step <= maxStep; step++) {
       const dy = step === 0 ? 0 : Math.ceil(step / 2) * 18 * (step % 2 ? -1 : 1);
       const y = y0 + dy;
       if (y < bounds.y + 2 || y + h > bounds.y + bounds.h - 2) continue;
@@ -9369,7 +12459,9 @@ function lpPlaceLabels(labels, bounds) {
       if (ov === 0) { best = box; bestOverlap = 0; break; }
       if (ov < bestOverlap) { bestOverlap = ov; best = box; }
     }
-    if (!best || (bestOverlap > 0 && (lb.pri || 0) < 50)) {
+    // Right-edge lanes: a label that cannot find a zero-overlap lane hides
+    // rather than painting over another label (any priority).
+    if (!best || bestOverlap > 0) {
       placed.push(Object.assign({}, lb, {x, y: y0, w, h, visible: false}));
     } else {
       placed.push(Object.assign({}, lb, best, {visible: true}));
@@ -9399,15 +12491,32 @@ function drawChartLabel(g, text, x, y, color, L, PW, pri) {
   g.fillStyle = color; g.fillText(text, left + 5, y + 3);
   g.restore();
 }
+const LP_LABEL_MEASURE = new Map();
+function lpMeasureLabel(g, text) {
+  let w = LP_LABEL_MEASURE.get(text);
+  if (w == null) {
+    w = g.measureText(text).width + 10;
+    if (LP_LABEL_MEASURE.size > 500) LP_LABEL_MEASURE.clear();
+    LP_LABEL_MEASURE.set(text, w);
+  }
+  return w;
+}
 function flushChartLabels(g) {
   if (!chartLabelQueue || !chartLabelBounds) return;
-  const labels = chartLabelQueue, bounds = chartLabelBounds;
+  let labels = chartLabelQueue; const bounds = chartLabelBounds;
+  const plan = lpLabelDensityPlan(chartLabelMode(),
+    (LP_PERF.plan && LP_PERF.plan.labelBudget) || 14);
+  labels = labels.filter(lb => (lb.pri || 0) >= plan.minPri);
+  if (labels.length > plan.max)
+    labels = labels.map((lb, i) => [lb, i])
+      .sort((a, b) => (b[0].pri || 0) - (a[0].pri || 0) || a[1] - b[1])
+      .slice(0, plan.max).map(x => x[0]);
   chartLabelQueue = null; chartLabelBounds = null;
   if (chartLabelMode() === "off" || !labels.length) return;
   g.save();
   g.beginPath(); g.rect(bounds.x, bounds.y, bounds.w, bounds.h); g.clip();
   g.font = "bold 10px system-ui"; g.textAlign = "left"; g.textBaseline = "top";
-  for (const lb of labels) lb.w = g.measureText(lb.text).width + 10, lb.h = 16;
+  for (const lb of labels) lb.w = lpMeasureLabel(g, lb.text), lb.h = 16;
   for (const lb of lpPlaceLabels(labels, bounds)) {
     if (!lb.visible) continue;
     g.fillStyle = "rgba(11,15,20,.82)"; g.fillRect(lb.x, lb.y, lb.w, 16);
@@ -9419,6 +12528,7 @@ function flushChartLabels(g) {
 // Price/forecast curves only — never indicator overlays.
 function lpDrawCurve(g, pts, X, Y, color, width, alpha, dash) {
   if (!pts || pts.length < 2) return;
+  pts = lpCurveDownsample(pts, 160);
   g.save();
   g.strokeStyle = color; g.lineWidth = width || 2;
   g.globalAlpha = alpha == null ? 0.9 : alpha;
@@ -9495,13 +12605,121 @@ function drawSawBadge(g, AR, L, T, PW, compact, forecastsVisible) {
 
 
 
+
+/* lp-kalshi-pure:start — v84 Kalshi discovery/maintenance (pure) */
+// Pick the live KXBTC15M market from a discovery response. Rejects
+// closed/settled/finalized/initialized rows (status=open can return a
+// stale closed market in the maintenance gap), requires the window to
+// have opened, prefers the app's current close, then earliest close.
+function lpKalshiPickMarket(markets, now, wantClose) {
+  const bad = {closed: 1, settled: 1, finalized: 1, initialized: 1};
+  const cands = (markets || []).filter(m => {
+    if (!m || bad[String(m.status || "").toLowerCase()]) return false;
+    const open = Date.parse(m.open_time) / 1000;
+    const close = Date.parse(m.close_time) / 1000;
+    return isFinite(open) && isFinite(close) && close > now && open <= now + 1;
+  });
+  cands.sort((a, b) => {
+    const ca = Date.parse(a.close_time) / 1000, cb = Date.parse(b.close_time) / 1000;
+    if (wantClose) {
+      const da = Math.abs(ca - wantClose), db = Math.abs(cb - wantClose);
+      if (da !== db) return da - db;
+    }
+    return ca - cb;
+  });
+  return cands[0] || null;
+}
+function lpKalshiTradingActive(status) {
+  if (!status) return null;
+  if (typeof status.trading_active === "boolean") return status.trading_active;
+  const idx = status.exchange_index_statuses || [];
+  const crypto = idx.find(x => /crypto/i.test(x.description || ""));
+  if (crypto && typeof crypto.trading_active === "boolean")
+    return crypto.trading_active;
+  if (idx.length) return idx.some(x => x.trading_active);
+  return null;
+}
+// ET wall-clock parts for an epoch second (schedule hours are ET).
+function lpKalshiEtParts(nowSec) {
+  try {
+    const f = new Intl.DateTimeFormat("en-US", {timeZone: "America/New_York",
+      weekday: "long", year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", hour12: false});
+    const o = {};
+    for (const part of f.formatToParts(new Date(nowSec * 1000)))
+      o[part.type] = part.value;
+    return {weekday: String(o.weekday || "").toLowerCase(),
+      year: +o.year, month: +o.month, day: +o.day,
+      hour: (+o.hour) % 24, minute: +o.minute};
+  } catch (e) { return null; }
+}
+// Epoch second for an ET wall time on the ET date containing nowSec.
+function lpKalshiEtEpoch(nowSec, hh, mm) {
+  const p = lpKalshiEtParts(nowSec);
+  if (!p) return null;
+  let guess = Date.UTC(p.year, p.month - 1, p.day, hh, mm) / 1000;
+  for (let i = 0; i < 3; i++) {
+    const q = lpKalshiEtParts(guess);
+    if (!q) return null;
+    const cur = q.hour * 60 + q.minute, want = hh * 60 + mm;
+    let diff = (want - cur) * 60;
+    if (q.day !== p.day) diff += (q.day < p.day ? 86400 : -86400);
+    if (!diff) break;
+    guess += diff;
+  }
+  return guess;
+}
+// Resume epoch from exchange schedule when now (ET) sits in a gap
+// between today's segments (e.g. Thursday 03:00-05:00 ET maintenance).
+function lpKalshiResumeAt(schedule, nowSec) {
+  const p = lpKalshiEtParts(nowSec);
+  const hours = schedule && schedule.schedule && schedule.schedule.standard_hours;
+  if (!p || !hours || !hours.length) return null;
+  const segs = hours[0][p.weekday] || [];
+  const mins = p.hour * 60 + p.minute;
+  const toMin = t => { const a = String(t || "0:0").split(":");
+    return (+a[0]) * 60 + (+a[1] || 0); };
+  for (const seg of segs) {
+    const open = toMin(seg.open_time);
+    if (open > mins) return lpKalshiEtEpoch(nowSec, Math.floor(open / 60), open % 60);
+  }
+  return null;
+}
+function lpKalshiNoMarketText(maintenance, resumeAt) {
+  if (maintenance) return "Kalshi maintenance — trading paused" +
+    (resumeAt ? ", markets resume ~" +
+      new Date(resumeAt * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"}) : "") +
+    "; Coinbase/model running, auto-retrying";
+  return "No live KXBTC15M market right now — retrying; Coinbase/model running";
+}
+/* lp-kalshi-pure:end */
+// v84: exchange status/schedule diagnosis, cached 5 min. Old Worker
+// proxies 404 these paths until redeployed — handled as unknown.
+async function lpKalshiDiagnoseNoMarket(now) {
+  try {
+    if (!K.maintDiagAt || Date.now() - K.maintDiagAt > 300000) {
+      const [sr, cr] = await Promise.all([
+        fetch(KAPI + "/exchange/status").catch(() => null),
+        fetch(KAPI + "/exchange/schedule").catch(() => null)]);
+      K.maintStatus = sr && sr.ok ? await sr.json().catch(() => null) : null;
+      K.maintSchedule = cr && cr.ok ? await cr.json().catch(() => null) : null;
+      K.maintDiagAt = Date.now();
+    }
+  } catch (e) { /* unknown */ }
+  const active = lpKalshiTradingActive(K.maintStatus);
+  const maintenance = active === false;
+  const resumeAt = maintenance ? lpKalshiResumeAt(K.maintSchedule, now) : null;
+  return {maintenance, resumeAt,
+    text: lpKalshiNoMarketText(maintenance, resumeAt)};
+}
+
 /* lp-feed-pure:start — v73 feed connecting timeout (plain error+retry) */
 function lpFeedState(o) {
   o = o || {};
   const ageS = o.bootAgeS != null ? o.bootAgeS : 0;
   const cbBad = !o.price || (o.cbAgeS != null && o.cbAgeS > 15);
   const kaBad = o.kalshiMode !== "off" &&
-    (!o.kalshiAt || (o.kalshiAgeS != null && o.kalshiAgeS > 60));
+    (!o.kalshiAt || (o.kalshiAgeS != null && o.kalshiAgeS > 25));
   if (ageS < 15) return {state: "connecting", show: false, text: ""};
   if (!cbBad && !kaBad) return {state: "live", show: false, text: ""};
   const parts = [];
@@ -9510,13 +12728,45 @@ function lpFeedState(o) {
     : "price is " + Math.round(o.cbAgeS) + "s old") +
     (o.cbErr ? " (" + o.cbErr + ")" : "") +
     " — check Wi-Fi, then tap Retry feeds");
-  if (kaBad) parts.push("Kalshi " + (!o.kalshiAt
+  if (kaBad && o.kalshiMaintenance) parts.push("Kalshi maintenance — trading paused" +
+    (o.kalshiResumeAt ? ", markets resume ~" +
+      new Date(o.kalshiResumeAt * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"}) : "") +
+    ". No KXBTC15M market exists right now; quotes are model estimates and paper keeps running on Coinbase. Auto-retrying.");
+  else if (kaBad) parts.push("Kalshi support offline — " + (!o.kalshiAt
     ? "has not synced yet" : "quote is " + Math.round(o.kalshiAgeS) + "s old") +
     (o.kalshiErr ? " (" + o.kalshiErr + ")" : "") +
-    " — paper model keeps running on Coinbase");
-  return {state: cbBad ? "coinbase-down" : "kalshi-stale", show: true,
+    ". Quotes are model estimates; paper keeps running on Coinbase. " +
+    "Tap Retry feeds.");
+  return {state: cbBad ? "coinbase-down" : o.kalshiMaintenance ? "kalshi-maintenance" : "kalshi-stale", show: true,
     text: parts.join(" · ")};
 }
+// v83 settlement sweep: open bets past close must never sit at 0:00
+// awaiting result forever. Grade from Kalshi result, then recorded
+// window settlement/close, then ticks/candles; void+refund only after
+// long no-data. Awaiting state always shows elapsed.
+function lpSettleSweepDecision(o) {
+  o = o || {};
+  const elapsed = Math.max(0, Math.round((o.now || 0) - (o.close || 0)));
+  if (!o.close || elapsed < 2)
+    return {action: "none", elapsedS: elapsed, label: ""};
+  if (o.kres) return {action: "grade-kalshi", elapsedS: elapsed,
+    label: "settling from Kalshi result"};
+  if (o.recordedPx != null && elapsed >= 30)
+    return {action: "grade-recorded", elapsedS: elapsed,
+      label: "settling from recorded close"};
+  if (o.finalPx != null && (!o.ticker || elapsed >= 90))
+    return {action: "grade-final", elapsedS: elapsed,
+      label: "settling from final price"};
+  if (elapsed > 7200 || (elapsed > 1800 && o.histDone &&
+      (o.histTries || 0) >= 3))
+    return {action: "void", elapsedS: elapsed,
+      label: "no settlement data — voiding with refund"};
+  return {action: "await", elapsedS: elapsed,
+    label: "awaiting settlement · " + Math.floor(elapsed / 60) +
+      "m elapsed"};
+}
+if (typeof window !== "undefined")
+  window.__lpSettleSweepDecision = lpSettleSweepDecision;
 /* lp-feed-pure:end */
 /* lp-risk-pure:start — v72 risk warnings (never auto-change caps) */
 function lpRiskWarnings(r) {
@@ -9537,6 +12787,144 @@ function lpRiskWarnings(r) {
 if (typeof window !== "undefined") window.__lpRiskWarnings = lpRiskWarnings;
 /* lp-risk-pure:end */
 // Overnight health check data (read-only snapshot; no keys/tokens).
+
+// Runtime detection (v79): Android APK (Capacitor) vs Web/PWA.
+function lpRuntimeDetect(env) {
+  env = env || {};
+  const native = !!env.native;
+  const features = native
+    ? {recorder: !!env.recorder, nativeSigning: !!env.nativeSigning, directQuotes: !!env.bridgeOk,
+       deviceFile: !!env.recorder, apkUpdate: true, serviceWorker: false}
+    : {recorder: false, nativeSigning: false, directQuotes: false,
+       deviceFile: false, apkUpdate: false, serviceWorker: !!env.serviceWorker};
+  return {kind: native ? "android-app" : "web",
+    label: native ? "📱 Android app (APK)" : "🌐 Web" + (env.pwa ? " (PWA)" : " (browser)"),
+    origin: env.origin || "", versionName: env.versionName || null,
+    versionCode: env.versionCode == null ? null : env.versionCode,
+    webCache: env.webCache || null, bridgeOk: !!env.bridgeOk,
+    detectedVia: env.detectedVia || null, features,
+    note: native
+      ? "Native recorder, device-file windows, direct quotes and on-device Kalshi signing available."
+      : "Web standalone: Coinbase/Kalshi/AI direct by default (Data route setting), no Cloudflare needed. No background recorder, device file, APK update or on-device signing; windows live in browser storage."};
+}
+// v82 header status tiles fill the trade header gap (tablet landscape):
+// YES/NO quote, auto/open bets, DNA match, local gate, perf FPS, runtime.
+// v83 fix: tiles shipped in v82 but lpHeaderTiles was only called from
+// syncAutoSettingsUI (auto-settings change), so on device every tile sat
+// on its initial dash. Now driven from ui() every 1s (before the no-model
+// early return) + the 5s runtime paint + boot. Missing inputs say what
+// they are waiting for in plain words instead of a bare dash.
+/* lp-header-pure:start */
+function lpHeaderTileValues(o) {
+  o = o || {};
+  const num = v => (v != null && isFinite(+v)) ? +v : null;
+  const ya = num(o.ya), na = num(o.na);
+  const quote = ya != null && na != null
+    ? Math.round(ya) + "\u00a2 / " + Math.round(na) + "\u00a2"
+    : ya != null ? Math.round(ya) + "\u00a2 / no NO ask"
+    : na != null ? "no YES ask / " + Math.round(na) + "\u00a2"
+    : "no quote yet";
+  const open = Math.max(0, Math.round(num(o.open) || 0));
+  const auto = (o.auto ? "ON" : "Off") + " \u00b7 " + open + " open";
+  const stab = num(o.dnaStability), pred = num(o.dnaPredUp);
+  const dna = stab != null && pred != null
+    ? Math.round(stab) + "% \u00b7 UP " + Math.round(pred) + "%"
+    : stab != null ? Math.round(stab) + "% match"
+    : pred != null ? "UP " + Math.round(pred) + "%"
+    : "scanning\u2026";
+  const gate = num(o.gateN);
+  const local = gate != null
+    ? Math.max(0, Math.min(100, Math.round(gate))) + "/100" : "loading\u2026";
+  const fps = num(o.fps);
+  const perf = fps != null ? Math.round(fps) + " fps" : "measuring\u2026";
+  const runtime = o.runtimeKind === "android-app" ? "Android app" : "Web";
+  return {quote, auto, dna, local, perf, runtime};
+}
+/* lp-header-pure:end */
+function lpHeaderTiles() {
+  const set = (id, v) => { const el = document.getElementById(id);
+    if (el && el.textContent !== v) el.textContent = v; };
+  let gateN = null, runtimeKind = null;
+  try { const lm = window.__lpLocalModel;
+    if (lm && lm.gate) gateN = Math.min(100, lm.gate().n || 0); } catch (e) {}
+  try { runtimeKind = lpRuntime().kind; } catch (e) {}
+  const m = (typeof K !== "undefined" && K.m) || {};
+  const dnaLive = (typeof DNA !== "undefined" && DNA.live) || null;
+  const dnaTop = dnaLive && dnaLive.match && dnaLive.match.top &&
+    dnaLive.match.top[0];
+  const v = lpHeaderTileValues({
+    ya: m.ya, na: m.na,
+    auto: typeof ST !== "undefined" && !!ST.auto,
+    open: (typeof A !== "undefined" && A.pos)
+      ? A.pos.filter(q => q.status === "open").length : 0,
+    dnaStability: dnaTop ? dnaTop.stability : null,
+    dnaPredUp: dnaLive && dnaLive.match ? dnaLive.match.predUp : null,
+    gateN,
+    fps: typeof lpPerfMeasuredFps === "function"
+      ? lpPerfMeasuredFps() : null,
+    runtimeKind});
+  set("hsQuote", v.quote); set("hsAuto", v.auto); set("hsDna", v.dna);
+  set("hsLocal", v.local); set("hsPerf", v.perf);
+  set("hsRuntime", v.runtime);
+}
+function lpRuntime() {
+  const nat = window.__lpNative || {};
+  const cap = window.Capacitor;
+  const plugins = (cap && cap.Plugins) || {};
+  return lpRuntimeDetect({
+    native: !!nat.native, recorder: !!plugins.LivepredRecorder,
+    nativeSigning: !!plugins.LivepredKalshi,
+    bridgeOk: !!(cap && typeof cap.nativePromise === "function"),
+    origin: location.origin, versionName: LP_BUILD.android,
+    versionCode: LP_BUILD.versionCode, webCache: LP_BUILD.cache,
+    detectedVia: nat.detectedVia || null,
+    serviceWorker: "serviceWorker" in navigator,
+    pwa: !!(window.matchMedia && matchMedia("(display-mode: standalone)").matches)});
+}
+
+// Runtime feature visibility matrix (v79): no dead buttons.
+function lpRuntimeVisibility(kind) {
+  const android = kind === "android-app";
+  return {kind,
+    androidOnly: ["recorder", "native-signing", "device-file", "apk-installer"],
+    webOnly: ["pwa-install", "service-worker", "browser-storage"],
+    hidden: android ? ["pwa-install", "service-worker"] : ["recorder", "native-signing", "device-file", "apk-installer"],
+    chip: android ? "Web only" : "Android app only"};
+}
+function lpRuntimeApplyVisibility() {
+  const r = lpRuntime(), vis = lpRuntimeVisibility(r.kind);
+  document.body.dataset.runtime = r.kind;
+  document.querySelectorAll("[data-runtime-only]").forEach(el => {
+    const only = el.dataset.runtimeOnly;
+    const hide = (only === "android" && r.kind !== "android-app") ||
+                 (only === "web" && r.kind !== "web");
+    el.hidden = hide || el.dataset.runtimeHidden === "1";
+    el.disabled = hide;
+    el.title = hide ? (only === "android" ? "Android app only" : "Web only") : (el.title || "");
+    el.dataset.runtimeChip = hide ? (only === "android" ? "Android app only" : "Web only") : "";
+  });
+  // Dynamic updater APK button: disable + chip on web, never dead.
+  const apkBtn = document.querySelector("#lpUpdApk");
+  if (apkBtn && r.kind !== "android-app") {
+    apkBtn.disabled = true; apkBtn.textContent = "Install update from APK file · Android app only";
+    apkBtn.title = "Android app only — download the APK above and install on the tablet";
+  }
+  const inst = document.querySelector("#install");
+  if (inst && r.kind === "android-app") inst.hidden = true;
+  return vis;
+}
+window.__lpRuntime = lpRuntime; window.__lpRuntimeVisibility = lpRuntimeVisibility;
+function lpRuntimePaint() {
+  const el = document.querySelector("#lpRuntimeBadge"); if (!el) return;
+  const r = lpRuntime();
+  el.innerHTML = "<b>" + r.label + "</b> · v" + r.versionName + " (code " + r.versionCode +
+    ") · web " + LP_BUILD.web + "/" + r.webCache + " · origin " + r.origin +
+    "<br>" + r.note;
+}
+setInterval(() => { lpRuntimePaint(); lpRuntimeApplyVisibility();
+  try { lpHeaderTiles(); } catch (e) {} }, 5000);
+setTimeout(() => { lpRuntimePaint(); lpRuntimeApplyVisibility();
+  try { lpHeaderTiles(); } catch (e) {} }, 800);
 window.__lpHealthData = function () {
   const now = nowS();
   const lm = window.__lpLocalModel;
@@ -9546,6 +12934,8 @@ window.__lpHealthData = function () {
   const predCur = PRED_HIST.find(f => +f.for === +S.open) || (PRED && +PRED.for === +S.open ? PRED : null);
   const predNext = PRED_HIST.find(f => +f.for === +S.close) || (PRED && +PRED.for === +S.close ? PRED : null);
   return {
+    runtime: Object.assign(lpRuntime(), {visibility: lpRuntimeVisibility(lpRuntime().kind)}),
+    perf: (() => { try { return lpPerfStats(); } catch (e) { return null; } })(),
     now,
     coinbase: {wsOk: !!S.wsOk, lastTickAgeS: S.lastTickAt ? Math.max(0, Math.round(now - S.lastTickAt)) : null,
                price: S.price, source: S.priceSource || (S.wsOk ? "coinbase-ws" : null),
@@ -9655,6 +13045,8 @@ window.__lpHealthData = function () {
     ctx: (() => { try { return ctxStatus(); } catch (e) { return {err: String(e && e.message || e)}; } })(),
     dna: (() => { try { return dnaStatus(); } catch (e) { return {err: String(e && e.message || e)}; } })(),
     learning: window.__lpLearningStatus ? window.__lpLearningStatus() : null,
+    proofCenter: (() => { try { return lpProofSummaries(now); }
+      catch (e) { return {err: String(e && e.message || e)}; } })(),
     worker: {quotaHold: !!(window.__lpQuotaUntil && Date.now() < window.__lpQuotaUntil),
              requestsToday: window.__lpReqToday ? window.__lpReqToday() : null,
              routes: window.__lpReqRoutes ? window.__lpReqRoutes() : null}
@@ -9698,6 +13090,8 @@ window.__lpLiveCheckPayload = function () {
       dailyLossOn: !!ST.dailyLossOn, dailyLossLimit: +ST.dailyLossLimit || 0,
       todayPnl: todayRealizedPnl(), balance: A.balance,
       stakePct: +ST.autoStakePct || 0}); } catch (e) { return []; } })(),
+    proofCenter: (() => { try { return lpProofSummaries(nowS()); }
+      catch (e) { return {err: String(e && e.message || e)}; } })(),
     report: bugReportText(),
     privacy: "Scrubbed diagnostic only. No API keys, tokens, private keys, wallet backup, or settings secrets."
   };
@@ -9709,15 +13103,20 @@ window.__lpReconnectFeed = function () { try { wsRetry = 0; connect(); poll(); l
 // Android bridge hooks (harmless on web): on-device saved-windows file +
 // foreground-service tick merge. Kept in BOTH web and Android trees so a
 // www sync can never wipe them again.
-window.__lpWindowsSnapshot = function () {
-  const rows = (WH2.rows || []).slice().sort((a, b) => a.close - b.close);
+window.__lpWindowsSnapshot = function (full) {
+  if (!WH2.counts) wh2Reindex();
+  const rows = full ? (WH2.rows || []).slice()
+    : (WH2.hot || []).slice(); // seed-only excluded: reimportable, IDB keeps them
   let watchdog = [];
   try { watchdog = JSON.parse(localStorage.getItem("lp_watchdog_log_v1") || "[]"); } catch (e) {}
-  return {exportedAt: new Date().toISOString(), count: rows.length, windows: rows,
+  return {exportedAt: new Date().toISOString(), count: (WH2.rows || []).length,
+          seedExcluded: full ? 0 : ((WH2.rows || []).length - rows.length), windows: rows,
           underdogCandidates: UD_CANDS.slice(), settleCandidates: SETTLE_CANDS.slice(),
           dna: {snaps: DNA.snaps.slice(), graded: DNA.graded.slice(),
-            scenarios: DNA.scenarios.slice(), sbGraded: DNA.sbGraded.slice()},
+            scenarios: DNA.scenarios.slice(), sbGraded: DNA.sbGraded.slice(),
+            lab: {results: DNA.lab.results.slice(-1000)}},
           dynCandles: {snaps: DYNC.snaps.slice(), graded: DYNC.graded.slice()},
+          dynLedger: DYN_LEDGER.slice(-2000),
           context: {marks: CTX.marks.slice(), news: {items: CTX.news.items.slice(0, 80), at: CTX.news.at, route: CTX.news.route}},
           aiMemory: (typeof AI_MEM !== "undefined" ? AI_MEM : []), watchdog,
           learning: (window.__lpLearningExport ? window.__lpLearningExport() : null)};
@@ -9745,22 +13144,66 @@ function windowCompleteness(w) {
   if (w.dna && w.dna.snaps && w.dna.snaps.length) score += 1;
   if (Array.isArray(w.qpath) && w.qpath.length) score += 3;
   if (w.ticker) score += 1;
+  // Source class dominates: a real recorded window always beats a
+  // kalshi-history/seed shell for the same close; proxy in between.
+  if (w.source === "kalshi-history") score += 0;
+  else if (w.source === "proxy" || w.pathSrc === "proxy") score += 40;
+  else score += 100;
   return score;
 }
 window.__lpWindowCompleteness = windowCompleteness;
+/* lp-backup-pure:start — v86 saved-windows backup reminder (pure) */
+function lpBackupReminder(lastAt, recorded, now) {
+  if (!recorded || recorded < 20) return {due: false, text: ""};
+  if (!lastAt) return {due: true,
+    text: "No saved-windows backup yet — export JSON now. Web windows " +
+      "live only in this browser (IndexedDB); clearing site data deletes them."};
+  const days = Math.floor((now - lastAt) / 86400);
+  if (days >= 7) return {due: true,
+    text: "Last saved-windows backup was " + days + "d ago — export " +
+      "again. Clearing browser/site data deletes local windows."};
+  return {due: false, text: "Saved-windows backup " +
+    (days <= 0 ? "today" : days + "d ago") + " · stored locally in " +
+    "IndexedDB, no cloud needed."};
+}
+/* lp-backup-pure:end */
+function lpBackupNotePaint() {
+  const el = document.querySelector("#lpBackupNote"); if (!el) return;
+  let lastAt = 0;
+  try { lastAt = +localStorage.getItem("lp_last_windows_backup") || 0; } catch (e) {}
+  if (!WH2.counts) wh2Reindex();
+  const r = lpBackupReminder(lastAt, WH2.counts ? WH2.counts.recorded : 0,
+    Math.floor(Date.now() / 1000));
+  el.textContent = (r.due ? "⚠ " : "") + r.text +
+    " Recorded " + (WH2.counts ? WH2.counts.recorded : 0) +
+    " · history/seed " + (WH2.counts ? WH2.counts.hist : 0) +
+    " · total " + (WH2.rows || []).length + ".";
+  el.style.color = r.due ? "var(--warn)" : "";
+}
+window.__lpBackupNotePaint = lpBackupNotePaint;
+setInterval(() => { try { lpBackupNotePaint(); } catch (e) {} }, 30000);
+// Ask browser to keep local windows (best-effort, web only).
+try { if (navigator.storage && navigator.storage.persist &&
+    location.protocol.startsWith("http"))
+  navigator.storage.persist().catch(() => {}); } catch (e) {}
 window.__lpWindowsRestore = function (rows) {
   if (!Array.isArray(rows)) return null;
   // v73: merge in memory even if IndexedDB not ready yet; histSave puts
   // to IDB when available and IDB-open persists WH2 rows (see HDB init).
-  let added = 0, updated = 0, kept = 0;
+  let added = 0, updated = 0, kept = 0; const changed = [];
   for (const row of rows) {
     if (!row || !(+row.close > 0)) continue;
-    const local = (WH2.rows || []).find(x => +x.close === +row.close);
-    if (!local) { histSave(row); added++; }
+    const local = wh2Row(row.close);
+    if (!local) { changed.push(row); added++; }
     else if (windowCompleteness(row) > windowCompleteness(local)) {
-      histSave(Object.assign({}, local, row)); updated++;
+      changed.push(Object.assign({}, local, row)); updated++;
     } else kept++;
   }
+  if (changed.length) histSaveBatch(changed);
+  // v83: restore merge refreshes DNA in place (cached UI stays up).
+  try { DNA.templatesAt = 0; DNA.lastRun = 0; DNA.lastRender = 0;
+    DNA.restoring = false; renderDna(nowS()); } catch (e) {}
+  try { settleAll(nowS()); } catch (e) {}
   return {added, updated, kept, total: (WH2.rows || []).length};
 };
 window.__lpNativeMerge = function (ticks) {
@@ -9884,7 +13327,7 @@ window.__lpLearningData = function () {
         for (let i = 0; i < 15; i++) actual.push(path && path[i + 1] != null ? path[i + 1] : null);
         const tolerances = [];
         for (let i = 0; i < 15; i++) tolerances.push(wrongCandleTolerance(i));
-        const row = (WH2.rows || []).find(w => +w.close === f.for + 900);
+        const row = wh2Row(f.for + 900);
         return {for: f.for, partial: !!f.partial, forecast, actual,
           tolerances, anchor: f.anchor,
           strike: f.strike != null ? f.strike
@@ -10016,7 +13459,8 @@ function lpHistMergeRow(local, incoming, completeness) {
     if (row[k] == null && incoming[k] != null) { row[k] = incoming[k]; filled++; }
   return {row, action: filled ? "enriched" : "kept"};
 }
-function lpSourceSplit(rows) {
+function lpSourceSplit(rows) { if (typeof WH2 !== 'undefined' && rows === WH2.rows && WH2.counts) return {recorded: WH2.counts.recorded, hist: WH2.counts.hist, proxy: WH2.counts.proxy, total: WH2.counts.total}; return lpSourceSplitImpl(rows); }
+function lpSourceSplitImpl(rows) {
   const out = {recorded: 0, hist: 0, proxy: 0, total: 0};
   for (const w of (rows || [])) {
     if (!w) continue;
@@ -10046,7 +13490,8 @@ function lpHistPlan(days, now) {
     requests: markets + Math.ceil(markets / 1000) * 2 + 1};
 }
 // Historical-only quote calibration, train vs holdout, clearly labeled.
-function lpHistCalibration(rows) {
+function lpHistCalibration(rows) { if (typeof WH2 !== 'undefined' && rows === WH2.rows) return lpMemoRows('histCal', rows, () => lpHistCalibrationImpl(rows)); return lpHistCalibrationImpl(rows); }
+function lpHistCalibrationImpl(rows) {
   const usable = (rows || []).filter(w => w &&
     w.source === "kalshi-history" && w.quote_up != null &&
     +w.strike > 0 && (+w.settle_avg > 0 || w.up != null));
@@ -10154,7 +13599,7 @@ function histStatusPaint() {
   const el = $("#histStatus"); if (!el) return;
   const split = lpSourceSplit(WH2.rows || []);
   const cal = lpHistCalibration(WH2.rows || []);
-  const seedN = (WH2.rows || []).filter(w => w && w.hist && w.hist.seed).length;
+  const seedN = WH2.counts ? WH2.counts.seed : (WH2.rows || []).filter(w => w && w.hist && w.hist.seed).length;
   el.innerHTML =
     '<div class="tiles">' +
     '<div class="tile"><span>Tablet-recorded</span><b>' + split.recorded +
@@ -10440,7 +13885,7 @@ async function histSeedImport(seed, label) {
       await new Promise(ok => setTimeout(ok, 0)); // keep GUI alive
     }
     WH2.rows = [...byClose.values()].sort((a, b) => a.close - b.close);
-    histRecompute(); histStatus();
+    wh2Reindex(); histRecompute(); histStatus();
     if (window.__lpNativeWindowsChanged) window.__lpNativeWindowsChanged();
     try { localStorage.setItem("lp_seed_last", JSON.stringify(
       {at: Date.now(), label, counts, total: rows.length})); } catch (e) {}
@@ -10489,7 +13934,7 @@ async function histSeedDelete() {
       await new Promise(ok => setTimeout(ok, 0));
     }
     WH2.rows = plan.keep;
-    histRecompute(); histStatus();
+    wh2Reindex(); histRecompute(); histStatus();
     // Explicit user delete must shrink the device file: one-shot force
     // save bypasses the anti-data-loss shrink guard for this save only.
     if (window.__lpNativeWindowsForceSave) window.__lpNativeWindowsForceSave();
@@ -10505,10 +13950,8 @@ async function histSeedDelete() {
 }
 window.__lpHist = {status: () => ({running: HISTBK.running, cutoff: HISTBK.cutoff,
     split: lpSourceSplit(WH2.rows || []), lastRun: HISTBK.lastRun,
-    seed: (() => { const sr = (WH2.rows || []).filter(w => w && w.hist && w.hist.seed);
-      return {count: sr.length,
-        from: sr.length ? sr.reduce((a,w)=>Math.min(a,+w.close),Infinity) : null,
-        to: sr.length ? sr.reduce((a,w)=>Math.max(a,+w.close),0) : null}; })(),
+    seed: (() => { if (!WH2.counts) wh2Reindex();
+      return {count: WH2.counts.seed, from: WH2.counts.seedFrom, to: WH2.counts.seedTo}; })(),
     calibration: lpHistCalibration(WH2.rows || [])}),
   run: histBackfillRun, seedImport: histSeedImportBundled,
   seedDelete: histSeedDelete};
@@ -10543,18 +13986,157 @@ window.__lpHist = {status: () => ({running: HISTBK.running, cutoff: HISTBK.cutof
 // __LP_NATIVE_HOOKS_END__
 
 var lastDrawAt = 0;
+// v81 layered chart: full static layer (grid/bands/candles/curves/labels)
+ // rendered to an offscreen canvas at most every chartStaticMs (or on
+ // range/zoom/window/forecast key change); between full redraws we blit
+ // the static layer and paint only the live endpoint/tag/crosshair.
+ // Device HUD was FPS 7.2 / draw 114ms painting everything every frame.
+let LP_GRAD_CACHE = null;
+const LP_CHART_STATIC = {canvas: null, key: "", at: 0, meta: null};
+let LP_CHART_RENDER_STATIC = false, LP_CHART_DOM_AT = 0;
+let LP_DRAW_MARKS = null;
+function lpDrawMark(name) {
+  if (LP_DRAW_MARKS) LP_DRAW_MARKS[name] = performance.now();
+}
+function lpChartDynamicOverlay(g, w, h, meta) {
+  if (!meta) return;
+  const now = nowS(), L = meta.L, PW = meta.PW, T = meta.T, PH = meta.PH;
+  const X = (t) => L + (t - meta.t0) / (meta.t1 - meta.t0) * PW;
+  const Y = (p) => T + (meta.yMax - p) / (meta.yMax - meta.yMin) * PH;
+  const up = S.disp >= S.strike;
+  const col = up ? (cssv("--up") || "#2ee59d") : (cssv("--dn") || "#ff5a5f");
+  const pannedBack = meta.t1 < now - 5;
+  g.save(); g.beginPath(); g.rect(L, T, PW, PH); g.clip();
+  const ex = X(now), ey = Y(S.disp);
+  const pulse = 4 + 3 * (0.5 + 0.5 * Math.sin(now * 4));
+  g.beginPath(); g.arc(ex, ey, pulse + 3, 0, 7);
+  g.fillStyle = col; g.globalAlpha = 0.25; g.fill(); g.globalAlpha = 1;
+  g.beginPath(); g.arc(ex, ey, 4, 0, 7); g.fillStyle = col; g.fill();
+  g.restore();
+  if (!pannedBack) {
+    const label = "$" + Math.round(S.disp).toLocaleString();
+    g.fillStyle = col; g.fillRect(L + PW + 2, ey - 9, meta.R - 4, 18);
+    g.fillStyle = CC("tagText", "#081018"); g.textAlign = "left";
+    g.textBaseline = "middle"; g.font = "bold 11px system-ui";
+    g.fillText(label, L + PW + 6, ey);
+  }
+  if (performance.now() - LP_CHART_DOM_AT > 250) {
+    LP_CHART_DOM_AT = performance.now();
+    const cn = $("#chartNow"), cm = $("#chartMove"), cz = $("#czNow");
+    const rangeLab = S.range === 15 ? "Window" : S.range === 5 ? "5 min" :
+      S.range >= 60 ? (S.range / 60) + "h" : S.range + "m";
+    if (cn) cn.textContent = pannedBack
+      ? "HISTORY · " + rangeLab + " · tap Now to return"
+      : "LIVE · " + (up ? "ABOVE STRIKE" : "BELOW STRIKE");
+    if (cm) cm.textContent = pannedBack
+      ? lpFmtT(meta.t0) + " – " + lpFmtT(meta.t1) +
+        (S.range > 15 ? " · saved forecasts shown" : " · previous windows")
+      : (S.disp >= S.strike ? "+" : "") +
+        (S.disp - S.strike).toFixed(2) + " vs strike";
+    if (cz) cz.hidden = !(Math.abs(V.pan) > 1 || V.zoom !== 1 || V.yz !== 1);
+  }
+  if (V.cx != null && V.cx >= L && V.cx <= L + PW &&
+      V.cy >= T && V.cy <= T + PH && ST.crosshair !== false) {
+    const tt = meta.t0 + (V.cx - L) / PW * (meta.t1 - meta.t0);
+    const pp = meta.yMax - (V.cy - T) / PH * (meta.yMax - meta.yMin);
+    g.save(); g.strokeStyle = ST.crosshairColor || "rgba(255,255,255,.35)";
+    g.globalAlpha = 0.45; g.setLineDash([4, 4]); g.lineWidth = 1;
+    g.beginPath(); g.moveTo(V.cx, T); g.lineTo(V.cx, T + PH);
+    g.moveTo(L, V.cy); g.lineTo(L + PW, V.cy); g.stroke(); g.restore();
+    g.font = "bold 11px system-ui"; g.textBaseline = "middle";
+    g.fillStyle = "#2a3a4c"; g.fillRect(L + PW + 2, V.cy - 9, meta.R - 4, 18);
+    g.fillStyle = "#e8eef5"; g.textAlign = "left";
+    g.fillText("$" + Math.round(pp).toLocaleString(), L + PW + 6, V.cy);
+    const ts = lpFmtT(tt), tw = lpMeasureLabel(g, ts) + 2;
+    const tx = clamp(V.cx - tw / 2, L, L + PW - tw);
+    g.fillStyle = "#2a3a4c"; g.fillRect(tx, T + PH + 2, tw, 16);
+    g.fillStyle = "#e8eef5"; g.textAlign = "center";
+    g.fillText(ts, tx + tw / 2, T + PH + 10);
+  }
+}
 function draw() {
-  
 requestAnimationFrame(draw);
-  const pn = performance.now(); if (pn - lastDrawAt < 1000 / (+ST.fps || 30) - 3) return; lastDrawAt = pn;
+  const perfPlan = lpPerfNowPlan();
+  const pn = performance.now();
+  if (document.hidden || curView !== "trade") return;
+  if (pn - lastDrawAt < 1000 / perfPlan.chartFps - 3) return;
+  const frameGap = lastDrawAt ? pn - lastDrawAt : 0;
+  lastDrawAt = pn;
+  LP_PERF.frames.push(pn); if (LP_PERF.frames.length > 90) LP_PERF.frames.shift();
   const cv = $("#chart"), w = cv.clientWidth, h = cv.clientHeight;
   if (!w || !h) return;
-  const dpr = window.devicePixelRatio || 1;
+  const dpr = Math.min(window.devicePixelRatio || 1, perfPlan.dprCap);
   if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
-  const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
-  if (S.price == null || S.strike == null) { g.fillStyle = "#8593a3"; g.font = "14px system-ui"; g.fillText("Connecting to live price…", 14, 28); return; }
+  const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (S.price == null || S.strike == null) {
+    g.clearRect(0, 0, w, h); g.fillStyle = "#8593a3";
+    g.font = "14px system-ui"; g.fillText("Connecting to live price…", 14, 28);
+    return;
+  }
   S.disp += (S.price - S.disp) * 0.3;
-  if (Math.abs(S.price / S.disp - 1) > 0.001) S.disp = S.price; // never lag >0.1% behind live
+  if (Math.abs(S.price / S.disp - 1) > 0.001) S.disp = S.price;
+  const now0 = nowS();
+  const settingsKey = [ST.chartType, ST.chartCurves, ST.chartLabels,
+    ST.showNextWindowLabel, ST.showLearningLabel, ST.showRangeCandles,
+    ST.showPred, ST.predHist, ST.forecastCandleLayer, ST.dynForecast,
+    ST.ghost, ST.showCone, ST.showSaw, ST.showGraphEvents,
+    ST.showForecastGrades, ST.localModelOverlay, ST.chartGrid,
+    ST.chartStrike, ST.winShade, ST.cc, ST.ghostColor].join(",");
+  const key = lpChartStaticKey({w, h, dpr, range: S.range,
+    zoom: Math.round(V.zoom * 100), pan: Math.round(V.pan),
+    yz: Math.round(V.yz * 100), open: S.open, close: S.close,
+    strike: Math.round(S.strike), minute: Math.floor(now0 / 60),
+    candleLast: S.candles.length ? S.candles[S.candles.length - 1][0] : 0,
+    predFor: typeof PRED !== "undefined" && PRED ? PRED.for : 0,
+    predHist: PRED_HIST.length + ":" +
+      (PRED_HIST.length && PRED_HIST[PRED_HIST.length - 1].res ? 1 : 0),
+    dynVersion: typeof DYN !== "undefined" ? DYN.version : 0,
+    whVer: WH2.ver, positions: A.pos.length,
+    events: typeof GE !== "undefined" && GE.live ? GE.live.length : 0,
+    yBucket: Math.round((yMin || 0) / 25) + ":" + Math.round((yMax || 0) / 25),
+    priceDir: S.disp >= S.strike ? 1 : 0, settings: settingsKey});
+  const decision = lpChartFrameDecision({
+    hasStatic: !!(LP_CHART_STATIC.canvas && LP_CHART_STATIC.meta),
+    keyChanged: LP_CHART_STATIC.key !== key,
+    ageMs: pn - LP_CHART_STATIC.at, staticMs: perfPlan.chartStaticMs});
+  if (decision === "blit") {
+    LP_PERF.staticHit++;
+    g.clearRect(0, 0, w, h);
+    g.drawImage(LP_CHART_STATIC.canvas, 0, 0, w, h);
+    lpChartDynamicOverlay(g, w, h, LP_CHART_STATIC.meta);
+    const ms = performance.now() - pn;
+    lpPerfSection("dynamic", ms);
+    LP_PERF.drawMs.push(ms); if (LP_PERF.drawMs.length > 90) LP_PERF.drawMs.shift();
+    lpPerfCount("chartBlit");
+    return;
+  }
+  LP_PERF.staticMiss++;
+  if (!LP_CHART_STATIC.canvas)
+    LP_CHART_STATIC.canvas = document.createElement("canvas");
+  const sc = LP_CHART_STATIC.canvas;
+  if (sc.width !== Math.round(w * dpr) || sc.height !== Math.round(h * dpr)) {
+    sc.width = Math.round(w * dpr); sc.height = Math.round(h * dpr);
+  }
+  const sg = sc.getContext("2d");
+  sg.setTransform(dpr, 0, 0, dpr, 0, 0); sg.clearRect(0, 0, w, h);
+  LP_DRAW_MARKS = {start: pn};
+  LP_CHART_RENDER_STATIC = true;
+  try { drawChartFull(sg, w, h, perfPlan, pn, frameGap); }
+  finally { LP_CHART_RENDER_STATIC = false; }
+  LP_CHART_STATIC.key = key; LP_CHART_STATIC.at = pn;
+  LP_CHART_STATIC.meta = {t0: V.t0, t1: V.t1, yMin, yMax,
+    L: V.L, PW: V.PW, T: V.T, PH: V.PH, R: 66};
+  g.clearRect(0, 0, w, h);
+  g.drawImage(sc, 0, 0, w, h);
+  const dynAt = performance.now();
+  lpChartDynamicOverlay(g, w, h, LP_CHART_STATIC.meta);
+  lpPerfSection("dynamic", performance.now() - dynAt);
+  const totalMs = performance.now() - pn;
+  LP_PERF.drawMs.push(totalMs);
+  if (LP_PERF.drawMs.length > 90) LP_PERF.drawMs.shift();
+  lpPerfCount("chart");
+}
+function drawChartFull(g, w, h, perfPlan, pn, frameGap) {
   const now = nowS();
   const CW = lpChartWindow(S.range, S.open, S.close, now, ghostSec(), V.zoom, V.pan);
   let t0 = CW.t0, t1 = CW.t1;
@@ -10567,7 +14149,7 @@ requestAnimationFrame(draw);
   // Recorded/saved windows: stitch their minute paths into the chart so history
   // goes back as far as saved windows do, not just the candle fetch.
   const firstCandle = S.candles.length ? S.candles[0][0] : Infinity;
-  for (const w of (WH2.rows || [])) {
+  for (const w of lpRowsSliceByClose(WH2.rows || [], t0 - 900, Math.min(firstCandle, firstTick) + 900)) {
     if (!w || !(w.close > t0 - 900) || w.close - 900 > Math.min(firstCandle, firstTick)) continue;
     let path = w.path;
     if (typeof path === "string") { try { path = JSON.parse(path); } catch(e) { path = null; } }
@@ -10580,14 +14162,24 @@ requestAnimationFrame(draw);
       pts.push([w.close, +w.end, 1]);
     }
   }
+  let tickPtr = 0;
   for (const c of S.candles) { const te = c[0] + 60; if (te > now || te < t0 - 120) continue;
-    // Fill gaps (app closed/backgrounded) with real candle closes instead of a straight line.
-    let nearTick = false; for (const p of S.ticks) { if (Math.abs(p[0] - te) < 90) { nearTick = true; break; } if (p[0] > te + 90) break; }
+    while (tickPtr < S.ticks.length && S.ticks[tickPtr][0] < te - 90) tickPtr++;
+    const nearTick = tickPtr < S.ticks.length &&
+      Math.abs(S.ticks[tickPtr][0] - te) < 90;
     if (!nearTick) pts.push([te, c[2], 2]); }
-  for (const p of S.ticks) if (p[0] >= t0 - 120 && p[0] <= t1) pts.push([p[0], p[1], 3]);
+  const tickStride = Math.max(1, Math.ceil(S.ticks.length /
+    Math.max(240, perfPlan.chartMaxPoints)));
+  for (let ti = 0; ti < S.ticks.length; ti += tickStride) {
+    const p = S.ticks[ti];
+    if (p[0] >= t0 - 120 && p[0] <= t1) pts.push([p[0], p[1], 3]);
+  }
+  if (S.ticks.length) { const p = S.ticks[S.ticks.length - 1];
+    if (p[0] >= t0 - 120 && p[0] <= t1) pts.push([p[0], p[1], 3]); }
   pts.push([now, S.price, 4]); // endpoint IS live price (label asserts equal)
   const ptsIn = pts.filter(q => q[0] >= t0 - 120 && q[0] <= t1);
-  const SEG = lpChartSegments(LONG ? lpDownsamplePts(ptsIn, 900) : ptsIn,
+  const SEG = lpChartSegments(
+    lpDownsamplePts(ptsIn, LONG ? 900 : perfPlan.chartMaxPoints),
     LONG ? {gapSec: Math.max(300, (t1 - t0) / 240), jumpLim: 0.015} : null);
   const ptsD = SEG.points;
   const lastPt = SEG.points.length ? SEG.points[SEG.points.length - 1] : null;
@@ -10597,11 +14189,21 @@ requestAnimationFrame(draw);
     lastPtDevPct: lastPt && S.price ? +Math.abs(lastPt[1] / S.price - 1).toFixed(5) : null,
     expectedSpan: S.range >= 60 ? S.range * 60 : null,
     labels: chartLabelQueue ? chartLabelQueue.length : 0,
-    longRange: LONG, overlayHidden: !OVERLAY, pointsDrawn: SEG.points.length};
+    longRange: LONG, overlayHidden: !OVERLAY, pointsDrawn: SEG.points.length,
+    chartFps: perfPlan.chartFps, lowPower: perfPlan.lowPower,
+    frameGapMs: Math.round(frameGap)};
 
   const visPrices = [];
   for (const [t, p] of ptsD) if (t >= t0 && t <= t1) visPrices.push(p);
-  if (S.range > 15) for (const w of (WH2.rows || []))
+  if (S.range > 15 && ST.showPred !== false && ST.predHist !== false)
+    for (const f of lpSavedForecastSample(PRED_HIST, t0, t1, 24)) {
+      ensureForecastLine(f);
+      const ep = f.line && f.line.length ? f.line[f.line.length - 1][1] : null;
+      if (ep && ep > S.price * 0.5 && ep < S.price * 2) visPrices.push(ep);
+      if (f.res && f.res.actualEnd > S.price * 0.5 &&
+          f.res.actualEnd < S.price * 2) visPrices.push(f.res.actualEnd);
+    }
+  if (S.range > 15) for (const w of lpRowsSliceByClose(WH2.rows || [], t0, t1 + 900))
     if (w && +w.strike > S.price * 0.5 && +w.strike < S.price * 2 &&
         w.close > t0 && w.close - 900 < t1) visPrices.push(+w.strike);
   let [lo, hi] = lpRobustRange(visPrices, [S.strike, S.price, S.disp], V.yz);
@@ -10614,7 +14216,7 @@ requestAnimationFrame(draw);
   if (ST.showPred !== false && ST.predHist !== false && S.range <= 15) for (const f of PRED_HIST) if ((!PRED || f.for !== PRED.for) && f.for >= S.open - 900 && !lpForecastStale(f, S.open, S.price)) for (const c of f.candles) if (c.t >= t0 && c.t <= t1) { if (nearPx(c.l)) lo = Math.min(lo, c.l); if (nearPx(c.h)) hi = Math.max(hi, c.h); }
   if (OVERLAY && ST.showPred !== false && REM && Array.isArray(REM.candles))
     for (const c of REM.candles) if (c.t >= t0 && c.t <= t1) { if (nearPx(c.l)) lo = Math.min(lo, c.l); if (nearPx(c.h)) hi = Math.max(hi, c.h); }
-  if ((ST.chartType || "area") === "candle")
+  if ((ST.chartType || "area") === "candle" || ST.showRangeCandles !== false)
     for (const c of S.candles) if (c[0] + 60 >= t0 && c[0] <= t1 && Number.isFinite(c[3]) && Number.isFinite(c[4])) { lo = Math.min(lo, c[4]); hi = Math.max(hi, c[3]); }
   try { const dynAx = OVERLAY ? dynamicForecast() : null;
     if (dynAx && dynAx.open === S.open && nearPx(dynAx.bandLo) && nearPx(dynAx.bandHi)) {
@@ -10622,7 +14224,7 @@ requestAnimationFrame(draw);
     } } catch (e) {}
   const LM = (OVERLAY && ST.localModel !== false && ST.localModelOverlay !== false && window.__lpLocalModel)
     ? window.__lpLocalModel.current() : null;
-  if (LM && LM.status === "ok" && LM.q10 != null && LM.q90 != null &&
+  if (t1 >= S.open && LM && LM.status === "ok" && LM.q10 != null && LM.q90 != null &&
       Math.abs(LM.q10 / S.price - 1) < 0.01 && Math.abs(LM.q90 / S.price - 1) < 0.01) {
     lo = Math.min(lo, LM.q10); hi = Math.max(hi, LM.q90);
   }
@@ -10636,7 +14238,7 @@ requestAnimationFrame(draw);
   const L = 6, R = 66, T = 8, B = 20, PW = w - L - R, PH = h - T - B;
   const X = (t) => L + (t - t0) / (t1 - t0) * PW, Y = (p) => T + (yMax - p) / (yMax - yMin) * PH;
   V.L = L; V.PW = PW; V.T = T; V.PH = PH;
-  beginChartLabels(L, T, PW, PH);
+  beginChartLabels(L, T, PW, PH); lpDrawMark("prep");
   const up = S.disp >= S.strike;
   const upCol = cssv("--up") || "#2ee59d";
   const dnCol = cssv("--dn") || "#ff5a5f";
@@ -10664,16 +14266,16 @@ requestAnimationFrame(draw);
     for (const ts of [S.open, S.close]) { g.beginPath(); g.moveTo(X(ts), T); g.lineTo(X(ts), T + PH); g.stroke(); }
     g.setLineDash([]);
   }
-  if (ST.chartStrike !== false && S.range > 15) {
+  if (ST.chartStrike !== false && (S.range > 15 || t1 < S.close)) {
     // Per-window strike steps (segmented, never one line across windows).
     g.save(); g.strokeStyle = CC("strikeColor", accent); g.globalAlpha = 0.55;
     g.lineWidth = 1.2; g.setLineDash([6, 4]);
-    const steps = (WH2.rows || []).filter(w => +w.strike > 0 && w.close > t0 && w.close - 900 < t1)
+    const steps = lpRowsSliceByClose(WH2.rows || [], t0, t1 + 900).filter(w => +w.strike > 0 && w.close > t0 && w.close - 900 < t1)
       .map(w => [w.close - 900, w.close, +w.strike]);
     steps.push([S.open, S.close, S.strike]);
     for (const [a, b, st] of steps) { g.beginPath(); g.moveTo(X(Math.max(a, t0)), Y(st)); g.lineTo(X(Math.min(b, t1)), Y(st)); g.stroke(); }
     g.restore();
-    drawChartLabel(g, fmt$(S.strike) + " strike (current)", L + 3, Y(S.strike) - 18, accent, L, PW, 100);
+    if (t1 >= S.open) drawChartLabel(g, fmt$(S.strike) + " strike (current)", L + 3, Y(S.strike) - 18, accent, L, PW, 100);
   } else if (ST.chartStrike !== false) {
     g.strokeStyle = CC("strikeColor", accent); g.lineWidth = CC("strikeWidth", 1.5); g.setLineDash(({solid: [], dot: [2, 4], dash: [6, 4]})[CC("strikeStyle", "dash")] || [6, 4]); g.beginPath(); g.moveTo(L, Y(S.strike)); g.lineTo(L + PW, Y(S.strike)); g.stroke(); g.setLineDash([]);
     drawChartLabel(g, fmt$(S.strike) + " strike", L + 3, Y(S.strike) - 18, accent, L, PW, 100);
@@ -10685,33 +14287,39 @@ requestAnimationFrame(draw);
       X(S.gap.to) + 4, T + 40, "#ffd166", L, PW, 65);
   }
   const chartMode = ST.chartType || "area";
-  if (chartMode === "candle" && S.candles.length) {
-    let visible = S.candles.filter(c => c[0] + 60 >= t0 && c[0] <= t1);
-    if (LONG && visible.length > 240) { // aggregate OHLC buckets, bounded draw
-      const bw = Math.ceil(visible.length / 240), agg = [];
-      for (let i = 0; i < visible.length; i += bw) {
-        const ch = visible.slice(i, i + bw);
-        agg.push([ch[0][0], ch[0][1], ch[ch.length - 1][2],
-          Math.max(...ch.map(c => c[3])), Math.min(...ch.map(c => c[4]))]);
-      }
-      visible = agg;
-    }
+  // v82 actual candles on Window pan-back + 1h/3h/6h (aggregated, cap
+  // 240 buckets) behind the price line; toggle in Settings.
+  const drawActualCandles = S.candles.length &&
+    (chartMode === "candle" ||
+     (ST.showRangeCandles !== false && (S.range > 15 || t1 < S.close)));
+  if (drawActualCandles) {
+    const visible = lpAggregateCandles(S.candles, t0, t1, 240);
     const cw = clamp(PW / Math.max(visible.length, 1) * .58, 2, 9);
+    g.save();
+    g.globalAlpha = chartMode === "candle" ? 1 : 0.55;
     for (const c of visible) {
-      const x = X(c[0] + 30), o = c[1], cl = c[2], hiC = c[3], loC = c[4], rising = cl >= o;
+      const x = X(c[0] + (c[5] || 60) / 2), o = c[1], cl = c[2],
+        hiC = c[3], loC = c[4], rising = cl >= o;
       const cc = rising ? (ST.cc && ST.candleUp ? ST.candleUp : upCol) : (ST.cc && ST.candleDn ? ST.candleDn : dnCol);
       g.strokeStyle = cc; g.fillStyle = cc; g.lineWidth = 1;
       g.beginPath(); g.moveTo(x, Y(hiC)); g.lineTo(x, Y(loC)); g.stroke();
       const top = Math.min(Y(o), Y(cl)), bh = Math.max(1.5, Math.abs(Y(cl) - Y(o)));
       g.fillRect(x - cw/2, top, cw, bh);
     }
-  } else {
+    g.restore();
+  }
+  if (chartMode !== "candle") {
     // Segments break at >90s gaps / >0.35% jumps; never connect across.
     g.beginPath();
     for (const seg of SEG.segments) seg.forEach(([t, p], i) => { const x = X(t), y = Y(p); i ? g.lineTo(x, y) : g.moveTo(x, y); });
     if (chartMode === "area") {
-      const grad = g.createLinearGradient(0, T, 0, T + PH);
-      grad.addColorStop(0, col); grad.addColorStop(1, "rgba(0,0,0,0)");
+      const gradKey = col + "|" + T + "|" + PH;
+      if (!LP_GRAD_CACHE || LP_GRAD_CACHE.key !== gradKey) {
+        const grad = g.createLinearGradient(0, T, 0, T + PH);
+        grad.addColorStop(0, col); grad.addColorStop(1, "rgba(0,0,0,0)");
+        LP_GRAD_CACHE = {key: gradKey, grad};
+      }
+      const grad = LP_GRAD_CACHE.grad;
       g.fillStyle = grad; g.globalAlpha = CC("fillAlpha", 24) / 100;
       for (const seg of SEG.segments) {
         if (seg.length < 2) continue;
@@ -10722,8 +14330,13 @@ requestAnimationFrame(draw);
       }
       g.globalAlpha = 1;
     }
-    for (const br of SEG.breaks.filter(b => b.to >= t0 && b.to <= t1 &&
-        (!LONG || (b.kind === "gap" && b.dt >= 1800))).slice(-(LONG ? 2 : 3)))
+    const gapBreaks = SEG.breaks.filter(b => b.to >= t0 && b.to <= t1 &&
+        (!LONG || (b.kind === "gap" && b.dt >= 1800)));
+    const largestGap = lpLargestGapBreak(gapBreaks);
+    for (const br of (chartLabelMode() === "full"
+        ? gapBreaks.slice(-(LONG ? 2 : 3))
+        : gapBreaks.filter(b => b === largestGap &&
+            !(S.gap && b.kind === "gap"))))
       drawChartLabel(g, br.kind === "gap" ? "gap " + Math.max(1, Math.round(br.dt / 60)) + "m"
         : "jump " + (br.jumpPct >= 0 ? "+" : "") + br.jumpPct.toFixed(2) + "%",
         X(br.to) + 4, T + 58, "#ffd166", L, PW, 45);
@@ -10740,7 +14353,7 @@ requestAnimationFrame(draw);
   if (LONG) {
     // Sparse graded outcome dots (real strike+end only) + legend note.
     g.save();
-    for (const mk of lpOutcomeMarkers(WH2.rows, t0, t1, 96)) {
+    for (const mk of lpOutcomeMarkers(lpRowsSliceByClose(WH2.rows || [], t0, t1), t0, t1, 96)) {
       g.beginPath(); g.arc(X(mk.t), Y(mk.end), 2.6, 0, 7);
       g.fillStyle = mk.up ? upCol : dnCol; g.globalAlpha = 0.75; g.fill();
     }
@@ -10748,23 +14361,14 @@ requestAnimationFrame(draw);
     drawChartLabel(g, "Long range: price + strike steps + outcome dots · forecasts hidden",
       L + 4, T + PH - 20, "#8593a3", L, PW, 35);
   }
-  if (OVERLAY && ST.showPred !== false && ST.predHist !== false) {
+  lpDrawMark("candles");
+  if (ST.showPred !== false && ST.predHist !== false) {
     const hw = clamp(PW / 18 * .55, 3, 8);
     const gradeCap = lpGradeLabels(PRED_HIST, t0, t1, 3);
     for (const f of PRED_HIST) {
       if ((PRED && f.for === PRED.for) || f.for + 900 < t0 || f.for > t1) continue;
-      if (S.range === 15 && f.for < S.open - 900) continue; // Window: current + previous only
-      if (S.range > 15) {
-        // Long ranges: graded pred/actual end markers only, no candle clusters.
-        if (f.res && f.res.predEnd != null) {
-          g.save(); g.beginPath(); g.arc(X(f.for + 900), Y(f.res.predEnd), 3, 0, 7);
-          g.fillStyle = ST.ghostColor || "#b388ff"; g.fill();
-          if (f.res.actualEnd != null) { g.beginPath(); g.arc(X(f.for + 900), Y(f.res.actualEnd), 3, 0, 7);
-            g.strokeStyle = "#fff"; g.lineWidth = 1; g.stroke(); }
-          g.restore();
-        }
-        continue;
-      }
+      if (S.range === 15 && t1 >= S.close - 60 && f.for < S.open - 900) continue; // live Window: current + previous; panned: in-view history
+      if (S.range > 15) continue; // sparse saved-forecast renderer below
       if (lpForecastStale(f, S.open, S.price)) continue; // stale: grading facts only, not main chart
       const dynView = lpDynDeclutter(ST);
       if (f.for === S.open && (!dynView.preserved ||
@@ -10827,7 +14431,7 @@ requestAnimationFrame(draw);
             const fcCal2 = forecastCalibration();
             const lc2 = lpLearningCurve(f.line, fcCal2.perCandle, f.for);
             lpDrawCurve(g, lc2.pts, X, Y, "#4dd0e1", 2.2, 0.9);
-            drawChartLabel(g, "learning-adjusted" +
+            if (ST.showLearningLabel === true) drawChartLabel(g, "learning-adjusted" +
               (lc2.maxAdjBps < 1 ? " (tiny)" : " " + lc2.maxAdjBps + "bps"),
               X(et) - 150, Y(ep) + 8, "#4dd0e1", L, PW, 42);
           } catch (e) {}
@@ -10843,7 +14447,7 @@ requestAnimationFrame(draw);
       const wrong = f.res && f.res.candleErrs ? wrongCandleCount(f.res.candleErrs) : 0;
       const flabel = f.res ? (f.res.dir ? "✓ " : "✗ ") + (w < 520 ? "" : "FORECAST ") + (f.res.end >= 0 ? "+" : "") + (f.res.end * 100).toFixed(3) + "%" + (wrong ? " · " + wrong + " wrong" : "") :
         f.for === S.open ? (presInv.invalidated
-          ? "Preserved forecast invalidated — dynamic forecast active"
+          ? "Preserved invalidated · dynamic active"
           : "Preserved forecast candles (window-open, graded)") : "FORECAST · preserved";
       if (!f.res || gradeCap.show.has(f.for))
         drawChartLabel(g, flabel, X(Math.max(f.for, f.candles[0] ? f.candles[0].t : f.for)) + 4, T + PH - 20, presInv.invalidated ? "#ffd166" : ST.ghostColor || "#b388ff", L, PW, presInv.invalidated ? 96 : 40);
@@ -10852,9 +14456,65 @@ requestAnimationFrame(draw);
     if (gradeCap.hidden > 0)
       drawChartLabel(g, "+" + gradeCap.hidden + " more forecast grades", L + 4, T + PH - 20, ST.ghostColor || "#b388ff", L, PW, 35);
   }
-  if (OVERLAY && ST.showPred !== false && PRED && Array.isArray(PRED.candles) && PRED.for >= S.open) {
+  if (S.range > 15 && ST.showPred !== false && ST.predHist !== false) {
+    // v82 saved forecasts on 1h/3h/6h+: sparse sampled forecast lines +
+    // end dots + grade markers; mini hollow candles up to 3h. Bounded
+    // count so static-layer draw stays cheap.
+    const maxF = S.range <= 60 ? 12 : S.range <= 180 ? 16 :
+      S.range <= 360 ? 20 : 24;
+    const sampled = lpSavedForecastSample(PRED_HIST, t0, t1, maxF);
+    const gc2 = ST.ghostColor || "#b388ff";
+    g.save();
+    for (const f of sampled) {
+      ensureForecastLine(f);
+      if (S.range <= 360 && ST.showRangeCandles !== false) { // mini forecast candles, low opacity
+        const mw = clamp(PW / ((t1 - t0) / 60) * .55, 1.5, 5);
+        g.setLineDash([2, 2]); g.lineWidth = 1;
+        for (const c of f.candles) {
+          if (c.t + 60 < t0 || c.t > t1) continue;
+          const x = X(c.t + 30);
+          g.strokeStyle = c.c >= c.o ? upCol : dnCol; g.globalAlpha = 0.35;
+          g.beginPath(); g.moveTo(x, Y(c.h)); g.lineTo(x, Y(c.l)); g.stroke();
+          g.strokeRect(x - mw / 2, Math.min(Y(c.o), Y(c.c)), mw,
+            Math.max(1.5, Math.abs(Y(c.c) - Y(c.o))));
+        }
+        g.setLineDash([]);
+      }
+      if (f.line && f.line.length > 1) {
+        g.globalAlpha = 0.8; g.strokeStyle = gc2; g.lineWidth = 1.6;
+        g.setLineDash([5, 4]); g.beginPath();
+        f.line.forEach(([t, p], i) => { const x = X(t), y = Y(p);
+          i ? g.lineTo(x, y) : g.moveTo(x, y); });
+        g.stroke(); g.setLineDash([]);
+        const [et, ep] = f.line[f.line.length - 1];
+        g.globalAlpha = 1; g.beginPath(); g.arc(X(et), Y(ep), 3, 0, 7);
+        g.fillStyle = gc2; g.fill();
+        if (f.res && f.res.actualEnd != null) {
+          g.beginPath(); g.arc(X(et), Y(f.res.actualEnd), 3, 0, 7);
+          g.strokeStyle = "#fff"; g.lineWidth = 1.2; g.stroke();
+          g.font = "bold 10px system-ui"; g.textAlign = "center";
+          g.textBaseline = "middle";
+          g.fillStyle = f.res.dir ? upCol : dnCol;
+          g.fillText(f.res.dir ? "✓" : "✗", X(et), Y(f.res.actualEnd) - 10);
+        }
+      }
+    }
+    g.restore();
+    if (sampled.length) {
+      const lastF = sampled[sampled.length - 1];
+      ensureForecastLine(lastF);
+      if (lastF.line && lastF.line.length) {
+        const [et, ep] = lastF.line[lastF.line.length - 1];
+        drawChartLabel(g, "saved pred end " + fmt$(ep, 0),
+          X(et) - 130, Y(ep) - 18, gc2, L, PW, 50);
+      }
+      drawChartLabel(g, "saved forecasts ×" + sampled.length +
+        " (sparse)", L + 4, T + 4, gc2, L, PW, 44);
+    }
+  }
+  if (OVERLAY && t1 >= S.open && ST.showPred !== false && PRED && Array.isArray(PRED.candles) && PRED.for >= S.open) {
     const pcw = clamp(PW / 18 * .55, 3, 8);
-    g.save(); g.globalAlpha = 0.62; g.setLineDash([3,3]); g.strokeStyle = ST.ghostColor || "#b388ff";
+    g.save(); g.globalAlpha = 0.38; g.setLineDash([3,3]); g.strokeStyle = ST.ghostColor || "#b388ff";
     g.beginPath(); g.moveTo(X(PRED.for),T); g.lineTo(X(PRED.for),T+PH); g.stroke(); g.setLineDash([]);
     for (const c of PRED.candles) {
       if (c.t+60<t0 || c.t>t1) continue;
@@ -10862,8 +14522,8 @@ requestAnimationFrame(draw);
       // Hollow dashed = forecast candle, never solid like actual candles.
       g.strokeStyle=cc; g.fillStyle=cc; g.lineWidth=1.2; g.setLineDash([2,2]);
       g.beginPath(); g.moveTo(x,Y(c.h)); g.lineTo(x,Y(c.l)); g.stroke();
-      g.globalAlpha=0.12; g.fillRect(x-pcw/2,Math.min(Y(c.o),Y(c.c)),pcw,Math.max(1.5,Math.abs(Y(c.c)-Y(c.o))));
-      g.globalAlpha=0.62; g.strokeRect(x-pcw/2,Math.min(Y(c.o),Y(c.c)),pcw,Math.max(1.5,Math.abs(Y(c.c)-Y(c.o))));
+      g.globalAlpha=0.07; g.fillRect(x-pcw/2,Math.min(Y(c.o),Y(c.c)),pcw,Math.max(1.5,Math.abs(Y(c.c)-Y(c.o))));
+      g.globalAlpha=0.38; g.strokeRect(x-pcw/2,Math.min(Y(c.o),Y(c.c)),pcw,Math.max(1.5,Math.abs(Y(c.c)-Y(c.o))));
       g.setLineDash([]);
     }
     ensureForecastLine(PRED);
@@ -10887,19 +14547,19 @@ requestAnimationFrame(draw);
           const fcCal = forecastCalibration();
           const lc = lpLearningCurve(PRED.line, fcCal.perCandle, PRED.for);
           lpDrawCurve(g, lc.pts, X, Y, "#4dd0e1", 2.2, 0.95);
-          drawChartLabel(g, "learning-adjusted forecast" +
+          if (ST.showLearningLabel === true) drawChartLabel(g, "learning-adjusted forecast" +
             (lc.maxAdjBps < 1 ? " (corrections tiny)" :
              " (max " + lc.maxAdjBps + "bps)"),
             X(et) - 170, Y(ep) + 8, "#4dd0e1", L, PW, 42);
         } catch (e) {}
       }
-      g.globalAlpha = 0.62;
+      g.globalAlpha = 0.38;
     }
-    drawChartLabel(g, (w < 520 ? "NEXT FORECAST (hollow)" : "NEXT-WINDOW FORECAST candles (hollow = forecast)") + (PRED.anchor ? " · anchored " + fmt$(PRED.anchor, 0) : ""),
+    if (ST.showNextWindowLabel === true) drawChartLabel(g, (w < 520 ? "NEXT FORECAST (hollow)" : "NEXT-WINDOW FORECAST candles (hollow = forecast)") + (PRED.anchor ? " · anchored " + fmt$(PRED.anchor, 0) : ""),
       X(PRED.for) + 4, T + 4, ST.ghostColor || "#b388ff", L, PW, 70);
     g.restore();
   }
-  if (OVERLAY && ST.showPred !== false && REM && Array.isArray(REM.candles) && lpDynDeclutter(ST).remainder) {
+  if (OVERLAY && t1 >= S.open && ST.showPred !== false && REM && Array.isArray(REM.candles) && lpDynDeclutter(ST).remainder) {
     g.save(); g.globalAlpha = 0.95; g.strokeStyle = "#ffd166"; g.lineWidth = 2; g.setLineDash([5,4]);
     g.beginPath(); g.moveTo(X(now), Y(S.disp));
     for (const c of REM.candles) g.lineTo(X(c.t + 60), Y(c.c));
@@ -10913,14 +14573,14 @@ requestAnimationFrame(draw);
       lpDrawCurve(g, remHi, X, Y, "#ffd166", 1, 0.3, [2, 4]);
       lpDrawCurve(g, remLo, X, Y, "#ffd166", 1, 0.3, [2, 4]);
     }
-    if (lpDynDeclutter(ST).remainderLabel) drawChartLabel(g, "LIVE REMAINDER", X(now) + 4, T + 22, "#ffd166", L, PW, 80);
+    if (lpDynDeclutter(ST).remainderLabel) drawChartLabel(g, "LIVE REMAINDER", X(now) + 4, T + 22, "#ffd166", L, PW, 58);
     if (REM.candles.length) drawChartLabel(g, "remainder end " + fmt$(REM.candles[REM.candles.length-1].c, 0), X(S.close) - 118, Y(REM.candles[REM.candles.length-1].c) - 18, "#ffd166", L, PW, 88);
     g.restore();
   }
 
   // Dynamic forecast curve (v64): distinct pink, full current window,
   // subtle lerp animation between versions, band + end label.
-  if (ST.showPred !== false && S.range === 15 && ST.dynForecast !== false) {
+  if (ST.showPred !== false && S.range <= 60 && t1 >= S.open && ST.dynForecast !== false) {
     try {
       const dyn = dynamicForecast();
       if (dyn && dyn.open === S.open && Array.isArray(dyn.points)) {
@@ -10956,8 +14616,10 @@ requestAnimationFrame(draw);
         g.beginPath(); g.arc(X(S.close), Y(dyn.end), 4, 0, 7);
         g.fillStyle = dc; g.fill(); g.strokeStyle = "#fff"; g.lineWidth = 1.2; g.stroke();
         const ageS = Math.max(0, Math.round(now - dyn.at));
-        drawChartLabel(g, "Dynamic forecast end " + fmt$(dyn.end, 0) +
-          " · updated " + ageS + "s ago · v" + dyn.v,
+        drawChartLabel(g, chartLabelMode() === "simple"
+          ? "dyn end " + fmt$(dyn.end, 0) + " · " + ageS + "s"
+          : "Dynamic forecast end " + fmt$(dyn.end, 0) +
+            " · updated " + ageS + "s ago · v" + dyn.v,
           X(S.close) - 190, Y(dyn.end) - 18, dc, L, PW, 95);
         // Dynamic forecast CANDLES: remaining minutes, regenerated each
         // dynamic version (gradually changing), hollow outline + direction
@@ -10971,23 +14633,23 @@ requestAnimationFrame(draw);
             const x = X(c.t + 30), cc = c.dir > 0 ? upCol : dnCol;
             g.strokeStyle = dc;
             g.beginPath(); g.moveTo(x, Y(c.h)); g.lineTo(x, Y(c.l)); g.stroke();
-            g.globalAlpha = 0.22; g.fillStyle = cc;
+            g.globalAlpha = 0.14; g.fillStyle = cc;
             g.fillRect(x - dcw / 2, Math.min(Y(c.o), Y(c.c)), dcw,
               Math.max(1.5, Math.abs(Y(c.c) - Y(c.o))));
-            g.globalAlpha = 0.95; g.strokeStyle = dc;
+            g.globalAlpha = 0.78; g.strokeStyle = dc;
             g.strokeRect(x - dcw / 2, Math.min(Y(c.o), Y(c.c)), dcw,
               Math.max(1.5, Math.abs(Y(c.c) - Y(c.o))));
           }
           g.setLineDash([]); g.restore();
           if (dcandles.length)
             drawChartLabel(g, "dynamic forecast candles (update live)",
-              X(dcandles[0].t + 30) + 6, T + 22, dc, L, PW, 84);
+              X(dcandles[0].t + 30) + 6, T + 22, dc, L, PW, 58);
         }
         g.restore();
       }
     } catch (e) { try { logErr("dynamic-chart", e); } catch (x) {} }
   }
-  if (OVERLAY && GH) {
+  if (OVERLAY && t1 >= S.open && GH) {
     const gc = ST.ghostColor || "#b388ff", line = () => { g.beginPath(); GH.forEach((p, i) => { const x = X(p.t), y = Y(p.c); i ? g.lineTo(x, y) : g.moveTo(x, y); }); };
     const band = (k, a) => { g.beginPath(); GH.forEach((p, i) => { const x = X(p.t), y = Y(p.c + p[k]); i ? g.lineTo(x, y) : g.moveTo(x, y); }); for (let i = GH.length - 1; i >= 0; i--) g.lineTo(X(GH[i].t), Y(GH[i].c - GH[i][k])); g.closePath(); g.globalAlpha = a; g.fillStyle = gc; g.fill(); };
     g.save(); g.beginPath(); g.rect(L, T, PW, PH); g.clip();
@@ -11000,7 +14662,7 @@ requestAnimationFrame(draw);
     g.globalAlpha = 0.9; g.strokeStyle = gc; g.lineWidth = 2; g.lineCap = "round"; g.setLineDash([2, 5]); line(); g.stroke();
     const xc = X(S.close); g.globalAlpha = 0.45; g.lineWidth = 1; g.setLineDash([3, 4]); g.beginPath(); g.moveTo(xc, T); g.lineTo(xc, T + PH); g.stroke(); g.setLineDash([]);
     const lean = Math.abs(GH.pu - 0.5) < 0.005 ? "EVEN" : (GH.pu > 0.5 ? "UP " : "DOWN ") + pctDisp(Math.max(GH.pu, 1 - GH.pu)) + "% (history)";
-    drawChartLabel(g, w < 520 ? "NEXT · " + lean : "NEXT WINDOW · lean " + lean,
+    if (ST.showNextWindowLabel === true) drawChartLabel(g, w < 520 ? "NEXT · " + lean : "NEXT WINDOW · lean " + lean,
       xc + 4, T + (PRED ? 22 : 4), gc, L, PW, 60);
     g.restore();
   }
@@ -11022,7 +14684,7 @@ requestAnimationFrame(draw);
   if (ST.showGraphEvents !== false && S.range === 15) {
     try {
       const evs = (GE.liveOpen === S.open ? GE.live : []).concat(
-        ((WH2.rows || []).find(w => w.close === S.open) || {}).events || []);
+        (wh2Row(S.open) || {}).events || []);
       g.save(); g.font = "bold 10px system-ui"; g.textAlign = "center"; g.textBaseline = "middle";
       for (const e of evs.filter(e => e.t >= t0 && e.t <= t1).slice(-6)) {
         const x = X(e.t), y = Y(e.price), meta = LP_GE_TYPES[e.type] || {};
@@ -11041,18 +14703,8 @@ requestAnimationFrame(draw);
     else { g.moveTo(x, y + s); g.lineTo(x + s, y - s); g.lineTo(x - s, y - s); }
     g.closePath(); g.fillStyle = upq ? upCol : dnCol; g.fill(); g.strokeStyle = "#fff"; g.lineWidth = 1.2; g.stroke();
   }
-  const ex = X(now), ey = Y(S.disp), pulse = 4 + 3 * (0.5 + 0.5 * Math.sin(now * 4));
-  g.beginPath(); g.arc(ex, ey, pulse + 3, 0, 7); g.fillStyle = col; g.globalAlpha = 0.25; g.fill(); g.globalAlpha = 1;
-  g.beginPath(); g.arc(ex, ey, 4, 0, 7); g.fillStyle = col; g.fill();
   g.restore();
-
-  const label = "$" + Math.round(S.disp).toLocaleString();
-  g.fillStyle = col; g.fillRect(L + PW + 2, ey - 9, R - 4, 18);
-  g.fillStyle = CC("tagText", "#081018"); g.textAlign = "left"; g.textBaseline = "middle"; g.font = "bold 11px system-ui";
-  g.fillText(label, L + PW + 6, ey);
-  $("#chartNow").textContent = "LIVE · " + (up ? "ABOVE STRIKE" : "BELOW STRIKE");
-  $("#chartMove").textContent = (S.disp >= S.strike ? "+" : "") + (S.disp - S.strike).toFixed(2) + " vs strike";
-  try { const mm = model(now); if (mm && mm.left <= 500 && (!V.snap || V.snap.close !== S.close)) { const R3 = PS.res; V.snap = {close: S.close, pUp: R3 && R3.pUp != null ? R3.pUp : null, pm: mm.p}; } } catch (e) {}
+  lpDrawMark("bandsCurves");
   try {
     const AR = arrowForecast(now);
     if (AR) {
@@ -11060,22 +14712,23 @@ requestAnimationFrame(draw);
       if (OVERLAY && ST.showSaw !== false) drawSawBadge(g, AR, L, T, PW, w < 520, !!(PRED || GH));
     }
   } catch (e) {}
+  try { const mm = model(now); if (mm && mm.left <= 500 && (!V.snap || V.snap.close !== S.close)) { const R3 = PS.res; V.snap = {close: S.close, pUp: R3 && R3.pUp != null ? R3.pUp : null, pm: mm.p}; } } catch (e) {}
   flushChartLabels(g);
-  $("#czNow").hidden = !(Math.abs(V.pan) > 1 || V.zoom !== 1 || V.yz !== 1);
-  if (V.cx != null && V.cx >= L && V.cx <= L + PW && V.cy >= T && V.cy <= T + PH) {
-    const tt = t0 + (V.cx - L) / PW * (t1 - t0), pp = yMax - (V.cy - T) / PH * (yMax - yMin);
-    if (ST.crosshair !== false) {
-    g.save(); g.strokeStyle = ST.crosshairColor || "rgba(255,255,255,.35)"; g.globalAlpha = 0.45; g.setLineDash([4, 4]); g.lineWidth = 1;
-    g.beginPath(); g.moveTo(V.cx, T); g.lineTo(V.cx, T + PH); g.moveTo(L, V.cy); g.lineTo(L + PW, V.cy); g.stroke(); g.restore();
-    }
-    g.font = "bold 11px system-ui"; g.textBaseline = "middle";
-    g.fillStyle = "#2a3a4c"; g.fillRect(L + PW + 2, V.cy - 9, R - 4, 18);
-    g.fillStyle = "#e8eef5"; g.textAlign = "left"; g.fillText("$" + Math.round(pp).toLocaleString(), L + PW + 6, V.cy);
-    const ts = lpFmtT(tt);
-    const tw = g.measureText(ts).width + 12, tx = clamp(V.cx - tw / 2, L, L + PW - tw);
-    g.fillStyle = "#2a3a4c"; g.fillRect(tx, T + PH + 2, tw, 16);
-    g.fillStyle = "#e8eef5"; g.textAlign = "center"; g.fillText(ts, tx + tw / 2, T + PH + 10);
+  lpDrawMark("labels");
+  const fullMs = performance.now() - pn;
+  LP_PERF.fullDrawMs.push(fullMs);
+  if (LP_PERF.fullDrawMs.length > 60) LP_PERF.fullDrawMs.shift();
+  if (LP_DRAW_MARKS) {
+    const m = LP_DRAW_MARKS;
+    lpPerfSection("prep", (m.prep || pn) - pn);
+    lpPerfSection("candles", (m.candles || m.prep || pn) - (m.prep || pn));
+    lpPerfSection("bandsCurves",
+      (m.bandsCurves || m.candles || pn) - (m.candles || m.prep || pn));
+    lpPerfSection("labels", (m.labels || pn + fullMs) -
+      (m.bandsCurves || m.candles || pn));
+    LP_DRAW_MARKS = null;
   }
+  lpPerfCount("chartFull");
 }
 
 // ---------- wiring ----------
@@ -11092,7 +14745,7 @@ function zoomView(v, f, fr) {
   const cfr = clamp(fr, 0, 1), tp = v.t0 + cfr * (v.t1 - v.t0);
   const zoom = clamp(v.zoom * f, 0.25, 40);
   const sp = v.s0 / zoom, n0 = tp - cfr * sp;
-  return {zoom, pan: clamp(v.b1 - (n0 + sp), 0, Math.max(21600, v.s0 || 0))};
+  return {zoom, pan: clamp(v.b1 - (n0 + sp), 0, Math.max(86400, v.s0 || 0))};
 }
 // Double-tap-to-reset decision. A tap only counts if the whole gesture was a
 // single pointer that barely moved and was brief. Pinch gestures set tapOK
@@ -11274,13 +14927,13 @@ function nowAnchorX() {
       else if (a.kind === "pan") {
         if (V.PW > 10) {
           V.pan = clamp(V.pan + a.dx / V.PW * (V.t1 - V.t0),
-            -60, Math.max(21600, V.s0 || 0));
+            -60, Math.max(86400, V.s0 || 0));
           syncCzNow();
         }
       } else if (a.kind === "pinch") {
         if (a.centerDx && V.PW > 10)
           V.pan = clamp(V.pan + a.centerDx / V.PW * (V.t1 - V.t0),
-            -60, Math.max(21600, V.s0 || 0));
+            -60, Math.max(86400, V.s0 || 0));
         if (a.factor && a.factor !== 1) zoomAt(a.factor, a.cx);
         if (a.yFactor && a.yFactor !== 1) {
           V.yz = clamp(V.yz * a.yFactor, 0.3, 12); syncCzNow();
@@ -11398,6 +15051,11 @@ async function pullRecorderTicks() {
   } catch (e) {}
 }
 function resumeSync(reason) {
+  // v83: settlement sweep first on every resume — no zombie open bets.
+  try { settleAll(nowS()); } catch (e) {}
+  // v83: app switch return — repaint cached DNA/templates immediately,
+  // restore/merge refreshes async behind it (no blank 0 templates).
+  try { DNA.lastRender = 0; renderDna(nowS()); } catch (e) {}
   const now = Date.now();
   if (now - lastResumeSync < 60000) return;
   lastResumeSync = now;
@@ -11433,6 +15091,26 @@ let wl = null; const wake = async () => { try { if (ST.wake && navigator.wakeLoc
 // (gfSystemCard) get toggles too. One truth: ST.collapsed + qol sync
 // events; aria-expanded on the toggle; state persists across layouts.
 const LP_MODULE_SELECTOR = "#sidePanel > .card";
+// v84: expand/collapse/click must not shoot the page: capture window +
+// panel scroll, restore after layout (rAF), refocus without scrolling.
+function lpPreserveScroll(fn) {
+  const winY = window.scrollY;
+  const panel = document.getElementById("sidePanel");
+  const panelY = panel ? panel.scrollTop : 0;
+  const ae = document.activeElement;
+  const out = fn();
+  const restore = () => {
+    if (panel && panel.scrollTop !== panelY) panel.scrollTop = panelY;
+    if (window.scrollY !== winY) window.scrollTo(window.scrollX, winY);
+  };
+  restore();
+  requestAnimationFrame(restore);
+  if (ae && ae.focus && document.contains(ae)) {
+    try { ae.focus({preventScroll: true}); } catch (e) {}
+  }
+  return out;
+}
+window.__lpPreserveScroll = lpPreserveScroll;
 function lpSetModuleCollapsed(card, collapsed, dispatch) {
   card.classList.toggle("collapsed", collapsed);
   ST.collapsed[card.id] = collapsed;
@@ -11477,7 +15155,8 @@ function lpRegisterModule(card) {
        (narrow && (card.id === "coachCard" || card.id === "aiCard")));
   lpSetModuleCollapsed(card, collapsed, false);
   btn.addEventListener("click", () => {
-    lpSetModuleCollapsed(card, !card.classList.contains("collapsed"), true);
+    lpPreserveScroll(() =>
+      lpSetModuleCollapsed(card, !card.classList.contains("collapsed"), true));
   });
 }
 window.__lpRegisterModule = lpRegisterModule;
@@ -11519,11 +15198,14 @@ function applyLook() {
   if (src && !/^data:image\//i.test(src) && !/^https:\/\//i.test(src)) src = "";
   ui.textContent = "";
   const card = document.querySelector(".card"), mm = card ? (getComputedStyle(card).backgroundColor.match(/[\d.]+/g) || null) : null;
-  const dim = clamp(+ST.bgDim >= 0 ? +ST.bgDim : 45, 0, 90) / 100, blur = clamp(+ST.bgBlur || 0, 0, 20), fit = ST.bgFit || "cover", ca = clamp(+ST.cardAlpha || 100, 30, 100) / 100;
+  const perfPlan = lpPerfNowPlan();
+  const dim = clamp(+ST.bgDim >= 0 ? +ST.bgDim : 45, 0, 90) / 100,
+    blur = Math.min(clamp(+ST.bgBlur || 0, 0, 20), perfPlan.blurCap),
+    fit = ST.bgFit || "cover", ca = clamp(+ST.cardAlpha || 100, 30, 100) / 100;
   let css = "";
   if (src) {
     const u = 'url("' + src.replace(/\\/g, "%5C").replace(/"/g, "%22").replace(/[\r\n]/g, "") + '")';
-    layer.style.cssText = "position:fixed;inset:-" + blur * 2 + "px;z-index:-1;pointer-events:none;overflow:hidden;filter:blur(" + blur + "px);background:" + (fit === "tile" ? u + " top left / auto repeat" : u + " center / " + fit + " no-repeat");
+    layer.style.cssText = "position:fixed;inset:-" + blur * 2 + "px;z-index:-1;pointer-events:none;overflow:hidden;filter:" + (blur ? "blur(" + blur + "px)" : "none") + ";background:" + (fit === "tile" ? u + " top left / auto repeat" : u + " center / " + fit + " no-repeat");
     css += "#bgLayer::after{content:'';position:absolute;inset:0;background:rgba(0,0,0," + dim + ")}html{background:var(--bg)}html body{background:transparent!important}#shell{position:relative;z-index:1}#app{position:relative;z-index:1}.topbar{z-index:100}.nav-mobile{z-index:120}.modal-bg{z-index:200}#toast{z-index:300}";
     if (mm && ca < 1) css += ".card{background-color:rgba(" + mm[0] + "," + mm[1] + "," + mm[2] + "," + ca + ")!important}";
   } else layer.style.cssText = "display:none";
@@ -11593,6 +15275,10 @@ function applySettings() {
   $("#callCard").hidden = !ST.showCalls; $("#patCard").hidden = !ST.showPat; $("#boardCard").hidden = !ST.showBoard; $("#tellCard").hidden = !ST.showTell; $("#whaleCard").hidden = !ST.showWhale;
   const ac = $("#autoCard"); if (ac) ac.hidden = ST.showAuto === false;
   const cc = $("#coachCard"); if (cc) cc.hidden = ST.showCoach === false;
+  const oc = $("#oracleCard"); if (oc) oc.hidden = ST.showOracle === false;
+  const pc = $("#proofCard"); if (pc) pc.hidden = ST.showProof === false;
+  document.body.classList.toggle("beginner-mode", !!ST.beginnerMode);
+  const bc = $("#beginnerCard"); if (bc) bc.hidden = !(ST.beginnerMode || !ST.beginnerSeen);
   const aic = $("#aiCard"); if (aic) aic.hidden = ST.showAI === false;
   const fcc = $("#forecasterCard"); if (fcc) fcc.hidden = ST.showForecaster === false;
   if (ST.showPat || ST.showBoard) PS.key = "";
@@ -11641,7 +15327,18 @@ window.__lpBoot("buildSettings start");
   };
   visualBind("#s_bgurl", "bgUrl", e => e.value.trim()); visualBind("#s_bgdim", "bgDim", e => clamp(parseInt(e.value, 10) || 0, 0, 90)); visualBind("#s_bgblur", "bgBlur", e => clamp(parseInt(e.value, 10) || 0, 0, 20));
   visualBind("#s_bgfit", "bgFit", e => e.value); visualBind("#s_calpha", "cardAlpha", e => clamp(parseInt(e.value, 10) || 100, 30, 100)); visualBind("#s_fps", "fps", e => parseInt(e.value, 10) || 30);
+  const perfBind = (sel, key, parse) => { const el = $(sel); if (!el) return;
+    el.addEventListener("change", () => { ST[key] = parse(el); saveST();
+      lpPerfNowPlan(true); applyLook(); lpPerfHudPaint(); }); };
+  perfBind("#s_perfMode", "perfMode", el => el.value);
+  perfBind("#s_perfHud", "perfHud", el => !!el.checked);
+  perfBind("#s_perfLowPowerAuto", "perfLowPowerAuto", el => !!el.checked);
   $("#s_bgurl").value = ST.bgUrl || ""; $("#s_bgdim").value = ST.bgDim; $("#s_bgblur").value = ST.bgBlur; $("#s_bgfit").value = ST.bgFit || "cover"; $("#s_calpha").value = ST.cardAlpha; $("#s_fps").value = String(ST.fps || 30);
+  if ($("#s_perfMode")) $("#s_perfMode").value = ST.perfMode || "auto";
+  if ($("#s_perfHud")) $("#s_perfHud").checked = !!ST.perfHud;
+  if ($("#s_perfLowPowerAuto"))
+    $("#s_perfLowPowerAuto").checked = ST.perfLowPowerAuto !== false;
+  lpPerfNowPlan(true); lpPerfHudPaint();
   $("#s_bgclear").onclick = () => { try { localStorage.removeItem(BGKEY); } catch (e) {} ST.bgUrl = ""; $("#s_bgurl").value = ""; saveST(); applyLook(); toast("Backdrop removed"); };
   $("#s_bgfile").onchange = (e) => {
     const f = e.target.files[0]; if (!f) return; const rd = new FileReader();
@@ -11655,6 +15352,10 @@ window.__lpBoot("buildSettings start");
   visualBind("#s_chartwidth", "chartWidth", e => clamp(parseFloat(e.value) || 2, 1, 4));
   visualBind("#s_chartheight", "chartHeight", e => clamp(parseInt(e.value, 10) || 300, 180, 520));
   if ($("#s_kalshiMode")) { $("#s_kalshiMode").value = kalshiMode(); $("#s_kalshiMode").onchange = (e) => setKalshiMode(e.target.value); }
+  if ($("#s_dataRoute")) { $("#s_dataRoute").value = ST.dataRoute || "";
+    $("#s_dataRoute").onchange = (e) => { ST.dataRoute = e.target.value;
+      saveST(); toast("Data route: " + (ST.dataRoute || "default") +
+        " (web default Direct, no Cloudflare)"); loadKalshi(true); }; }
   // v47 quote-proxy choice: Off / Supabase / Home WiFi. Routing itself is in
   // the fetch wrapper; this only persists mode + per-mode URLs and tests health.
   (function quoteProxyUI() {
@@ -11746,6 +15447,7 @@ window.__lpBoot("buildSettings start");
   const bind = (id, key, get) => { $(id).onchange = () => { ST[key] = get($(id)); if (key === "autoMode" && ST.autoMode === "free" && !ST.alwaysPaperExplicit) ST.alwaysPaperTrade = true; if (key === "localModel") { ST.localModelExplicit = true; ST.localModelUserOffAt = ST.localModel ? 0 : Date.now(); } if (key === "localModelOverlay") ST.localModelOverlayExplicit = true; saveST(); applySettings(); if (key === "wake") { if (ST.wake) wake(); else if (wl && wl.release) wl.release().catch(() => {}); } }; };
   bind("#s_calls", "showCalls", (e) => e.checked); bind("#s_pat", "showPat", (e) => e.checked);
   bind("#s_realisticFills", "realisticFills", (e) => e.checked);
+  if ($("#s_probeSimulated")) { bind("#s_probeSimulated", "probeSimulated", (e) => e.checked); $("#s_probeSimulated").checked = ST.probeSimulated !== false; }
   if ($("#s_allowSimulatedFills")) { bind("#s_allowSimulatedFills", "allowSimulatedFills", (e) => e.checked);
     $("#s_allowSimulatedFills").checked = !!ST.allowSimulatedFills; }
   if ($("#s_lowBatteryNotify")) { bind("#s_lowBatteryNotify", "lowBatteryNotify", (e) => e.checked);
@@ -11796,12 +15498,12 @@ window.__lpBoot("buildSettings start");
   $("#s_localModelReset").onclick = () => {
     if (confirm("Reset local model grading history? Gate progress (n/100) restarts.") &&
         window.__lpLocalModel) window.__lpLocalModel.resetHistory();
-  }; bind("#s_chartLabels", "chartLabels", (e) => e.value);
-  $("#s_aminpw").value = ST.autoMinPw; $("#s_astake").value = ST.autoStakePct; $("#s_ucal").checked = ST.useCalib !== false; $("#s_wrongCandles").checked = ST.showWrongCandles !== false; const fgEl = $("#s_forecastGrades"); if (fgEl) fgEl.checked = ST.showForecastGrades !== false; const geEl = $("#s_graphEvents"); if (geEl) geEl.checked = ST.showGraphEvents !== false; const ccEl = $("#s_chartCurves"); if (ccEl) ccEl.checked = ST.chartCurves !== false; const lesEl = $("#s_learnEventSignal"); if (lesEl) lesEl.checked = ST.learnEventSignal === true; const ltcEl = $("#s_learnTimingCorrection"); if (ltcEl) ltcEl.checked = ST.learnTimingCorrection === true; const lcEl = $("#legendCurves"); if (lcEl) lcEl.hidden = ST.chartCurves === false; const dfEl = $("#s_dynForecast"); if (dfEl) dfEl.checked = ST.dynForecast !== false; const dsEl = $("#s_dynSensitivity"); if (dsEl) dsEl.value = ST.dynSensitivity || "balanced"; const dpEl = $("#s_dynShowPreserved"); if (dpEl) dpEl.checked = ST.dynShowPreserved !== false; const fclEl = $("#s_forecastCandleLayer"); if (fclEl) fclEl.value = lpCandleLayerValid(ST.forecastCandleLayer); const drEl = $("#s_dynShowRemainder"); if (drEl) drEl.checked = ST.dynShowRemainder === true; const dtEl = $("#s_dynTradeSignal"); if (dtEl) dtEl.checked = ST.dynTradeSignal === true; const ldEl = $("#legendDynamic"); if (ldEl) ldEl.hidden = ST.dynForecast === false; $("#s_chartLabels").value = ST.chartLabels || "full";
+  }; bind("#s_chartLabels", "chartLabels", (e) => e.value); bind("#s_nextWindowLabel", "showNextWindowLabel", (e) => e.checked); bind("#s_rangeCandles", "showRangeCandles", (e) => e.checked); bind("#s_learningLabel", "showLearningLabel", (e) => e.checked);
+  $("#s_aminpw").value = ST.autoMinPw; $("#s_astake").value = ST.autoStakePct; $("#s_ucal").checked = ST.useCalib !== false; $("#s_wrongCandles").checked = ST.showWrongCandles !== false; const fgEl = $("#s_forecastGrades"); if (fgEl) fgEl.checked = ST.showForecastGrades !== false; const geEl = $("#s_graphEvents"); if (geEl) geEl.checked = ST.showGraphEvents !== false; const ccEl = $("#s_chartCurves"); if (ccEl) ccEl.checked = ST.chartCurves !== false; const lesEl = $("#s_learnEventSignal"); if (lesEl) lesEl.checked = ST.learnEventSignal === true; const ltcEl = $("#s_learnTimingCorrection"); if (ltcEl) ltcEl.checked = ST.learnTimingCorrection === true; const lcEl = $("#legendCurves"); if (lcEl) lcEl.hidden = ST.chartCurves === false; const dfEl = $("#s_dynForecast"); if (dfEl) dfEl.checked = ST.dynForecast !== false; const dsEl = $("#s_dynSensitivity"); if (dsEl) dsEl.value = ST.dynSensitivity || "balanced"; const dpEl = $("#s_dynShowPreserved"); if (dpEl) dpEl.checked = ST.dynShowPreserved !== false; const fclEl = $("#s_forecastCandleLayer"); if (fclEl) fclEl.value = lpCandleLayerValid(ST.forecastCandleLayer); const drEl = $("#s_dynShowRemainder"); if (drEl) drEl.checked = ST.dynShowRemainder === true; const dtEl = $("#s_dynTradeSignal"); if (dtEl) dtEl.checked = ST.dynTradeSignal === true; const ldEl = $("#legendDynamic"); if (ldEl) ldEl.hidden = ST.dynForecast === false; $("#s_chartLabels").value = chartLabelMode(); const rcEl = $("#s_rangeCandles"); if (rcEl) rcEl.checked = ST.showRangeCandles !== false; const nwlEl = $("#s_nextWindowLabel"); if (nwlEl) nwlEl.checked = ST.showNextWindowLabel === true; const lnlEl = $("#s_learningLabel"); if (lnlEl) lnlEl.checked = ST.showLearningLabel === true;
   bind("#s_wcThreshold", "wcThreshold", (e) => clamp(parseFloat(e.value) || 0.05, 0.01, 0.5));
   bind("#s_learnCandles", "learnCandles", (e) => e.checked);
   bind("#s_learnHalf", "learnHalf", (e) => clamp(parseInt(e.value, 10) || 8, 1, 50));
-  bind("#s_chartLabels", "chartLabels", (e) => e.value);
+  bind("#s_chartLabels", "chartLabels", (e) => e.value); bind("#s_nextWindowLabel", "showNextWindowLabel", (e) => e.checked); bind("#s_rangeCandles", "showRangeCandles", (e) => e.checked); bind("#s_learningLabel", "showLearningLabel", (e) => e.checked);
   $("#s_wcThreshold").value = ST.wcThreshold != null ? ST.wcThreshold : 0.05;
   $("#s_learnCandles").checked = ST.learnCandles !== false;
   $("#s_learnHalf").value = ST.learnHalf != null ? ST.learnHalf : 8;
@@ -11904,7 +15606,9 @@ $("#s_colorreset").onclick = () => {
   };
 
   setCheck("#s_showAuto", "showAuto", true);
-  setCheck("#s_showCoach", "showCoach", true);
+  setCheck("#s_showCoach", "showCoach", true); setCheck("#s_showOracle", "showOracle", true);
+  setCheck("#s_showProof", "showProof", true);
+  setCheck("#s_beginnerMode", "beginnerMode", false);
   setCheck("#s_showAI", "showAI", true);
   setCheck("#s_localModel", "localModel", true);
   setCheck("#s_localModelOverlay", "localModelOverlay", true);
@@ -11957,6 +15661,7 @@ $("#s_colorreset").onclick = () => {
     try { window.dispatchEvent(new CustomEvent("lp-modules-collapsed", {detail: {collapsed: false}})); } catch (e) {}
   };
   if (g("#s_modCollapseAll")) g("#s_modCollapseAll").onclick = () => {
+    const _y = window.scrollY;
     modCards().forEach(id => {
       const c = g(id); if (!c) return;
       c.classList.add("collapsed");
@@ -11964,7 +15669,7 @@ $("#s_colorreset").onclick = () => {
       const b = c.querySelector(".module-toggle");
       if (b) { b.textContent = "Expand"; b.setAttribute("aria-expanded", "false"); }
     });
-    saveST();
+    saveST(); requestAnimationFrame(() => window.scrollTo(window.scrollX, _y));
     try { window.dispatchEvent(new CustomEvent("lp-modules-collapsed", {detail: {collapsed: true}})); } catch (e) {}
   };
 
@@ -12014,20 +15719,38 @@ $("#s_tilt").value = ST.tilt != null ? ST.tilt : 0.5; $("#s_tilt").onchange = ()
 $("#s_saw").checked = ST.showSaw !== false; $("#s_saw").onchange = () => { ST.showSaw = $("#s_saw").checked; saveST(); };
 $("#s_blend").checked = ST.patBlend !== false; $("#s_blend").onchange = () => { ST.patBlend = $("#s_blend").checked; saveST(); lastAn = 0; };
 window.__lpExportWindows = (fmt) => {
-  if (!HDB.db) { toast("History not ready"); return; }
-  const rq = HDB.db.transaction("windows").objectStore("windows").getAll();
-  rq.onsuccess = () => { const rows = (rq.result || []).sort((x, y) => (x.close || 0) - (y.close || 0));
+  const finish = (all) => { const rows = (all || []).slice()
+      .sort((x, y) => (x.close || 0) - (y.close || 0));
     let blob, name;
     if (fmt === "csv") { const head = "close,close_iso,strike,end,up,sigma,src,path_points,path\n";
       const body = rows.map(w => [w.close, w.close ? new Date(w.close * 1000).toISOString() : "", w.strike ?? "", w.end ?? "", w.up ?? "", w.sigma ?? "", w.src ?? "", Array.isArray(w.path) ? w.path.filter(v => v != null).length : 0, Array.isArray(w.path) ? '"' + w.path.map(v => v == null ? "" : v).join(";") + '"' : ""].join(",")).join("\n");
       blob = new Blob([head + body], {type: "text/csv"}); name = "btc15-saved-windows.csv";
-    } else { blob = new Blob([JSON.stringify({exportedAt: new Date().toISOString(), count: rows.length, windows: rows}, null, 2)], {type: "application/json"}); name = "btc15-saved-windows.json"; }
+    } else { if (!WH2.counts) wh2Reindex();
+      blob = new Blob([JSON.stringify({app: "Livepred", kind: "saved-windows",
+        exportedAt: new Date().toISOString(), count: rows.length,
+        counts: WH2.counts, storage: "local IndexedDB (no cloud)",
+        windows: rows}, null, 2)], {type: "application/json"});
+      name = "livepred-saved-windows-" +
+        new Date().toISOString().slice(0, 10) + ".json"; }
     const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-    toast("Exported " + rows.length + " saved windows"); };
+    try { localStorage.setItem("lp_last_windows_backup",
+      String(Math.floor(Date.now() / 1000))); } catch (e) {}
+    try { lpBackupNotePaint(); } catch (e) {}
+    toast("Exported " + rows.length + " saved windows (local backup)"); };
+  // Prefer IndexedDB (full store incl. seed); fall back to in-memory
+  // rows so export never needs cloud or a ready IDB.
+  if (HDB.db) { try {
+      const rq = HDB.db.transaction("windows").objectStore("windows").getAll();
+      rq.onsuccess = () => finish((rq.result || []).length >= (WH2.rows || []).length
+        ? rq.result : WH2.rows);
+      rq.onerror = () => finish(WH2.rows);
+      return;
+    } catch (e) {} }
+  finish(WH2.rows);
 };
 $("#exportHist").onclick = () => window.__lpExportWindows("json");
 window.__lpImportWindows = async (file) => {
-  if (!file || !HDB.db) { toast("History not ready"); return; }
+  if (!file) return;
   try {
     const text = await file.text(); let rows = [];
     if (/\.csv$/i.test(file.name) || text.trimStart().startsWith("close,")) {
@@ -12041,15 +15764,12 @@ window.__lpImportWindows = async (file) => {
       path: Array.isArray(w.path) ? w.path.map(v => v == null ? null : +v) : (typeof w.path === "string" ? (() => { try { return JSON.parse(w.path); } catch (e) { return null; } })() : null),
       src: w.src || "import"}));
     if (!clean.length) { toast("No valid windows in that file"); return; }
-    const existing = new Map(WH2.rows.map(w => [w.close, w])); let added = 0, updated = 0;
-    const tx = HDB.db.transaction("windows", "readwrite"), store = tx.objectStore("windows");
-    for (const w of clean) { const old = existing.get(w.close);
-      const oldPts = old && Array.isArray(old.path) ? old.path.filter(v => v != null).length : 0;
-      const newPts = Array.isArray(w.path) ? w.path.filter(v => v != null).length : 0;
-      if (!old) added++; else if (newPts > oldPts || (w.end && !old.end)) updated++; else continue;
-      store.put(old ? {...old, ...w, path: newPts >= oldPts ? w.path : old.path} : w); }
-    tx.oncomplete = () => { loadHist(); toast("Imported windows: " + added + " new, " + updated + " updated"); };
-    tx.onerror = () => toast("Import failed: storage error");
+    // Merge by close, dedupe, recorded beats seed/history, never delete.
+    // Works with no cloud and even if IndexedDB is still opening.
+    const res = window.__lpWindowsRestore(clean) || {added: 0, updated: 0, kept: 0};
+    try { lpBackupNotePaint(); } catch (e) {}
+    toast("Imported windows: " + res.added + " new, " + res.updated +
+      " updated, " + res.kept + " duplicates kept local (recorded wins)");
   } catch (e) { toast("Import failed: " + (e.message || e)); }
 };
 if ($("#exportForecast")) $("#exportForecast").onclick = () => {
@@ -12059,7 +15779,7 @@ if ($("#exportForecast")) $("#exportForecast").onclick = () => {
     savedWindows: WH2.rows.length,
     usablePathWindows: WH2.rows.filter(w => Array.isArray(w.path) && w.path.filter(v => v != null).length >= 12).length,
     preservedForecasts: PRED_HIST, forecastScores: PRED_SCORES, snapCalibration: snapCalibration(),
-    currentForecast: PRED, liveRemainderForecast: LIVE_REMAINDER,
+    currentForecast: PRED, liveRemainderForecast: LIVE_REMAINDER, dynLedger: DYN_LEDGER.slice(-2000), dynLedgerStats: dynLedgerStats(),
     windowHistory: WH2.rows
   };
   const a = document.createElement("a");
@@ -12372,8 +16092,23 @@ async function askAI(manual) {
       if (w && (w.kind === "provider" || w.kind === "invalid")) throw new Error(w.err || "AI provider error");
       throw new Error(aiDirectFailMessage(w || {status: 0, kind: "fallback"}, directErr && directErr.message ? directErr.message : ""));
     }
-    // Web: Worker proxy first (browser-direct is CORS-blocked for most
-    // providers); direct only as fallback, or for localhost endpoints.
+    // Web data route: Direct = AI endpoint direct only (plain CORS
+    // message if blocked, no Worker). Auto = direct first, Worker
+    // fallback. Worker = Worker proxy first (old behavior).
+    const routeMode = window.__lpDataRoute ? window.__lpDataRoute() : "direct";
+    if (!local && routeMode !== "worker") {
+      try {
+        const parsed = await callAIDirect(m, now);
+        applyAiResultToForecast(parsed, manual);
+        return;
+      } catch (e) {
+        if (routeMode === "direct") throw new Error(
+          "AI direct request blocked — provider may not allow browser " +
+          "CORS from this site. Pick Auto/Worker data route, or use a " +
+          "CORS-open endpoint. (" + ((e && e.message) || e) + ")");
+        logErr("ai-direct", e); // Auto: fall through to Worker.
+      }
+    }
     let workerFail = null;
     if (!local) {
       const w = await callAIViaWorker(m, now);
@@ -12442,6 +16177,8 @@ async function callAIViaWorker(m, now) {
 
 // Push the AI config to the Worker so its cron can poll while the tab is closed.
 async function syncAiConfigToWorker() {
+  if (window.__lpDataRoute && window.__lpDataRoute() === "direct" &&
+      !(window.__lpNative && window.__lpNative.native)) return;
   const token = (localStorage.getItem("btc15_rec_token") || "").trim();
   if (!token || !PROF.aiEndpoint) return;
   try {
@@ -12499,14 +16236,14 @@ renderAI();
 
 renderLists();
 setView(curView);
-if ("serviceWorker" in navigator && location.protocol.startsWith("http") && !(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())) navigator.serviceWorker.register("sw.js?v=20261223af").catch(() => {});
+if ("serviceWorker" in navigator && location.protocol.startsWith("http") && !(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())) navigator.serviceWorker.register("sw.js?v=20261224l").catch(() => {});
 syncAutoUI(); try { renderAuto(nowS()); } catch (e) {}
 if ($("#feedRetryBtn")) $("#feedRetryBtn").onclick = () => {
   toast("Retrying Coinbase + Kalshi feeds…");
   try { connect(); } catch (e) {}
   try { poll(); } catch (e) {}
   try { loadCandles(); } catch (e) {}
-  try { loadKalshi(); } catch (e) {}
+  try { loadKalshi(true); } catch (e) {}
 };
 window.__lpBoot("feed bootstrap");
 connect(); loadCandles(); loadKalshi();

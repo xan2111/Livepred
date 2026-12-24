@@ -547,3 +547,152 @@ body[data-split="1"] .dna-clone{grid-template-columns:1fr}
 @media (max-width:640px){
   .dna-clone-strip,.dna-clone-cycle,.dna-clone-arrow{min-height:40px}
 }
+
+/* v79 phone compact DNA editor + readability */
+.dna-sb-editor>summary{cursor:pointer;padding:8px 4px;font-weight:700;min-height:40px}
+@media (max-width:700px){
+  .dna-sb-sheet{grid-template-columns:1fr 1fr;gap:6px;padding:8px}
+  .dna-sb-segctl button{min-height:40px;padding:6px 10px}
+  #dnaCard .tiles{grid-template-columns:1fr 1fr}
+  #sidePanel>.card{width:100%;max-width:100%}
+  .card{background:color-mix(in srgb,var(--card) 92%,black)}
+}
+
+/* v79 module grid isolation: right column cannot stretch/shift left */
+#view-trade #app{align-items:start}
+#view-trade .col{align-self:start;min-width:0}
+#view-trade .col>.card{height:auto;align-self:start}
+@media (max-width:699px){#view-trade #app{grid-template-columns:minmax(0,1fr)!important}
+ #view-trade .col{width:100%;max-width:100%}}
+/* v79 clone scanner app-theme restyle (layout preserved) */
+.dna-clone{background:var(--card);border-color:var(--line);color:var(--tx)}
+.dna-clone-head{background:var(--accent);color:#111}
+.dna-clone-strip{border-color:var(--line);background:var(--bg2,var(--card));color:var(--tx);min-height:40px}
+.dna-clone-selected{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 18%,var(--card));color:var(--tx);box-shadow:0 0 0 2px var(--accent)}
+.dna-clone-pix i{background:var(--up)}
+.dna-clone-selected .dna-clone-pix i{background:var(--accent)}
+.dna-clone-cycle{border-color:var(--line);background:var(--card);color:var(--tx);min-height:40px;flex-basis:36px}
+.dna-clone-panel{border-color:var(--line);background:var(--bg2,var(--card))}
+.dna-clone-match{background:var(--accent);color:#111}
+.dna-clone-pct{color:var(--tx)}
+.dna-clone-stat{border-top-color:var(--line)}
+.dna-clone-arrow{color:var(--up);min-height:40px}
+.dna-clone-arrow.dna-clone-partial{color:#ffd166}
+.dna-clone-arrow.dna-clone-mismatch{color:var(--dn)}
+
+/* v80 performance HUD + low-power compositing */
+#lpPerfHud{position:fixed;left:8px;bottom:calc(64px + env(safe-area-inset-bottom));z-index:9999;max-width:min(92vw,560px);padding:6px 9px;border-radius:10px;background:rgba(5,10,18,.88);color:#dbe7f3;border:1px solid rgba(255,255,255,.18);font:11px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;pointer-events:none}
+body.lp-low-power *,body.lp-low-power *::before,body.lp-low-power *::after{backdrop-filter:none!important;-webkit-backdrop-filter:none!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
+body.lp-low-power .dna-scanline{display:none!important}
+#sidePanel .card{content-visibility:auto;contain-intrinsic-size:auto 220px}
+
+/* v82 simple Clone Scanner: fingerprint corner, theme colors */
+.dna-fp{border:1px solid var(--line);border-radius:14px;padding:12px;margin:8px 0;background:var(--card)}
+.dna-fp-scan{position:relative;display:flex;gap:4px;overflow:hidden;padding:6px 0}
+.dna-fp-seg{flex:1;text-align:center;border-radius:8px;padding:10px 0;font-weight:800;font-size:12px;background:var(--line);color:var(--mut)}
+.dna-fp-matched{background:var(--up);color:#04150c}
+.dna-fp-partial{background:var(--accent);color:#1a1002}
+.dna-fp-mismatch{background:var(--dn);color:#1c0505}
+.dna-fp-forecast,.dna-fp-missing{opacity:.45}
+.dna-fp-line{position:absolute;top:0;bottom:0;width:3px;background:var(--accent);box-shadow:0 0 12px var(--accent);animation:dnaFpScan 2.4s ease-in-out infinite alternate}
+@keyframes dnaFpScan{from{left:0}to{left:calc(100% - 3px)}}
+@media (prefers-reduced-motion:reduce){.dna-fp-line{animation:none;left:0}}
+.dna-fp-main{display:flex;gap:14px;align-items:center;margin:8px 0}
+.dna-fp-pct{font-size:44px;font-weight:900;color:var(--accent);line-height:1}
+.dna-fp-btns{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+.dna-fp-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:7px 0;border-top:1px solid var(--line)}
+.dna-fp-row .btn2{margin-left:auto;min-height:40px}
+.dna-advanced{margin-top:10px}
+.dna-advanced>summary{cursor:pointer;font-weight:700;padding:10px 0}
+
+/* v82 compact DNA editor chips + icon action row (Advanced only) */
+.dna-sb-sheet{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:6px}
+.dna-sb-ctl>span{font-size:11px;margin-bottom:2px}
+.dna-sb-segctl{gap:3px}
+.dna-sb-segctl button{min-height:32px;padding:4px 10px;font-size:12px;border-radius:999px}
+.dna-actions{display:flex;flex-wrap:wrap;gap:4px;margin:6px 0}
+.dna-actions .btn2{min-height:34px;padding:5px 9px;font-size:12px}
+.dna-fp-btns .dna-sb-big{min-height:42px;padding:8px 14px}
+
+/* v83 Fit toolbar closable: hidden dock, header reopen chip */
+#modDock[hidden]{display:none}
+#qolDockChip{cursor:pointer}
+#qolDockChip[hidden]{display:none}
+
+/* v84 scroll anchoring: manual restore wins, no page shoot on click */
+#sidePanel,#sidePanel>.card,.dna-sandbox,.dna-advanced{overflow-anchor:none}
+
+/* v85 Window Oracle + cleaner module cards (original style) */
+#sidePanel .card{border-radius:18px}
+#sidePanel .sec-t{font-size:16px;font-weight:800;letter-spacing:.01em}
+#sidePanel .chip{border-radius:999px;font-weight:700}
+.oracle-card{border:1px solid color-mix(in srgb,var(--accent) 45%,var(--line))}
+.oracle-hero{display:flex;align-items:center;gap:14px;padding:6px 2px 10px}
+.oracle-grade{flex:0 0 auto;width:64px;height:64px;border-radius:18px;display:grid;place-items:center;
+  font-size:34px;font-weight:900;color:#081018;background:var(--mut)}
+.oracle-grade.grade-a{background:var(--up)}
+.oracle-grade.grade-b{background:var(--accent2,var(--accent))}
+.oracle-grade.grade-c{background:color-mix(in srgb,var(--mut) 55%,transparent)}
+.oracle-verdict{font-size:26px;font-weight:900;line-height:1.05}
+.oracle-hero.up .oracle-verdict{color:var(--up)}
+.oracle-hero.dn .oracle-verdict{color:var(--dn)}
+.oracle-lean{margin-left:auto;text-align:right}
+.oracle-lean b{font-size:24px;display:block;line-height:1}
+.oracle-lean small{color:var(--mut)}
+.pressure{margin:2px 0 10px}
+.pressure-lab{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--mut)}
+.pressure-lab b{color:var(--txt)}
+.pressure-bar{height:14px;border-radius:999px;background:color-mix(in srgb,var(--dn) 55%,transparent);
+  overflow:hidden;margin:4px 0}
+.pressure-bar i{display:block;height:100%;border-radius:999px;background:var(--up);
+  transition:width .4s ease}
+.crew-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+@media (max-width:520px){.crew-grid{grid-template-columns:1fr}}
+.crew-card{display:flex;gap:10px;padding:10px;border-radius:14px;background:var(--card2);
+  border:1px solid var(--line)}
+.crew-card.warn{border-color:color-mix(in srgb,var(--warn) 55%,var(--line))}
+.crew-ico{flex:0 0 auto;width:38px;height:38px;border-radius:12px;display:grid;place-items:center;
+  background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--accent2,var(--accent))}
+.crew-ico svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;
+  stroke-linecap:round;stroke-linejoin:round}
+.crew-card b{display:block;font-size:14px}
+.crew-card small{color:var(--mut);text-transform:uppercase;letter-spacing:.06em;font-size:10px}
+.crew-card p{margin-top:3px;font-size:12.5px;line-height:1.45;color:var(--txt)}
+
+/* v86 confluence / zones / exit plan */
+.conf-head{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:2px 0 6px;font-size:12.5px}
+.conf-head span{color:var(--mut)}
+.conf-grid{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:8px}
+.conf-chip{font-size:11px;font-weight:700;padding:3px 8px;border-radius:999px;border:1px solid var(--line);color:var(--mut)}
+.conf-chip.agree{color:var(--up);border-color:color-mix(in srgb,var(--up) 55%,var(--line))}
+.conf-chip.disagree{color:var(--dn);border-color:color-mix(in srgb,var(--dn) 55%,var(--line))}
+.zone-row{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--mut)}
+.zone-row b{color:var(--txt)}
+.zone-bar{position:relative;flex:1;height:10px;border-radius:999px;background:linear-gradient(90deg,color-mix(in srgb,var(--up) 35%,transparent),color-mix(in srgb,var(--warn) 35%,transparent),color-mix(in srgb,var(--dn) 35%,transparent))}
+.zone-bar i{position:absolute;top:-3px;width:4px;height:16px;border-radius:2px;background:var(--txt);transform:translateX(-2px)}
+.plan-row{display:flex;gap:8px;align-items:flex-start;margin:6px 0 10px;font-size:12.5px;line-height:1.45}
+
+
+/* v87 Proof Center */
+.proof-row{display:grid;grid-template-columns:auto minmax(110px,1fr) auto auto;gap:4px 8px;align-items:center;padding:5px 0;border-bottom:1px solid var(--line);font-size:12px}
+.proof-row small{grid-column:2/-1;color:var(--mut);line-height:1.35}
+.proof-alert{color:var(--warn);font-weight:700}
+.proof-cal{display:grid;grid-template-columns:58px 1fr auto;gap:8px;align-items:center;font-size:11.5px;padding:3px 0;color:var(--mut)}
+.proof-bar{position:relative;height:10px;border-radius:999px;background:color-mix(in srgb,var(--mut) 25%,transparent);overflow:visible}
+.proof-bar i{display:block;height:100%;border-radius:999px;background:var(--accent2,var(--accent))}
+.proof-bar em{position:absolute;top:-3px;width:3px;height:16px;background:var(--txt);border-radius:2px}
+@media (max-width:520px){.proof-row{grid-template-columns:auto 1fr auto}.proof-cal{grid-template-columns:52px 1fr}}
+
+
+/* v87 text selection/copy + beginner */
+body,.card,.tiny,.tile,.trow,.proof-row,.srow,details,summary,p,span,b,small,div{
+  -webkit-user-select:text;user-select:text;-webkit-touch-callout:default}
+button,.btn2,.btn-sec,.chip,.tag,nav,header,.tabs,.stakes,.seg,select,
+input[type=checkbox],input[type=range],canvas,#chart,.cz,.oracle-grade{
+  -webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+input[type=text],input[type=number],input[type=url],input[type=search],textarea{
+  -webkit-user-select:text;user-select:text}
+::selection{background:color-mix(in srgb,var(--accent) 45%,transparent)}
+body.beginner-mode .tile small{font-size:11.5px;line-height:1.5}
+body.beginner-mode #beginnerCard{border-color:color-mix(in srgb,var(--up) 55%,var(--line))}
+#beginnerCard .lp-details summary{cursor:pointer;font-weight:700;padding:4px 0}

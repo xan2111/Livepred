@@ -1869,3 +1869,56 @@ input.field,select,input[type="number"],input[type="text"],input[type="url"]{bor
 .sec-s{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .srow .lp-hint-short{display:block;font-size:11px;color:var(--mut)}
 .set-g .chip,.set-cat>summary .chip{margin-left:6px}
+
+/* v82 chart legend: one line + Details expand */
+.chart-legend{flex-wrap:nowrap;overflow:hidden;white-space:nowrap;align-items:center}
+.legend-details{display:inline-block}
+.legend-details summary{cursor:pointer;color:var(--mut);display:inline}
+.legend-details[open]{white-space:normal}
+.legend-more{display:flex;flex-wrap:wrap;gap:4px 9px;margin-top:4px}
+.chart-head{min-width:0}
+
+/* v82 header status tiles: fill trade header, no empty gap landscape */
+.card.top{grid-template-columns:auto auto minmax(0,1fr) auto}
+.header-tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;min-width:0}
+.htile{border:1px solid var(--line);border-radius:10px;padding:5px 8px;min-width:0}
+.htile span{display:block;font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.htile b{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+@media (max-width:900px){.header-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:640px){.card.top{grid-template-columns:1fr auto}.header-tiles{grid-column:1/-1;grid-template-columns:repeat(3,minmax(0,1fr))}}
+
+/* v83 header tiles populate + compact header: the trade-view rule
+   (#view-trade .col:first-child > .card.top, 3 columns) outranked the
+   v82 .card.top 4-column rule, so the countdown ring wrapped to a
+   second row and the header rendered tall/empty on tablet. Same
+   specificity here, later in file, wins: price | strike | tiles | ring
+   on one row, compact padding, smaller ring. */
+#view-trade .col:first-child > .card.top{grid-template-columns:auto auto minmax(0,1fr) auto;align-items:center;padding:8px 12px;gap:10px}
+#view-trade .col:first-child > .card.top .big{font-size:clamp(22px,2.6vw,32px)}
+#view-trade .col:first-child > .card.top .mid-v{font-size:clamp(17px,1.8vw,23px)}
+#view-trade #ring{width:54px;height:54px}
+#view-trade #cd{font-size:14px}
+.header-tiles{gap:5px}
+.htile{padding:3px 8px;border-radius:8px}
+.htile span{font-size:9px}
+.htile b{font-size:12px;line-height:1.25}
+@media (max-width:900px){#view-trade .col:first-child > .card.top{grid-template-columns:auto auto minmax(0,1fr) auto}.header-tiles{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (max-width:640px){#view-trade .col:first-child > .card.top{grid-template-columns:1fr auto}.header-tiles{grid-column:1/-1;order:3}.ringwrap{order:2}}
+
+/* v83 tablet full-width: Account/trade panels must fill the screen,
+   no half-width dead right space. Views/cards border-box 100%, trade
+   grid chart flexes + side clamp, account grid two full columns. */
+#shell{width:100%;box-sizing:border-box}
+.view{width:100%;box-sizing:border-box}
+@media (min-width:700px){
+  .view{max-width:none;margin:0}
+  #view-account .acc-grid{grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);width:100%}
+  #view-account>.card,#view-account .acc-grid>.card{width:100%;box-sizing:border-box;min-width:0}
+  #view-trade{width:100%}
+  #view-trade #app{width:100%;box-sizing:border-box;grid-template-columns:minmax(0,1fr) clamp(320px,34vw,430px)}
+  #view-trade .col{min-width:0;width:100%;box-sizing:border-box}
+  #view-trade .card{width:100%;box-sizing:border-box}
+}
+@media (min-width:700px) and (max-width:1099px){
+  #view-trade #app{grid-template-columns:minmax(0,1fr) clamp(300px,38vw,400px)}
+}

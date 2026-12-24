@@ -31,7 +31,7 @@
    - Recorder foreground-service toggle + tick merge on resume. */
 (function () {
   "use strict";
-  var VERSION = "4.2";
+  var VERSION = "5.1";
   var BOOT_AT = Date.now();
   var WORKER_BASE = "https://livepred.gokublueslayerio.workers.dev";
   var KALSHI_BASE = "https://external-api.kalshi.com/trade-api/v2";
@@ -42,6 +42,20 @@
     recorderResponds: false, initErrors: [], detectionExpired: false
   };
   window.__lpNative = state;
+
+  // v83: settings/trades presence captured NOW, before app.js loads and
+  // its migrations save defaults back (that would make a fresh/data-loss
+  // profile look like settings survived). Drives the restore banner:
+  // settings still present at boot = not a data-loss restore, no banner.
+  var bootSettingsPresent = false;
+  try {
+    bootSettingsPresent = ["btc15_settings_v1", "btc15_wallets_v1",
+      "btc15_paper_v1"].some(function (k) {
+        var v = localStorage.getItem(k);
+        return !!(v && v.length > 2);
+      });
+  } catch (e) {}
+  state.settingsPresentAtBoot = bootSettingsPresent;
 
   function later(fn, ms) {
     var t = setTimeout(fn, ms);
@@ -216,6 +230,8 @@
       return out;
     };
     if (path === "/historical/cutoff") return KALSHI_BASE + "/historical/cutoff";
+    if (path === "/exchange/status" || path === "/exchange/schedule")
+      return KALSHI_BASE + path; // v84 maintenance diagnosis (read-only)
     if (path === "/markets" || path === "/historical/markets") {
       var series = params.get("series_ticker") || "KXBTC15M";
       if (series !== "KXBTC15M") return null;
@@ -378,7 +394,7 @@
         (sync.error ? " · error: " + sync.error : "");
     }
     if (state.windowsSaved == null) return "Windows sync: checking…";
-    return "Windows sync: " + state.windowsSaved + " windows on device file";
+    return "Windows sync: " + state.windowsSaved + " recorded windows on device file" + (state.windowsSavedTotal != null && state.windowsSavedTotal > state.windowsSaved ? " (" + state.windowsSavedTotal + " total incl. seed in app storage)" : "");
   }
   state.windowsStatusText = windowsStatusText;
 
@@ -406,10 +422,11 @@
       state.windowsSaveBlocked = "waiting for device-file restore";
       return Promise.resolve(null);
     }
-    if (!force && !windowsExplicitClear && state.windowsSaved != null &&
-        snap.windows.length < state.windowsSaved) {
-      state.windowsSaveBlocked = "refused shrink " + state.windowsSaved +
-        " -> " + snap.windows.length + " windows (device file kept)";
+    var snapTotal = snap.count != null ? snap.count : snap.windows.length;
+    if (!force && !windowsExplicitClear && state.windowsSavedTotal != null &&
+        snapTotal < state.windowsSavedTotal) {
+      state.windowsSaveBlocked = "refused shrink " + state.windowsSavedTotal +
+        " -> " + snapTotal + " windows (device file kept)";
       updateWindowsLine();
       return Promise.resolve(null);
     }
@@ -417,6 +434,7 @@
     windowsSaving = true;
     return callPlugin(rec, "saveWindows", { json: JSON.stringify(snap), force: !!force }).then(function (res) {
       state.windowsSaved = res && res.count != null ? res.count : snap.windows.length;
+      state.windowsSavedTotal = snapTotal;
       state.windowsSavedAt = res && res.savedAt ? res.savedAt : Date.now();
       updateWindowsLine();
       return res;
@@ -458,8 +476,64 @@
   // must never silently start empty when a device file exists. After an
   // auto-restore that added windows, say what came back and what did not
   // (settings/trades/AI keys are NOT in the device file) + import prompt.
-  function freshRestorePrompt(added, total, aiCount) {
+  // v83: banner showed on every leave/return (WebView reload -> boot
+  // restore -> localBefore 0 before IDB loads -> prompt again; "Got it"
+  // persisted nothing). Now: show once per genuine restore/data-loss.
+  // Settings/trades present at boot (captured pre-app.js) = not data
+  // loss, never show. Dismissal persists a fingerprint (added/total
+  // count + app version); same fingerprint never re-shows, a different
+  // count is a new genuine event. Resume/visibilitychange cannot
+  // re-show: restore runs once per boot and an in-session fingerprint
+  // guard covers re-entry.
+  /* lp-restore-pure:start */
+  function lpRestoreFingerprint(added, total, version) {
+    return "restore:v" + version + ":added" + (added | 0) +
+      ":total" + (total | 0);
+  }
+  function lpRestoreBannerDecision(o) {
+    o = o || {};
+    var fp = lpRestoreFingerprint(o.added, o.total, o.version);
+    if (!(o.added > 0)) return {show: false, fingerprint: fp, reason: "no-added"};
+    if (o.localBefore > 0)
+      return {show: false, fingerprint: fp, reason: "local-present"};
+    if (o.settingsPresent)
+      return {show: false, fingerprint: fp, reason: "settings-present"};
+    if (o.alreadyShown && o.alreadyShown === fp)
+      return {show: false, fingerprint: fp, reason: "already-shown-session"};
+    if (o.dismissed && o.dismissed.fingerprint === fp)
+      return {show: false, fingerprint: fp, reason: "dismissed"};
+    return {show: true, fingerprint: fp, reason: "genuine-restore"};
+  }
+  /* lp-restore-pure:end */
+  var freshRestoreShownFp = null;
+  function freshRestoreDismissed() {
     try {
+      var d = JSON.parse(localStorage.getItem(
+        "lp_fresh_restore_dismissed") || "null");
+      if (d && d.fingerprint) return d;
+      // Legacy (pre-v83): lp_fresh_restore was written on every prompt
+      // with no dismissal. Seed a dismissal from it so upgrading users
+      // who already saw the banner are not nagged again for that event.
+      var legacy = JSON.parse(localStorage.getItem(
+        "lp_fresh_restore") || "null");
+      if (legacy && legacy.total != null) {
+        return {fingerprint: lpRestoreFingerprint(legacy.added,
+          legacy.total, VERSION), added: legacy.added,
+          total: legacy.total, version: VERSION, legacy: true};
+      }
+    } catch (e) {}
+    return null;
+  }
+  function freshRestorePrompt(added, total, aiCount, localBefore) {
+    try {
+      var decision = lpRestoreBannerDecision({added: added, total: total,
+        version: VERSION, localBefore: localBefore || 0,
+        settingsPresent: bootSettingsPresent,
+        alreadyShown: freshRestoreShownFp,
+        dismissed: freshRestoreDismissed()});
+      state.freshRestoreDecision = decision;
+      if (!decision.show) return false;
+      freshRestoreShownFp = decision.fingerprint;
       var msg = "Restored " + added + " saved windows" +
         (aiCount ? " + " + aiCount + " AI memory calls" : "") +
         " from the on-device file (" + total + " total). Settings, " +
@@ -480,8 +554,15 @@
         var txt = el("div", null, msg);
         var row = el("div", null, "");
         row.style.cssText = "display:flex;gap:8px;margin-top:10px;flex-wrap:wrap";
+        var dismiss = function () {
+          try { localStorage.setItem("lp_fresh_restore_dismissed",
+            JSON.stringify({fingerprint: decision.fingerprint,
+              added: added, total: total, version: VERSION,
+              at: Date.now()})); } catch (e) {}
+          bar.remove();
+        };
         var imp = el("button", "btn-sec", "Import backup file");
-        imp.addEventListener("click", function () {
+        imp.addEventListener("click", function () { dismiss();
           var f = document.querySelector("#lpUpdFile, #lpImportFile") ||
             document.querySelector('input[type="file"][accept*="json"]');
           if (f) f.click();
@@ -489,7 +570,7 @@
             window.__lpToast("Settings > App updates & files > Import Livepred file");
         });
         var ok = el("button", "btn-sec", "Got it");
-        ok.addEventListener("click", function () { bar.remove(); });
+        ok.addEventListener("click", dismiss);
         row.appendChild(imp); row.appendChild(ok);
         bar.appendChild(txt); bar.appendChild(row);
         document.body.appendChild(bar);
@@ -556,8 +637,9 @@
       state.windowsRestored = out;
       updateWindowsLine();
       if (out.added > 0 && localBefore === 0)
-        freshRestorePrompt(out.added, localBefore + out.added, aiCount);
-      else if (out.added > 0 && window.__lpToast)
+        freshRestorePrompt(out.added, localBefore + out.added, aiCount,
+          localBefore);
+      else if (out.added > 0 && !bootSettingsPresent && window.__lpToast)
         window.__lpToast("Restored " + out.added + " saved windows from device file");
       scheduleWindowsSave(1000); // persist the merged union back to device
       return out;
@@ -623,8 +705,8 @@
     }).then(function () {
       var snap = window.__lpWindowsSnapshot();
       var pending = pendingTicksOf(state.recorder);
-      state.windowsSync = {at: Date.now(), total: snap.windows.length,
-        app: snap.windows.length, device: state.windowsSaved != null ? state.windowsSaved : deviceCount,
+      state.windowsSync = {at: Date.now(), total: snap.count != null ? snap.count : snap.windows.length,
+        app: snap.count != null ? snap.count : snap.windows.length, device: state.windowsSaved != null ? state.windowsSaved : deviceCount,
         added: mergeOut ? mergeOut.added : 0, updated: mergeOut ? mergeOut.updated : 0,
         pendingTicks: pending, error: ""};
       windowsRestored = true;
@@ -665,7 +747,7 @@
     var rec = plugin("LivepredRecorder");
     if (!rec || typeof rec.exportWindowsToDownloads !== "function" ||
         typeof window.__lpWindowsSnapshot !== "function") return;
-    var snap = window.__lpWindowsSnapshot();
+    var snap = window.__lpWindowsSnapshot(true); // Downloads export = full backup incl. seed
     var d = new Date();
     var stamp = d.getFullYear() + ("0" + (d.getMonth() + 1)).slice(-2) + ("0" + d.getDate()).slice(-2) +
       "-" + ("0" + d.getHours()).slice(-2) + ("0" + d.getMinutes()).slice(-2);
@@ -2244,7 +2326,13 @@
   step("boot-box", ensureToggle);
   step("observer", function () {
     if (typeof MutationObserver === "function" && document.body) {
-      var mo = new MutationObserver(function () { ensureToggle(); });
+      var moTimer = null;
+      var mo = new MutationObserver(function () {
+        if (document.querySelector("#lpNativeBox")) { mo.disconnect(); return; }
+        if (moTimer) return;
+        moTimer = setTimeout(function () { moTimer = null; ensureToggle();
+          if (document.querySelector("#lpNativeBox")) mo.disconnect(); }, 500);
+      });
       mo.observe(document.body, { childList: true, subtree: true });
       state._observer = mo;
     }
@@ -2253,7 +2341,7 @@
     if (!initialized) maybeInit();
     ensureToggle();
     updateStatusLine();
-  }, 2000);
+  }, 15000);
   every(function () { if (state.native && !document.hidden) syncWindowsNow(false); }, 5 * 60 * 1000);
   // v66: merge recorder ticks every 2m while foreground so pending never
   // piles past the watchdog threshold between resumes (was 46-48 recurring).

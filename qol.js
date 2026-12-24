@@ -3,7 +3,7 @@
 (function(){
 "use strict";
 const KEY="livepred_qol_v1";
-let P={fit:true,collapsed:{},media:{},reduceMotion:false,largeText:false,aspect:"auto"};
+let P={fit:true,collapsed:{},media:{},reduceMotion:false,largeText:false,aspect:"auto",dockHidden:false};
 try{Object.assign(P,JSON.parse(localStorage.getItem(KEY)||"{}"));}catch(e){}
 const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(P));}catch(e){}};
 const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
@@ -70,6 +70,10 @@ function lpHintIsDanger(text){
 }
 window.__lpShortHint=lpShortHint;
 window.__lpHintIsDanger=lpHintIsDanger;
+// v83: Fit toolbar closable once set (tablet). Hidden dock -> header
+// chip + Settings toggle are the reopen paths; choice persists in P.
+function lpDockVisibility(hidden){return{dock:!hidden,chip:!!hidden};}
+window.__lpDockVisibility=lpDockVisibility;
 /* lp-pure:end */
 
 /* ---------- v71 GUI text pass: tiles/chips/short hints everywhere ----
@@ -109,7 +113,7 @@ window.__lpGuiTextPass=lpGuiTextPass;
 
 
 /* ---------- Modules: fit all on screen ---------- */
-const MODULES=[["callCard","Call"],["tellCard","Teller"],["coachCard","Coach"],["aiCard","AI"],["autoCard","Auto"],["forecasterCard","Forecast"],["localCard","Local"],["patCard","Patterns"],["eventsCard","Events"],["learnCard","Learning"],["settleCard","Settlement"],["ctxCard","Context"],["dnaCard","DNA"],["boardCard","Board"],["whaleCard","Whales"],["gfSystemCard","System"],["settingsCard","Settings"]];
+const MODULES=[["beginnerCard","Beginner"],["oracleCard","Oracle"],["proofCard","Proof"],["callCard","Call"],["tellCard","Teller"],["coachCard","Coach"],["aiCard","AI"],["autoCard","Auto"],["forecasterCard","Forecast"],["localCard","Local"],["patCard","Patterns"],["eventsCard","Events"],["learnCard","Learning"],["settleCard","Settlement"],["ctxCard","Context"],["dnaCard","DNA"],["boardCard","Board"],["whaleCard","Whales"],["gfSystemCard","System"],["settingsCard","Settings"]];
 window.__lpQolModuleIds=MODULES.map(m=>m[0]); // v75: was __lpModuleIds — clobbered app.js function, healthData threw, readiness blanked
 function lpSplitViewport(w,h){return (w!=null?w:window.innerWidth)<640||(h!=null?h:window.innerHeight)<640;}
 function applyFit(){
@@ -120,6 +124,10 @@ function applyFit(){
   document.body.dataset.aspect=P.aspect||"auto";
   MODULES.forEach(([id])=>{const el=document.getElementById(id);if(el)el.classList.toggle("qol-collapsed",!!P.collapsed[id]);});
   const b=$("#qolFitBtn"); if(b){b.textContent=P.fit?"Fit: ON":"Fit: OFF";b.classList.toggle("on",!!P.fit);}
+  const vis=lpDockVisibility(P.dockHidden);
+  const dock=$("#modDock"); if(dock)dock.hidden=!vis.dock;
+  const chip=$("#qolDockChip"); if(chip)chip.hidden=!vis.chip;
+  const dt=$("#qolDockToggle"); if(dt)dt.checked=vis.dock;
 }
 let lpResizeT=null,lpLastW=window.innerWidth,lpLastH=window.innerHeight;
 function lpOnViewportChange(){
@@ -135,8 +143,19 @@ if(window.visualViewport)window.visualViewport.addEventListener("resize",lpOnVie
 function buildDock(){
   const side=$("#sidePanel"); if(!side||$("#modDock"))return;
   const dock=document.createElement("div");dock.id="modDock";
-  dock.innerHTML='<button id="qolFitBtn" type="button"></button><select id="qolAspect" aria-label="Screen aspect preset"><option value="auto">Auto screen</option><option value="phone">Phone</option><option value="tablet">Tablet</option><option value="16-9">16:9</option><option value="4-3">4:3</option><option value="ultrawide">Ultrawide</option><option value="chart-focus">Chart focus</option><option value="modules-focus">Modules focus</option></select><button id="qolExpand" type="button">Expand all</button><button id="qolCollapse" type="button">Collapse all</button>';
+  dock.innerHTML='<button id="qolFitBtn" type="button"></button><select id="qolAspect" aria-label="Screen aspect preset"><option value="auto">Auto screen</option><option value="phone">Phone</option><option value="tablet">Tablet</option><option value="16-9">16:9</option><option value="4-3">4:3</option><option value="ultrawide">Ultrawide</option><option value="chart-focus">Chart focus</option><option value="modules-focus">Modules focus</option></select><button id="qolExpand" type="button">Expand all</button><button id="qolCollapse" type="button">Collapse all</button><button id="qolDockHide" type="button" title="Hide Fit toolbar (reopen from header chip or Settings)">✕ Hide toolbar</button>';
   side.prepend(dock);
+  // Header chip: only visible while toolbar hidden, one tap reopens.
+  if(!$("#qolDockChip")){
+    const chip=document.createElement("button");
+    chip.id="qolDockChip";chip.type="button";chip.className="tag";
+    chip.textContent="Fit toolbar";chip.title="Show Fit toolbar";
+    chip.hidden=!P.dockHidden;
+    chip.onclick=()=>{P.dockHidden=false;save();applyFit();};
+    const hr=document.querySelector("header .hr");
+    if(hr)hr.prepend(chip);else side.prepend(chip);
+  }
+  $("#qolDockHide").onclick=()=>{P.dockHidden=true;save();applyFit();};
   $("#qolFitBtn").onclick=()=>{P.fit=!P.fit;save();applyFit();};
   const asp=$("#qolAspect");asp.value=P.aspect||"auto";asp.onchange=()=>{P.aspect=asp.value;save();applyFit();window.dispatchEvent(new Event("resize"));};
   const notifyAll=(collapsed)=>{try{window.dispatchEvent(new CustomEvent("lp-modules-collapsed",{detail:{collapsed}}));}catch(e){}};
@@ -205,11 +224,13 @@ function buildSettingsQoL(){
   <div class="tiny" id="lpSetSearchInfo" aria-live="polite"></div>
   <label class="srow"><span>Trading preset</span><select id="qolPreset"><option value="">Choose…</option><option value="conservative">Conservative</option><option value="balanced">Balanced</option><option value="strict">Strict forecast</option></select></label>
   <label class="srow"><span>Fit all modules on screen<small>2-column compact modules, tap headers to fold</small></span><input type="checkbox" class="sw" id="qolFitToggle"></label>
+  <label class="srow"><span>Show Fit toolbar<small>Fit/aspect/expand-collapse dock above modules; hide it from the dock once set, reopen here or via header chip</small></span><input type="checkbox" class="sw" id="qolDockToggle"></label>
   <label class="srow"><span>Reduce motion<small>Turn off animations</small></span><input type="checkbox" class="sw" id="qolMotion"></label>
   <label class="srow"><span>Larger text<small>Easier reading on phone</small></span><input type="checkbox" class="sw" id="qolLarge"></label>
   <div class="qol-bar"><button type="button" id="qolTop">Back to top</button><button type="button" id="qolCopyDiag">Copy quick status</button></div>`;
   card.prepend(bar);
   const fit=$("#qolFitToggle");fit.checked=!!P.fit;fit.onchange=()=>{P.fit=fit.checked;save();applyFit();};
+  const dockT=$("#qolDockToggle");dockT.checked=!P.dockHidden;dockT.onchange=()=>{P.dockHidden=!dockT.checked;save();applyFit();};
   const mo=$("#qolMotion");mo.checked=!!P.reduceMotion;mo.onchange=()=>{P.reduceMotion=mo.checked;save();applyFit();};
   const lg=$("#qolLarge");lg.checked=!!P.largeText;lg.onchange=()=>{P.largeText=lg.checked;save();applyFit();};
   $("#qolPreset").onchange=e=>{if(PRESETS[e.target.value])PRESETS[e.target.value]();};
@@ -382,14 +403,14 @@ function buildMedia(){
 
 
 /* ---------- Module presets + color customization ---------- */
-const SHOW_ID={callCard:"s_calls",tellCard:"s_tell",coachCard:"s_showCoach",aiCard:"s_showAI",autoCard:"s_showAuto",forecasterCard:"s_showForecaster",patCard:"s_pat",boardCard:"s_board",whaleCard:"s_wcard"};
+const SHOW_ID={oracleCard:"s_showOracle",proofCard:"s_showProof",callCard:"s_calls",tellCard:"s_tell",coachCard:"s_showCoach",aiCard:"s_showAI",autoCard:"s_showAuto",forecasterCard:"s_showForecaster",patCard:"s_pat",boardCard:"s_board",whaleCard:"s_wcard"};
 const LAYOUTS={
  "All modules":MODULES.map(m=>m[0]),
- "Trading focus":["callCard","tellCard","autoCard","forecasterCard","whaleCard"],
+ "Trading focus":["beginnerCard","oracleCard","proofCard","callCard","tellCard","autoCard","forecasterCard","whaleCard"],
  "Forecast focus":["forecasterCard","localCard","callCard","patCard","boardCard"],
  "Auto watch":["autoCard","callCard","tellCard","whaleCard"],
  "Patterns":["patCard","boardCard","callCard","forecasterCard"],
- "Minimal":["callCard","forecasterCard"]
+ "Minimal":["oracleCard","callCard","forecasterCard"]
 };
 function applyLayout(name){
   const keep=new Set(LAYOUTS[name]||[]);

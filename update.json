@@ -1,18 +1,25 @@
 {
   "app": "Livepred",
   "package": "app.livepred",
-  "versionName": "4.2",
-  "versionCode": 33,
-  "webCache": "20261224c",
+  "versionName": "5.1",
+  "versionCode": 42,
+  "webCache": "20261224l",
   "apkUrl": "https://livepred.gokublueslayerio.workers.dev/livepred-android-debug.apk",
-  "sha256": "f81df99ab15dd65dce4b64060ecead1a6ba414f412066c59ec6b24f09310e8f2",
-  "sizeBytes": 4434113,
+  "sha256": "00cdb522430cc0a1954e4c9cc241a8a61a9fcaecca1ae9a101533790cfb4fbc0",
+  "sizeBytes": 4495553,
   "minAndroidSdk": 23,
   "mandatory": false,
-  "publishedAt": "2026-12-24T06:07:19.795447Z",
+  "publishedAt": "2026-12-24T10:12:20Z",
   "changelog": [
-    "v78 safety audit: kdemo production route removed (410), rejected mirror orders clear live flag, partial fills/cap trims correct paper bet, SIMULATED/stale/paper-only never mirror, imports cannot enable real money, empty caps preserve prior",
-    "Regrade early Coinbase grades on Kalshi result, hist-candle retry, wallet quarantine + multi-tab merge, import bet sanitization/CSV safety, bg trader expiry + Kalshi strike/settle-avg grading, toast/PAT/settings-search fixes, docs truthful",
-    "WORKER DEPLOY REQUIRED for kdemo 410/cap trim/bg fixes"
-  ]
+    "v87 Proof Center: overnight recorder modules ticking/count/last success, window gaps 12h/24h, Morning Report 12h P&L by tag + systems right/wrong + alerts",
+    "Calibration dashboard predicted vs actual buckets by system; data quality/backup center (duplicates, missing path/quote/settle, backup due)",
+    "Beginner mode: first-run guide, plain tiles, glossary supply/demand/edge/confluence, safe paper defaults; What is this on Oracle/Proof/Beginner",
+    "Text selection/copy fixed in modules/settings/errors; Copy proof/morning summary + glossary buttons; chart/controls stay select-none",
+    "Auto audit: quote blocker plain maintenance/off/stale + auto-retry, silent blockers named, decision log, first-blocker diagnostics",
+    "Probe simulated paper when no quote (labeled, never mirror, toggle); Force Fire paper override confirm-tap ignores edge/timing/AI/quote, respects balance/max-open/daily hard caps, mirror refuses, journaled",
+    "Live Check reports proof/morning/calibration/data-quality/edge journal/probe/confluence/auto decision log",
+    "Symbiosis Bus: DNA/Pattern/Oracle/Local/AI/Context/Settlement/Dynamic/Whales/Flow share signal state, graded influence weights, DNA pattern-adjusted display, journal both \u2014 shadow, no trade gate change"
+  ],
+  "web": "v87",
+  "cache": "20261224l"
 }

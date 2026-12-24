@@ -5,6 +5,9 @@
   "use strict";
   /* lp-help-pure:start */
   var LP_GUIDES = [
+    {id: "beginner", cat: "Getting started", title: "Beginner mode & glossary",
+     body: "Beginner mode is for learning: plain-English tiles, a first-run guide, a tap-a-word glossary (supply/demand zones, edge, confluence, grade, calibration, shadow, probe), and safe paper defaults — mirror OFF, Signal picks, small caps, daily-loss ON. It never enables real money. Long-press any text in the app to select and copy it; Proof Center and diagnostics have Copy buttons.",
+     steps: ["Settings → Modules → Beginner mode ON (or tap Start Beginner on the Beginner Guide card)", "Read the grade: A/B maybe, C = WAIT", "Check confluence: 8+/11 agree is strong, split = chop", "Paper trade until Proof Center shows proof after fees"]},
     {id: "start", cat: "Getting started", title: "Getting started & paper safety",
      body: "Livepred predicts Kalshi's 15-minute BTC UP/DOWN windows. Start in PAPER mode — fake money, real prices. Nothing you tap in paper mode can spend real money. Real money only happens if you deliberately arm REAL MONEY after Check connection shows your balance.",
      steps: ["Check the top toggle says PAPER", "Watch a few windows: forecast, local model, Call Maker", "Turn Auto Trader on in paper to collect data", "Read System Readiness before sleeping or arming anything"]},

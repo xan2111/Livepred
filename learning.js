@@ -1087,10 +1087,12 @@
   }
 
   // ---- UI ------------------------------------------------------------------
-  function render() {
-    if (typeof document === "undefined") return;
+  function render(force) {
+    if (typeof document === "undefined" || document.hidden) return;
     var body = document.getElementById("learnBody");
     if (!body) return;
+    if (!force && window.__lpPerf && window.__lpPerf.visible &&
+        !window.__lpPerf.visible("learnCard")) return;
     var d = data() || {};
     var r = state.report;
     var chip = document.getElementById("learnChip");
@@ -1172,7 +1174,7 @@
       '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">' +
       '<button type="button" class="btn-sec" id="learnTimingRollback">' +
       "Rollback timing correction</button></div>";
-    body.innerHTML =
+    var html =
       '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px">' +
       btn("learnCurveAcc", "Accuracy curve", curve === "accuracy") +
       btn("learnCurveCal", "Calibration curve", curve === "calibration") +
@@ -1203,6 +1205,9 @@
       '<button type="button" class="btn-sec" id="learnRollback">Rollback calibration</button>' +
       '<button type="button" class="btn-sec" id="learnCopy">Copy learning report</button>' +
       "</div>";
+    if (window.__lpPerf && window.__lpPerf.setHtml) {
+      if (!window.__lpPerf.setHtml(body, html)) return;
+    } else body.innerHTML = html;
     [["learnCurveAcc", "accuracy"], ["learnCurveCal", "calibration"],
      ["learnCurveEv", "events"]].forEach(function (pair) {
       var el = document.getElementById(pair[0]);
@@ -1261,8 +1266,8 @@
       if (!document.hidden) { schedule(false); render(); }
     });
     setInterval(function () { schedule(false); }, 3600 * 1000);
-    setInterval(render, 30000);
-    setTimeout(render, 2500);
+    setInterval(function () { render(false); }, 30000);
+    setTimeout(function () { render(true); }, 2500);
   }
   var api = {
     run: runLearning, render: render, reportText: reportText,

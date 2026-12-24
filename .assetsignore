@@ -1,6 +1,11 @@
 worker.js
 wrangler.jsonc
 README.md
+KALSHI_LIVE.md
+KALSHI_DEMO.md
+README-FORECAST-UPGRADE.md
+DEPLOY.md
 .assetsignore
 .wrangler
 .git
+tools

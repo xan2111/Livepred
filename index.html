@@ -9,8 +9,8 @@
 <link rel="icon" href="icon-192.png" type="image/png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="styles.css?v=20261224c">
-<link rel="stylesheet" href="qol.css?v=20261224c">
+<link rel="stylesheet" href="styles.css?v=20261224l">
+<link rel="stylesheet" href="qol.css?v=20261224l">
 </head>
 <body>
 <div id="shell">
@@ -30,7 +30,7 @@
       <span id="ks" class="tag">KALSHI</span>
       <span id="dot"></span>
       <span id="status">connecting</span>
-      <button id="install" hidden>Install</button>
+      <button id="install" data-runtime-only="web" hidden>Install</button>
     </div>
   </header>
 
@@ -117,6 +117,14 @@
             <div id="strike" class="mid-v">&mdash;</div>
             <div id="strikeNote" class="tiny">&nbsp;</div>
           </div>
+          <div class="header-tiles" id="headerTiles" aria-label="Status tiles">
+            <div class="htile"><span>YES / NO</span><b id="hsQuote">—</b></div>
+            <div class="htile"><span>Auto · open</span><b id="hsAuto">—</b></div>
+            <div class="htile"><span>DNA match</span><b id="hsDna">—</b></div>
+            <div class="htile"><span>Local gate</span><b id="hsLocal">—</b></div>
+            <div class="htile"><span>Perf</span><b id="hsPerf">—</b></div>
+            <div class="htile"><span>Runtime</span><b id="hsRuntime">—</b></div>
+          </div>
           <div class="ringwrap">
             <div id="ring"><div id="cd">--:--</div></div>
             <div class="tiny" id="closeAt">&nbsp;</div>
@@ -126,7 +134,7 @@
         <div class="card chartcard">
           <div class="chart-head">
             <div><div class="sec-t" id="chartNow">LIVE</div><div class="chart-sub" id="chartMove">&nbsp;</div></div>
-            <div class="chart-legend"><span><i class="legend-live"></i>Price</span><span><i class="legend-strike"></i>Strike</span><span id="legendPred"><i class="legend-pred"></i>hollow dashed = preserved forecast candles (window-open, graded) · solid = actual candles · faded grey = preserved forecast invalidated, dynamic active</span><span id="legendCurves"><i class="legend-curve"></i>curves: smooth price · forecast · learning-adjusted</span><span id="legendDynamic"><span style="color:#f472b6">━</span> dynamic forecast + dynamic forecast candles (pink outline, update live; preserved candles frozen for grading)</span><span id="legendEvents"><span style="color:#ffd166">◆</span> graph event</span><span id="legendGrades"><span class="lg-ok">✓</span> right · <span style="color:#2dd4bf">✓+</span> wrong but right, overshoot (went further) · <span style="color:#60a5fa">✓-</span> undershoot (not far enough) · <span class="lg-bad">✗</span> wrong · ○ actual</span></div>
+            <div class="chart-legend"><span><i class="legend-live"></i>Price</span><span><i class="legend-strike"></i>Strike</span><span style="color:#f472b6">━ dynamic</span><span style="color:#4dd0e1">━ local</span><details class="legend-details"><summary>Details</summary><span class="legend-more"><span id="legendPred"><i class="legend-pred"></i>hollow dashed = preserved forecast candles (window-open, graded) · solid = actual candles · faded grey = preserved forecast invalidated, dynamic active</span><span id="legendCurves"><i class="legend-curve"></i>curves: smooth price · forecast · learning-adjusted</span><span id="legendDynamic"><span style="color:#f472b6">━</span> dynamic forecast + dynamic forecast candles (pink outline, update live; preserved candles frozen for grading)</span><span id="legendEvents"><span style="color:#ffd166">◆</span> graph event</span><span id="legendGrades"><span class="lg-ok">✓</span> right · <span style="color:#2dd4bf">✓+</span> wrong but right, overshoot (went further) · <span style="color:#60a5fa">✓-</span> undershoot (not far enough) · <span class="lg-bad">✗</span> wrong · ○ actual</span></span></details></div>
           </div>
           <canvas id="chart" role="img" aria-label="BTC price chart with strike and forecast"></canvas>
           <div class="tiny prediction-status" id="predictionStatus">Waiting for saved BTC windows…</div>
@@ -178,6 +186,21 @@
 
       <!-- RIGHT / SIDE: Analysis modules -->
       <div class="col" id="sidePanel">
+        <div class="card" id="beginnerCard">
+          <div class="sec-h"><div><div class="sec-t">Beginner Guide</div><div class="sec-s" id="beginnerSub">Plain English · paper money first</div></div><span class="chip g" id="beginnerChip">paper safe</span></div>
+          <div id="beginnerBody"><div class="empty">Loading guide&hellip;</div></div>
+        </div>
+
+        <div class="card oracle-card" id="oracleCard">
+          <div class="sec-h"><div><div class="sec-t">Window Oracle</div><div class="sec-s" id="oracleSub">One-screen verdict · display only, never trades</div></div><span class="chip a" id="oracleChip">WAIT</span></div>
+          <div id="oracleBody"><div class="empty">Waiting for live data&hellip;</div></div>
+        </div>
+
+        <div class="card" id="proofCard">
+          <div class="sec-h"><div><div class="sec-t">Proof Center</div><div class="sec-s" id="proofSub">Recorder proof · morning report · calibration · data quality</div></div><span class="chip a" id="proofChip">proof</span></div>
+          <div id="proofBody"><div class="empty">Checking every recorder module&hellip;</div></div>
+        </div>
+
         <div class="card" id="callCard">
           <div class="sec-h"><div><div class="sec-t">Call Maker</div><div class="sec-s" id="cmSub">Waiting for live data&hellip;</div></div><span class="chip" id="cmChip">&mdash;</span></div>
           <div id="calls"><div class="empty">Waiting for live data&hellip;</div></div>
@@ -281,8 +304,11 @@
           <div class="sec-h"><div><div class="sec-t">Settings</div><div class="sec-s">All app, trading, forecast and API settings</div></div></div>
           <div class="set">
             <div class="set-g">Data feeds</div>
+            <div class="tiny" id="lpRuntimeBadge" aria-live="polite">Runtime: detecting…</div>
             <label class="srow"><span>Kalshi support feed<small>Optional = use Kalshi when reachable, otherwise Coinbase/model keeps the app running. Required = wait for fresh Kalshi quotes before buying. Off = Coinbase/model only.</small></span>
               <select id="s_kalshiMode"><option value="optional">Optional support (default)</option><option value="required">Required for buys</option><option value="off">Off</option></select></label>
+            <label class="srow"><span>Data route<small>Direct = standalone web, no Cloudflare: Coinbase direct, Kalshi public direct, AI endpoint direct (CORS-blocked feeds say so plainly, app keeps running). Auto = direct first, Worker fallback. Worker = Cloudflare Worker for quotes/AI/cloud features. Web default: Direct.</small></span>
+              <select id="s_dataRoute"><option value="">Default (web: Direct)</option><option value="direct">Direct — no Cloudflare</option><option value="auto">Auto — direct, then Worker</option><option value="worker">Worker — Cloudflare</option></select></label>
             <div class="qp-box" id="qpBox">
               <div class="qp-head"><span>Quote proxy<small>Move public Kalshi quotes off Cloudflare — saves ~5.7k Worker invocations/day. Real-money/live routes never use this.</small></span></div>
               <div class="qp-seg" role="radiogroup" aria-label="Quote proxy choice">
@@ -330,6 +356,9 @@
             <label class="srow"><span>Pattern Scoreboard<small>Live graded hit rates</small></span><input type="checkbox" class="sw" id="s_board"></label>
             <label class="srow"><span>Whale Watch<small>Large Coinbase buy/sell bursts</small></span><input type="checkbox" class="sw" id="s_wcard"></label>
             <label class="srow"><span>Auto Trader card<small>Show the auto module in the side panel</small></span><input type="checkbox" class="sw" id="s_showAuto"></label>
+            <label class="srow"><span>Window Oracle<small>Confluence 11, chop WAIT, pressure, scalp/hold plan</small></span><input type="checkbox" class="sw" id="s_showOracle"></label>
+            <label class="srow"><span>Beginner mode<small>Plain-English tiles, glossary, safe paper defaults (mirror off, small caps)</small></span><input type="checkbox" class="sw" id="s_beginnerMode"></label>
+            <label class="srow"><span>Proof Center<small>Overnight recorder proof, morning report, calibration, data quality/backup</small></span><input type="checkbox" class="sw" id="s_showProof"></label>
             <label class="srow"><span>Trade Coach<small>Plain-English window explanation</small></span><input type="checkbox" class="sw" id="s_showCoach"></label>
             <label class="srow"><span>AI Prediction Advisor<small>Optional external model card</small></span><input type="checkbox" class="sw" id="s_showAI"></label>
             <label class="srow"><span>Forecaster<small>Live forecast, candle accuracy and learned corrections</small></span><input type="checkbox" class="sw" id="s_showForecaster"></label>
@@ -374,6 +403,7 @@
             <label class="srow"><span>Min-time guard (sec)<small>No new auto entries inside this many seconds of close</small></span><input id="s_autoMinLeftGuard" type="number" min="10" max="300" step="5"></label>
             <label class="srow"><span>Auto mode<small>How auto bets are placed and closed</small></span><select id="s_amode"><option value="signal">Signal picks (scalp or hold)</option><option value="scalp">Scalp only</option><option value="hold">Hold to the close</option><option value="trend">Trend follow (hold)</option><option value="late">Late entry (hold)</option><option value="free">Paper free-fire (no entry conditions)</option></select></label>
             <label class="srow"><span>Always trade on paper<small>Paper free-fire only: fills up to Max bets/window, spaced out; AI veto/edge/timing bypassed. Changing Max mid-window takes effect immediately. Caps, kill switch and daily loss still block and the module status names the blocker. No fresh quote by 2:00 left = SIMULATED entry (excluded from headline). Never applies to real money/mirror.</small></span><input type="checkbox" class="sw" id="s_alwaysPaper"></label>
+            <label class="srow"><span>Probe simulated when no quote<small>Probe is paper-only tiny learning bet. On: if Kalshi quote is missing/stale/maintenance, Probe fires SIMULATED at model price, labeled and excluded from headline, never mirrors. Off: Probe waits for a fresh quote.</small></span><input type="checkbox" class="sw" id="s_probeSimulated"></label>
             <label class="srow"><span>Free-fire side<small>Paper free-fire mode only</small></span><select id="s_freeside"><option value="lean">Model lean</option><option value="best">Best price</option><option value="random">Random</option></select></label>
             <label class="srow"><span>Free-fire start (sec into window)<small>0 = bet right away</small></span><input type="number" id="s_freedelay" min="0" max="800" step="10"></label>
             <label class="srow"><span>Dip patience (sec)<small>After a GO signal, stop waiting for the dip after this long. 0 = never skip</small></span><input type="number" id="s_dipwait" min="0" max="600" step="5"></label>
@@ -471,7 +501,9 @@
                 <label class="srow"><span>Learning recency<small>Half-life in windows (higher = older windows count more)</small></span><input type="number" id="s_learnHalf" min="1" max="50" step="1" value="8"></label>
               </div>
             </details>
-            <label class="srow"><span>Chart labels<small>Control overlay text density</small></span><select id="s_chartLabels"><option value="full">Full</option><option value="minimal">Minimal</option><option value="off">Off</option></select></label>
+            <label class="srow"><span>Chart label density<small>Simple = max 6 key labels (default) · Balanced adds context · Full = everything</small></span><select id="s_chartLabels"><option value="simple">Simple</option><option value="balanced">Balanced</option><option value="full">Full</option><option value="off">Off</option></select></label>
+            <label class="srow"><span>Next-window chart label<small>Show NEXT WINDOW lean / forecast label on chart. Default off (declutter)</small></span><input type="checkbox" class="sw" id="s_nextWindowLabel"></label>
+            <label class="srow"><span>Learning-adjusted chart label<small>Show learning-adjusted forecast label on chart. Default off (declutter)</small></span><input type="checkbox" class="sw" id="s_learningLabel"></label>
             <label class="srow"><span>Show wrong candles<small>Toggle to display per-minute wrong count</small></span><input type="checkbox" class="sw" id="s_wrongCandles"></label>
             <label class="srow"><span>Show forecast grades<small>✓/✗ markers + actual dot on each graded forecast candle (Window view)</small></span><input type="checkbox" class="sw" id="s_forecastGrades"></label>
             <label class="srow"><span>Show graph events<small>◆ markers for fakeouts, breakouts, whipsaws vs forecast (Window view)</small></span><input type="checkbox" class="sw" id="s_graphEvents"></label>
@@ -495,6 +527,7 @@
 
             <div class="set-g">Chart style</div>
             <label class="srow"><span>Chart type</span><select id="s_charttype"><option value="area">Area</option><option value="line">Line</option><option value="candle">Candles</option></select></label>
+            <label class="srow"><span>Candles on pan / other ranges<small>Actual candles (aggregated) + saved forecast mini-candles on Window pan-back and 1h/3h/6h. Default on</small></span><input type="checkbox" class="sw" id="s_rangeCandles"></label>
             <label class="srow"><span>Show strike line</span><input type="checkbox" class="sw" id="s_strike"></label>
             <label class="srow"><span>Show grid</span><input type="checkbox" class="sw" id="s_grid"></label>
             <label class="srow"><span>Show trade markers</span><input type="checkbox" class="sw" id="s_markers"></label>
@@ -551,9 +584,13 @@
             <label class="srow"><span>Or paste an image link<small>Use this for bigger GIFs</small></span><input type="text" id="s_bgurl" placeholder="https://…"></label>
             <label class="srow"><span>Fit<small>How the image fills the screen</small></span><select id="s_bgfit"><option value="cover">Fill</option><option value="contain">Fit inside</option><option value="tile">Tile</option></select></label>
             <label class="srow"><span>Darken backdrop (%)<small>Keeps text readable</small></span><input type="number" id="s_bgdim" min="0" max="90" step="1"></label>
-            <label class="srow"><span>Blur backdrop (px)<small>0 = sharp</small></span><input type="number" id="s_bgblur" min="0" max="20" step="1"></label>
+            <label class="srow"><span>Blur backdrop (px)<small>0 = sharp; capped for FPS, off in low-power</small></span><input type="number" id="s_bgblur" min="0" max="20" step="1"></label>
             <label class="srow"><span>Card opacity (%)<small>Lower lets the backdrop show through</small></span><input type="number" id="s_calpha" min="30" max="100" step="1"></label>
-            <label class="srow"><span>Chart frame rate<small>Lower saves battery</small></span><select id="s_fps"><option value="60">60</option><option value="30">30</option><option value="15">15</option></select></label>
+            <label class="srow"><span>Performance mode<small>Auto caps chart/modules and backs off on heat/low battery</small></span><select id="s_perfMode"><option value="auto">Auto (recommended)</option><option value="smooth">Smooth</option><option value="battery">Battery / low FPS</option></select></label>
+            <label class="srow"><span>Chart frame rate<small>Auto uses 30, low-power uses 15</small></span><select id="s_fps"><option value="60">60</option><option value="30">30</option><option value="15">15</option></select></label>
+            <label class="srow"><span>Performance HUD<small>FPS, frame time, long tasks and render counts</small></span><input type="checkbox" class="sw" id="s_perfHud"></label>
+            <label class="srow"><span>Auto low-power<small>Thermal, power-save, low battery or sustained low FPS</small></span><input type="checkbox" class="sw" id="s_perfLowPowerAuto"></label>
+            <div class="tiny" id="s_perfStatus">Performance: checking…</div>
             <div style="margin:4px 0 10px"><button class="btn2" id="s_bgclear" type="button">Remove backdrop</button></div>
 
             <div class="set-g">Behaviour</div>
@@ -685,11 +722,11 @@
 
   <!-- ==================== VIEW 4: PLUGINS & INTEGRATIONS ==================== -->
   <section id="view-plugins" class="view">
-    <div class="card"><div class="sec-h"><div><div class="sec-t">Saved Windows Export</div><div class="sec-s">Download every recorded 15-minute window (strike, end, outcome, minute path) for analysis or backup. No keys included.</div></div></div>
+    <div class="card"><div class="sec-h"><div><div class="sec-t">Saved Windows Export</div><div class="sec-s">Local-first: windows recorded in this browser (IndexedDB), seed pack bundled. Download backup / import-merge anytime — no cloud needed. No keys included.</div></div></div>
     <div class="qol-bar"><button type="button" onclick="window.__lpExportWindows&&window.__lpExportWindows('json')">Export saved windows (JSON)</button><button type="button" onclick="window.__lpExportWindows&&window.__lpExportWindows('csv')">Export saved windows (CSV)</button>
     <label class="btn-sec" style="cursor:pointer">Import saved windows<input type="file" accept=".json,.csv,application/json,text/csv" hidden onchange="window.__lpImportWindows&&window.__lpImportWindows(this.files[0]);this.value=''"></label>
     <button type="button" onclick="var b=document.querySelector('#s_rsync');if(b)b.click();else alert('Set recorder access token in Settings first')">Sync cloud recorder windows now</button></div>
-    <div class="tiny">Import merges by window close time — duplicates are skipped, better paths win. Sync pulls windows your Cloudflare recorder saved while the app was closed (needs access token).</div></div>
+    <div class="tiny" id="lpBackupNote">Saved windows live locally in this browser (IndexedDB) — no Cloudflare/cloud needed. Export JSON regularly: clearing browser/site data deletes them. Import merges by close time, duplicates dedupe, recorded windows beat seed/history. Cloud sync is optional (Worker + token).</div></div>
     <div class="card">
       <div class="sec-h">
         <div><div class="sec-t">Data Feeds &amp; Connectors</div><div class="sec-s">Live market sources powering pricing and settlement</div></div>
@@ -908,14 +945,14 @@
 
 <div id="toast"></div>
 
-<script src="native-bridge.js?v=20261224c"></script>
-<script src="local-model-data.js?v=20261224c"></script>
-<script src="app.js?v=20261224c"></script>
-<script src="qol.js?v=20261224c"></script>
-<script src="local-model.js?v=20261224c"></script>
-<script src="learning.js?v=20261224c"></script>
-<script src="updater.js?v=20261224c"></script>
-<script src="help.js?v=20261224c"></script>
+<script src="native-bridge.js?v=20261224l"></script>
+<script src="local-model-data.js?v=20261224l"></script>
+<script src="app.js?v=20261224l"></script>
+<script src="qol.js?v=20261224l"></script>
+<script src="local-model.js?v=20261224l"></script>
+<script src="learning.js?v=20261224l"></script>
+<script src="updater.js?v=20261224l"></script>
+<script src="help.js?v=20261224l"></script>
 <script>
 /* Modules panel show/hide (tablet and up) */
 (function () {
