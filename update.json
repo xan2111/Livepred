@@ -1,0 +1,20 @@
+{
+  "app": "Livepred",
+  "package": "app.livepred",
+  "versionName": "3.5",
+  "versionCode": 26,
+  "webCache": "20261223ab",
+  "apkUrl": "https://livepred.gokublueslayerio.workers.dev/livepred-android-debug.apk",
+  "sha256": "9961393fbb037f2c1e71fa24b920931e88a23e6cfcb7a10ad38f01c335442f4d",
+  "sizeBytes": 4036785,
+  "minAndroidSdk": 23,
+  "mandatory": false,
+  "publishedAt": "2026-12-24T04:12:18.646698+00:00",
+  "changelog": [
+    "DNA shadow quote-unit fix: saved quote_up fraction normalized everywhere; pre-fix DNA shadow stats repaired/excluded plainly",
+    "Share live check: temporary 30-min scrubbed diagnostic link (Settings > Data feeds); needs v71 worker.js deployed to Cloudflare",
+    "GUI text pass: modules + settings default to tiles/chips/short hints; explanations behind What is this? expanders; danger warnings stay visible",
+    "Calibration hysteresis, settlement near-strike (<5bps) lock cap + stricter candidate edge, storage payload estimate + retention keep-all default",
+    "Shadow systems still never trade; no real money armed"
+  ]
+}

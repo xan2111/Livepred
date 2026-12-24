@@ -9,8 +9,8 @@
 <link rel="icon" href="icon-192.png" type="image/png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="styles.css?v=20261223q">
-<link rel="stylesheet" href="qol.css?v=20261223q">
+<link rel="stylesheet" href="styles.css?v=20261223ab">
+<link rel="stylesheet" href="qol.css?v=20261223ab">
 </head>
 <body>
 <div id="shell">
@@ -122,7 +122,7 @@
         <div class="card chartcard">
           <div class="chart-head">
             <div><div class="sec-t" id="chartNow">LIVE</div><div class="chart-sub" id="chartMove">&nbsp;</div></div>
-            <div class="chart-legend"><span><i class="legend-live"></i>Price</span><span><i class="legend-strike"></i>Strike</span><span id="legendPred"><i class="legend-pred"></i>Predicted candles</span><span id="legendGrades"><span class="lg-ok">✓</span> candle right · <span class="lg-bad">✗</span> candle wrong (outside tolerance) · ○ actual</span></div>
+            <div class="chart-legend"><span><i class="legend-live"></i>Price</span><span><i class="legend-strike"></i>Strike</span><span id="legendPred"><i class="legend-pred"></i>hollow dashed = preserved forecast candles (window-open, graded) · solid = actual candles · faded grey = preserved forecast invalidated, dynamic active</span><span id="legendCurves"><i class="legend-curve"></i>curves: smooth price · forecast · learning-adjusted</span><span id="legendDynamic"><span style="color:#f472b6">━</span> dynamic forecast + dynamic forecast candles (pink outline, update live; preserved candles frozen for grading)</span><span id="legendEvents"><span style="color:#ffd166">◆</span> graph event</span><span id="legendGrades"><span class="lg-ok">✓</span> right · <span style="color:#2dd4bf">✓+</span> wrong but right, overshoot (went further) · <span style="color:#60a5fa">✓-</span> undershoot (not far enough) · <span class="lg-bad">✗</span> wrong · ○ actual</span></div>
           </div>
           <canvas id="chart" role="img" aria-label="BTC price chart with strike and forecast"></canvas>
           <div class="tiny prediction-status" id="predictionStatus">Waiting for saved BTC windows…</div>
@@ -231,6 +231,32 @@
           <div id="pat"><div class="empty">Loading price history&hellip;</div></div>
         </div>
 
+        <div class="card" id="eventsCard">
+          <div class="sec-h"><div><div class="sec-t">Graph Events</div><div class="sec-s" id="geSub">What the graph did vs forecast · shadow stats</div></div><span class="chip a" id="geChip">shadow</span></div>
+          <div id="geBody"><div class="empty">Watching for fakeouts, breakouts and whipsaws…</div></div>
+        </div>
+
+        <div class="card" id="learnCard">
+          <div class="sec-h"><div><div class="sec-t">Learning Loop</div><div class="sec-s" id="learnSub">Calibration · event gates · forecast audit</div></div><span class="chip a" id="learnChip">learning</span></div>
+          <div id="learnBody"><div class="empty">Learning loop runs on launch, then daily…</div></div>
+        </div>
+
+        <div class="card" id="settleCard">
+          <div class="sec-h"><div><div class="sec-t">Settlement Timing</div><div class="sec-s" id="settleSub">Final-60s average vs strike · shadow only</div></div><span class="chip a" id="settleChip">shadow</span></div>
+          <div id="settleBody"><div class="empty">Watching the final-60s settlement average…</div></div>
+        </div>
+
+        <div class="card" id="ctxCard">
+          <div class="sec-h"><div><div class="sec-t">Market Context</div><div class="sec-s" id="ctxSub">Public flow/book/quote/news context · shadow only</div></div><span class="chip a" id="ctxChip">shadow</span></div>
+          <div id="ctxBody"><div class="empty">Recording public market context around graph events…</div></div>
+        </div>
+
+
+        <div class="card" id="dnaCard">
+          <div class="sec-h"><div><div class="sec-t">Candle DNA</div><div class="sec-s" id="dnaSub">Fingerprint match vs saved windows + forecast · shadow only</div></div><span class="chip a" id="dnaChip">shadow</span></div>
+          <div id="dnaBody"><div class="empty">Scanning candle DNA against saved windows…</div></div>
+        </div>
+
         <div class="card" id="boardCard">
           <div class="sec-h"><div><div class="sec-t">Pattern Scoreboard</div><div class="sec-s" id="boardSub">Loading&hellip;</div></div><span class="chip" id="boardChip">&mdash;</span></div>
           <div id="board"><div class="empty">Loading price history&hellip;</div></div>
@@ -320,6 +346,8 @@
 
             <div class="set-g">Paper fills</div>
             <label class="srow"><span>Realistic fills<small>Buy ask + slippage, sell bid − slippage, fees both sides, integer contracts, spread/depth caps, stale quotes blocked (auto) or simulated (manual). Off = legacy optimistic fills</small></span><input type="checkbox" class="sw" id="s_realisticFills"></label>
+            <label class="srow"><span>Allow simulated fills<small>Off (default): auto in every mode waits for a fresh Kalshi quote; stale/model/legacy fills are simulated and excluded from headline P&amp;L. On: auto may fill simulated anyway.</small></span><input type="checkbox" class="sw" id="s_allowSimulatedFills"></label>
+            <label class="srow"><span>Low-battery warning<small>Notify once a day under 25% when not plugged in, so overnight recording doesn't die.</small></span><input type="checkbox" class="sw" id="s_lowBatteryNotify"></label>
             <label class="srow"><span>Slippage (¢)<small>Added to buys, subtracted from sells. +1¢ extra in last 2 minutes</small></span><input type="number" id="s_slipC" min="0" max="5" step="1"></label>
 
             <div class="set-g">Signals</div>
@@ -341,9 +369,12 @@
             <label class="srow"><span>Entry timing<small>Early probes 40% stake in the first 6m only on bigger edge and adds if it persists; Balanced waits out noisy first 3m unless edge is large; Late enters in last 6m. Backtest: earlier alone was not more profitable — edge vs quote pays. Caps/min edge unchanged.</small></span><select id="s_autoTiming"><option value="early">Early (probe + add)</option><option value="balanced">Balanced (default)</option><option value="late">Late (last 6m)</option></select></label>
             <label class="srow"><span>Min-time guard (sec)<small>No new auto entries inside this many seconds of close</small></span><input id="s_autoMinLeftGuard" type="number" min="10" max="300" step="5"></label>
             <label class="srow"><span>Auto mode<small>How auto bets are placed and closed</small></span><select id="s_amode"><option value="signal">Signal picks (scalp or hold)</option><option value="scalp">Scalp only</option><option value="hold">Hold to the close</option><option value="trend">Trend follow (hold)</option><option value="late">Late entry (hold)</option><option value="free">Paper free-fire (no entry conditions)</option></select></label>
+            <label class="srow"><span>Always trade on paper<small>Paper free-fire only: fills up to Max bets/window, spaced out; AI veto/edge/timing bypassed. Changing Max mid-window takes effect immediately. Caps, kill switch and daily loss still block and the module status names the blocker. No fresh quote by 2:00 left = SIMULATED entry (excluded from headline). Never applies to real money/mirror.</small></span><input type="checkbox" class="sw" id="s_alwaysPaper"></label>
             <label class="srow"><span>Free-fire side<small>Paper free-fire mode only</small></span><select id="s_freeside"><option value="lean">Model lean</option><option value="best">Best price</option><option value="random">Random</option></select></label>
             <label class="srow"><span>Free-fire start (sec into window)<small>0 = bet right away</small></span><input type="number" id="s_freedelay" min="0" max="800" step="10"></label>
             <label class="srow"><span>Dip patience (sec)<small>After a GO signal, stop waiting for the dip after this long. 0 = never skip</small></span><input type="number" id="s_dipwait" min="0" max="600" step="5"></label>
+            <label class="srow"><span>Exit manager preset<small>Pull auto bets on loss % of stake / profit giveback. Balanced default; cent rules below still apply first if tighter</small></span><select id="s_exitPreset"><option value="off">Off</option><option value="conservative">Conservative (−25% / giveback 35%)</option><option value="balanced">Balanced (−35% / giveback 40%)</option><option value="aggressive">Aggressive (−50% / giveback 50%)</option></select></label>
+            <label class="srow"><span>Exit manager manages manual bets<small>Off = auto bets only</small></span><input type="checkbox" class="sw" id="s_exitManual"></label>
             <label class="srow"><span>Stop-loss (¢)<small>Sell if the bid falls this far below entry. 0 = off</small></span><input type="number" id="s_asl" min="0" max="60" step="1"></label>
             <label class="srow"><span>Trailing stop (¢)<small>Sell if the bid drops this far from its peak. 0 = off</small></span><input type="number" id="s_atrail" min="0" max="60" step="1"></label>
             <label class="srow"><span>Trailing steps<small>Tighten the trail in this many steps. 0 = off</small></span><input type="number" id="s_atrailSteps" min="0" max="10" step="1"></label>
@@ -355,13 +386,23 @@
             <label class="srow"><span>Block entries against BTC<small>No bet on a side that is clearly losing to the strike</small></span><input type="checkbox" class="sw" id="s_aguard"></label>
             <label class="srow"><span>Block threshold (σ)<small>Higher = only block when clearly losing</small></span><input type="number" id="s_aguardz" min="0" max="3" step="0.1"></label>
             <label class="srow"><span>After a stop-out, wait for next window<small>Stops auto re-entering the same window</small></span><input type="checkbox" class="sw" id="s_astopw"></label>
-            <label class="srow"><span>Preset<small>Loads a bundle of auto trader settings</small></span><select id="s_apreset"><option value="">Choose…</option><option value="conservative">Conservative</option><option value="balanced">Balanced (defaults)</option><option value="aggressive">Aggressive</option><option value="ultra-conservative">Ultra-conservative</option><option value="quick-scalp">Quick scalp</option></select></label>
+            <label class="srow"><span>Preset<small>Loads a bundle of auto trader settings</small></span><select id="s_apreset"><option value="">Choose…</option><option value="conservative">Conservative</option><option value="balanced">Balanced (defaults)</option><option value="aggressive">Aggressive</option><option value="ultra-conservative">Ultra-conservative</option><option value="quick-scalp">Quick scalp</option><option value="underdog-hunter">Underdog hunter (auto off)</option></select></label>
             <label class="srow"><span>Min win chance (%)<small>Skip entries below this model probability. 0 = off</small></span><input type="number" id="s_aminpw" min="0" max="95" step="1"></label>
             <label class="srow"><span>AI gate for auto trader<small>Confirm/required wait for a fresh agreeing AI call; veto only blocks strong disagreement. AI never overrides edge, caps, or kill switch</small></span><select id="s_autoAiMode"><option value="off">Off</option><option value="confirm">AI confirm</option><option value="veto">AI veto only</option><option value="required">AI required</option></select></label>
             <label class="srow"><span>AI veto confidence (%)<small>Veto mode blocks only at or above this AI confidence</small></span><input type="number" id="s_autoAiConf" min="0" max="100" step="5"></label>
             <label class="srow"><span>Pause AI gate if AI accuracy is poor<small>Uses graded AI memory; auto trader falls back to model-only</small></span><input type="checkbox" class="sw" id="s_autoAiAccGate"></label>
             <label class="srow"><span>AI accuracy floor (%)</span><input type="number" id="s_autoAiAccMin" min="0" max="100" step="5"></label>
             <label class="srow"><span>AI accuracy sample<small>Graded calls needed before the floor applies</small></span><input type="number" id="s_autoAiAccN" min="1" max="50" step="1"></label>
+            
+            <div class="set-sub">Underdog entries</div>
+            <label class="srow"><span>Underdog entries<small>Buy the cheap side in the band only when model edge clears the higher underdog bar. A 39¢ contract pays $1 — needs &gt;39% true chance plus costs; model 47% vs quote 39% ≈ 8¢ edge. Default off; tracking + shadow grading always run</small></span><input type="checkbox" class="sw" id="s_autoUnderdog"></label>
+            <label class="srow"><span>Underdog band low (¢)</span><input type="number" id="s_udLo" min="5" max="59" step="1"></label>
+            <label class="srow"><span>Underdog band high (¢)</span><input type="number" id="s_udHi" min="6" max="60" step="1"></label>
+            <label class="srow"><span>Underdog min edge (¢)<small>Higher than normal min edge — cheap alone loses in backtest</small></span><input type="number" id="s_udMinEdge" min="1" max="20" step="0.5"></label>
+            <label class="srow"><span>Underdog stake (% of normal)</span><input type="number" id="s_udStakeFrac" min="10" max="100" step="10"></label>
+            <label class="srow"><span>Underdog max per window</span><input type="number" id="s_udMaxWin" min="1" max="6" step="1"></label>
+            <label class="srow"><span>Underdog max per day</span><input type="number" id="s_udMaxDay" min="1" max="50" step="1"></label>
+            <label class="srow"><span>Underdog live alert<small>Toast when a setup goes live, even if entries are off</small></span><input type="checkbox" class="sw" id="s_udAlert"></label>
             <label class="srow"><span>Stake as % of balance<small>Auto bets only. 0 = use the Stake box</small></span><input type="number" id="s_astake" min="0" max="50" step="0.5"></label>
             <label class="srow"><span>Wallet-based stake buttons<small>Button amounts follow your balance</small></span><input type="checkbox" class="sw" id="s_sdyn"></label>
             <label class="srow"><span>Stake button percentages<small>Percent of balance, comma separated</small></span><input type="text" id="s_spcts" placeholder="1,2,5,10"></label>
@@ -373,6 +414,21 @@
             <div class="set-g">Whale watch</div>
             <label class="srow"><span>Whale size<small>Burst size in USD that counts as a whale</small></span><input type="number" id="s_whale" min="100000" max="100000000" step="50000"></label>
             <label class="srow"><span>Show whale direction chips<small>BUY / SELL tags on each print</small></span><input type="checkbox" class="sw" id="s_whaleChips"></label>
+
+            <div class="set-g">Layout</div>
+            <label class="srow"><span>Layout mode<small>Balanced = current layout (default). Modules = module wall. Graph Focus = sticky graph + Trade/Prediction/Auto/Learning/System slides, open bets always visible.</small></span>
+              <select id="s_layoutMode"><option value="balanced">Balanced (default)</option><option value="modules">Modules</option><option value="graph">Graph Focus</option></select></label>
+            <label class="srow"><span>Saved-window retention<small>Keep all is default and nothing auto-deletes. Payload estimate shows in System Readiness; export a backup before any manual cleanup.</small></span>
+              <select id="s_windowRetention"><option value="keep-all">Keep all (default, no auto-delete)</option><option value="export-reminder">Keep all + export reminder</option></select></label>
+            <div class="tiny" id="lpStorageEstimate">Saved-window storage estimate loads with settings.</div>
+
+            <div class="set-g">Market context (shadow)</div>
+            <label class="srow"><span>Trade flow<small>Coinbase aggressive buy/sell volume + large prints (existing matches stream)</small></span><input type="checkbox" class="sw" id="s_ctxFlow"></label>
+            <label class="srow"><span>Order book<small>Coinbase depth/imbalance/walls every 20s (10s in last 90s)</small></span><input type="checkbox" class="sw" id="s_ctxBook"></label>
+            <label class="srow"><span>Kalshi quote flow<small>Quote velocity + who repriced first (reuses existing polling, no extra requests)</small></span><input type="checkbox" class="sw" id="s_ctxKalshi"></label>
+            <label class="srow"><span>Cross-exchange spot<small>Kraken + Bitstamp tickers every 30s; Coinbase premium/discount</small></span><input type="checkbox" class="sw" id="s_ctxCross"></label>
+            <label class="srow"><span>News headlines<small>Public RSS every ~12m: Cointelegraph, CoinDesk, Bitcoin Magazine, Federal Reserve. Headline + link only. Works in Android app; browser may block (CORS).</small></span><input type="checkbox" class="sw" id="s_ctxNews"></label>
+            <label class="srow"><span>Custom RSS URL<small>Optional public HTTPS feed. Private/local addresses are rejected.</small></span><input type="url" id="s_ctxNewsUrl" placeholder="https://example.com/feed.xml" style="min-width:200px"></label>
 
             <div class="set-g">Risk guardrails</div>
             <label class="srow"><span>Daily loss limit<small>Pause trading after losing this much today</small></span><input type="checkbox" class="sw" id="s_rlOn"></label>
@@ -409,6 +465,17 @@
             <label class="srow"><span>Chart labels<small>Control overlay text density</small></span><select id="s_chartLabels"><option value="full">Full</option><option value="minimal">Minimal</option><option value="off">Off</option></select></label>
             <label class="srow"><span>Show wrong candles<small>Toggle to display per-minute wrong count</small></span><input type="checkbox" class="sw" id="s_wrongCandles"></label>
             <label class="srow"><span>Show forecast grades<small>✓/✗ markers + actual dot on each graded forecast candle (Window view)</small></span><input type="checkbox" class="sw" id="s_forecastGrades"></label>
+            <label class="srow"><span>Show graph events<small>◆ markers for fakeouts, breakouts, whipsaws vs forecast (Window view)</small></span><input type="checkbox" class="sw" id="s_graphEvents"></label>
+            <label class="srow"><span>Chart curves<small>Smooth price curve, forecast/remainder curves, band edges and learning-adjusted forecast curve. Price/forecast only — no EMA/SMA/VWAP/support-resistance overlays.</small></span><input type="checkbox" class="sw" id="s_chartCurves"></label>
+            <label class="srow"><span>Proven event signal<small>Only Proven graph events (100+ graded, edge after costs) nudge Call Maker/auto edge by max +2¢. Caps/min edge unchanged. Default off.</small></span><input type="checkbox" class="sw" id="s_learnEventSignal"></label>
+            <label class="srow"><span>Dynamic forecast<small>Full current-window forecast re-anchored live on price/volatility/graph-event/quote moves. Every version snapshotted and graded separately by horizon; preserved forecast stays static for honest grading. Default on.</small></span><input type="checkbox" class="sw" id="s_dynForecast"></label>
+            <label class="srow"><span>Dynamic update sensitivity<small>Conservative 60s · Balanced 30s / 0.05% move · Reactive 15s</small></span><select id="s_dynSensitivity"><option value="conservative">Conservative</option><option value="balanced">Balanced</option><option value="reactive">Reactive</option></select></label>
+            <label class="srow"><span>Show preserved forecast curve<small>Static window-open forecast, drawn faint under dynamic</small></span><input type="checkbox" class="sw" id="s_dynShowPreserved"></label>
+            <label class="srow"><span>Forecast candle layer<small>Preserved = frozen window-open candles being graded. Dynamic = candles that gradually update with the dynamic forecast. Both = dynamic live, preserved faded when invalidated.</small></span>
+              <select id="s_forecastCandleLayer"><option value="both">Both (default)</option><option value="dynamic">Dynamic only</option><option value="preserved">Preserved only</option></select></label>
+            <label class="srow"><span>Show remainder curve<small>Live from-now remainder path (dynamic already includes it; off declutters)</small></span><input type="checkbox" class="sw" id="s_dynShowRemainder"></label>
+            <label class="srow"><span>Dynamic forecast signal<small>Only after dynamic is Proven vs preserved (100+ graded versions, 30+ windows) does this nudge Call Maker/auto edge by max +2¢. Caps/min edge unchanged. Default off; shadow until then.</small></span><input type="checkbox" class="sw" id="s_dynTradeSignal"></label>
+            <label class="srow"><span>Timing correction<small>Candle swap check: only after a consistent forecast lag is Proven (30+ graded) does this shift the future forecast curve by the learned lag (max ±3m). Default off; shadow report in Learning Loop either way.</small></span><input type="checkbox" class="sw" id="s_learnTimingCorrection"></label>
             <label class="srow"><span>Minutes of next window to show<small>1 to 15</small></span><input type="number" id="s_ghostMin" min="1" max="15" step="1"></label>
             <label class="srow"><span>Show crosshair on hover</span><input type="checkbox" class="sw" id="s_crosshair"></label>
             <label class="srow"><span>Show window shading<small>Tint between open and close</small></span><input type="checkbox" class="sw" id="s_winShade"></label>
@@ -808,11 +875,14 @@
 
 <div id="toast"></div>
 
-<script src="native-bridge.js?v=20261223q"></script>
-<script src="local-model-data.js?v=20261223q"></script>
-<script src="app.js?v=20261223q"></script>
-<script src="qol.js?v=20261223q"></script>
-<script src="local-model.js?v=20261223q"></script>
+<script src="native-bridge.js?v=20261223ab"></script>
+<script src="local-model-data.js?v=20261223ab"></script>
+<script src="app.js?v=20261223ab"></script>
+<script src="qol.js?v=20261223ab"></script>
+<script src="local-model.js?v=20261223ab"></script>
+<script src="learning.js?v=20261223ab"></script>
+<script src="updater.js?v=20261223ab"></script>
+<script src="help.js?v=20261223ab"></script>
 <script>
 /* Modules panel show/hide (tablet and up) */
 (function () {

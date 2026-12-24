@@ -385,12 +385,136 @@ async function bgStatus(db) {
   return {config:cfg,state:st,open,recent,record:agg};
 }
 
+// ===== Live Check (/api/live-check) — temporary scrubbed diagnostic link.
+// User explicitly taps Share in the app; snapshot expires (default 30m),
+// owner token (hash stored) required to update/revoke, code is the only
+// read capability. No keys/secrets: payload scrubbed server-side too.
+const LC_MAX_BYTES = 65536, LC_MAX_TTL_MIN = 120;
+function lcCors(req) {
+  const o = req.headers.get("Origin") || "";
+  const ok = /^https:\/\/([a-z0-9-]+\.)*workers\.dev$/.test(o) ||
+    /^https:\/\/[a-z0-9-]+\.github\.io$/.test(o) ||
+    o === "https://localhost" || o === "capacitor://localhost" ||
+    /^http:\/\/localhost(:\d+)?$/.test(o);
+  return ok ? {"Access-Control-Allow-Origin": o,
+    "Access-Control-Allow-Methods": "GET,POST,DELETE,OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type,X-Live-Check-Token",
+    "Vary": "Origin"} : {};
+}
+async function lcHash(s) {
+  const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(s)));
+  return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, "0")).join("");
+}
+function lcRandom(bytes) {
+  const a = new Uint8Array(bytes); crypto.getRandomValues(a);
+  return btoa(String.fromCharCode(...a)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function lcScrub(v, depth) {
+  if (depth > 8) return null;
+  if (Array.isArray(v)) return v.slice(0, 200).map(x => lcScrub(x, depth + 1));
+  if (v && typeof v === "object") {
+    const out = {};
+    for (const [k, val] of Object.entries(v).slice(0, 200)) {
+      if (/api[_-]?key|private|secret|password|authorization|webhook|recorder[_-]?token/i.test(k)) continue;
+      if (/^token$/i.test(k)) continue;
+      out[k] = lcScrub(val, depth + 1);
+    }
+    return out;
+  }
+  if (typeof v === "string") return v
+    .replace(/-----BEGIN[\s\S]*?-----END[^-]*-----/g, "[scrubbed key]")
+    .replace(/\b(sk|csk|gsk)-[A-Za-z0-9_-]{8,}\b/g, "[scrubbed key]")
+    .slice(0, 20000);
+  return v;
+}
+function lcEsc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g,
+    c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+}
+async function lcTable(db) {
+  await db.prepare("CREATE TABLE IF NOT EXISTS live_checks (code_hash TEXT PRIMARY KEY, token_hash TEXT, payload TEXT, created INTEGER, updated INTEGER, expires INTEGER, updates INTEGER)").run();
+}
+async function liveCheckRoute(req, env, u) {
+  const cors = lcCors(req);
+  const j = (o, status = 200) => new Response(JSON.stringify(o),
+    {status, headers: {"Content-Type": "application/json", ...cors}});
+  if (req.method === "OPTIONS") return new Response(null, {status: 204, headers: cors});
+  if (!env.DB) return j({error: "Live Check storage (D1) is not bound on this Worker."}, 503);
+  const db = env.DB; await init(db); await lcTable(db);
+  const now = Date.now();
+  await db.prepare("DELETE FROM live_checks WHERE expires < ?").bind(now).run().catch(() => {});
+  const parts = u.pathname.split("/").filter(Boolean); // api, live-check, [code], [update]
+  const code = parts[2] || "", action = parts[3] || "";
+  async function readPayload() {
+    const text = await req.text();
+    if (text.length > LC_MAX_BYTES) return {err: "Snapshot too large (64KB cap)."};
+    let b; try { b = JSON.parse(text || "{}"); } catch (e) { return {err: "Invalid JSON."}; }
+    if (!b.payload || typeof b.payload !== "object") return {err: "Missing diagnostic payload."};
+    return {body: b, payload: lcScrub(b.payload, 0)};
+  }
+  if (!code && req.method === "POST") {
+    const recent = await db.prepare("SELECT COUNT(*) n FROM live_checks WHERE created > ?")
+      .bind(now - 3600000).first("n");
+    if (recent >= 60) return j({error: "Too many live checks created this hour — wait a bit."}, 429);
+    const r = await readPayload(); if (r.err) return j({error: r.err}, 400);
+    const ttlMin = clamp(Math.round(+r.body.ttlMin || 30), 5, LC_MAX_TTL_MIN);
+    const newCode = lcRandom(18), token = lcRandom(24);
+    const expires = now + ttlMin * 60000;
+    await db.prepare("INSERT INTO live_checks (code_hash,token_hash,payload,created,updated,expires,updates) VALUES (?,?,?,?,?,?,0)")
+      .bind(await lcHash(newCode), await lcHash(token), JSON.stringify(r.payload), now, now, expires).run();
+    return j({ok: true, code: newCode, token, expires,
+      url: u.origin + "/api/live-check/" + newCode});
+  }
+  if (!code || !/^[A-Za-z0-9_-]{16,64}$/.test(code)) return j({error: "Live check not found or expired."}, 404);
+  const row = await db.prepare("SELECT token_hash,payload,created,updated,expires,updates FROM live_checks WHERE code_hash=?")
+    .bind(await lcHash(code)).first();
+  if (!row || row.expires < now) return j({error: "Live check not found or expired."}, 404);
+  if (req.method === "GET" && !action) {
+    const payload = JSON.parse(row.payload);
+    const wantJson = u.searchParams.get("format") === "json" ||
+      /application\/json/.test(req.headers.get("Accept") || "");
+    if (wantJson) return j({ok: true, created: row.created, updated: row.updated,
+      expires: row.expires, updates: row.updates, payload});
+    const report = lcEsc(payload.report || payload.readinessReport || "");
+    const summary = lcEsc(payload.readiness && payload.readiness.summary || "");
+    const html = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>" +
+      "<title>Livepred Live Check</title><body style='font-family:system-ui;background:#0b1220;color:#e5edf7;padding:16px;max-width:900px;margin:auto'>" +
+      "<h1>Livepred Live Check</h1><p>Snapshot updated " + lcEsc(new Date(row.updated).toISOString()) +
+      " · expires " + lcEsc(new Date(row.expires).toISOString()) + " · updates " + row.updates + "</p>" +
+      (summary ? "<p><b>" + summary + "</b></p>" : "") +
+      "<p>Scrubbed diagnostic only — no keys or secrets. JSON: add ?format=json</p>" +
+      "<pre style='white-space:pre-wrap;background:#111c30;padding:12px;border-radius:12px'>" + report + "</pre>" +
+      "<details><summary>Full JSON</summary><pre style='white-space:pre-wrap'>" +
+      lcEsc(JSON.stringify(payload, null, 2)) + "</pre></details></body>";
+    return new Response(html, {headers: {"Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store", ...cors}});
+  }
+  const token = req.headers.get("X-Live-Check-Token") || "";
+  if (!token || await lcHash(token) !== row.token_hash)
+    return j({error: "Owner token missing or wrong — only the sharing app can update/revoke."}, 403);
+  if (req.method === "POST" && action === "update") {
+    if (now - row.updated < 10000) return j({error: "Updating too fast — wait 10s between snapshots."}, 429);
+    if (row.updates >= 200) return j({error: "Update limit reached — create a new live check."}, 429);
+    const r = await readPayload(); if (r.err) return j({error: r.err}, 400);
+    await db.prepare("UPDATE live_checks SET payload=?,updated=?,updates=updates+1 WHERE code_hash=?")
+      .bind(JSON.stringify(r.payload), now, await lcHash(code)).run();
+    return j({ok: true, updated: now, expires: row.expires});
+  }
+  if (req.method === "DELETE" && !action) {
+    await db.prepare("DELETE FROM live_checks WHERE code_hash=?").bind(await lcHash(code)).run();
+    return j({ok: true, revoked: true});
+  }
+  return j({error: "Not found"}, 404);
+}
+
 export default {
   scheduled(event, env, ctx) { ctx.waitUntil((async () => { const rec = await record(env); await aiLoop(env); await bgLoop(env, !!rec); })()); },
   async fetch(req, env) {
     const j = (o, status = 200) => new Response(JSON.stringify(o), {status, headers: {"Content-Type": "application/json"}});
     const u = new URL(req.url);
     if (!u.pathname.startsWith("/api/")) return new Response("Not found", {status: 404});
+    if (u.pathname === "/api/live-check" || u.pathname.startsWith("/api/live-check/"))
+      return liveCheckRoute(req, env, u);
     if (u.pathname.startsWith("/api/kalshi/")) return kalshiProxy(req, u);
     if (u.pathname === "/api/oembed") { const t = u.searchParams.get("url") || ""; let host = ""; try { host = new URL(t).hostname; } catch (e) {}
       if (!/(^|\.)(soundcloud\.com|snd\.sc)$/.test(host)) return j({error: "Only SoundCloud links"}, 400);

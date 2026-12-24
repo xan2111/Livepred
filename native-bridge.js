@@ -31,7 +31,7 @@
    - Recorder foreground-service toggle + tick merge on resume. */
 (function () {
   "use strict";
-  var VERSION = "2.4";
+  var VERSION = "3.5";
   var BOOT_AT = Date.now();
   var WORKER_BASE = "https://livepred.gokublueslayerio.workers.dev";
   var KALSHI_BASE = "https://external-api.kalshi.com/trade-api/v2";
@@ -303,6 +303,9 @@
         return new Response(JSON.stringify({error: "Cloudflare limit — running local-only, retrying later"}),
           {status: 429, headers: {"Content-Type": "application/json"}});
       }
+      // Count only this actual Worker send (direct Kalshi quotes above
+      // never reach here) — v66 counter accuracy.
+      try { if (window.__lpCountWorkerRequest) window.__lpCountWorkerRequest(url); } catch (e) {}
       // No relative /api inside the app: send to the deployed Worker.
       // Signed/live routes only ever take this path, never direct, and are
       // never auto-retried (a retry could double-place an order).
@@ -409,6 +412,15 @@
         if (parsed && Array.isArray(parsed.aiMemory) && typeof window.__lpAiMemoryImport === "function") {
           window.__lpAiMemoryImport(parsed.aiMemory);
         }
+        if (parsed && Array.isArray(parsed.underdogCandidates) && typeof window.__lpUnderdogRestore === "function") {
+          window.__lpUnderdogRestore(parsed.underdogCandidates);
+          if (Array.isArray(parsed.settleCandidates) && typeof window.__lpSettleRestore === "function") window.__lpSettleRestore(parsed.settleCandidates);
+          if (parsed.context && typeof window.__lpCtxRestore === "function") window.__lpCtxRestore(parsed.context);
+          if (parsed.dna && typeof window.__lpDnaRestore === "function") window.__lpDnaRestore(parsed.dna);
+        }
+        if (parsed && parsed.learning && typeof window.__lpLearningImport === "function") {
+          window.__lpLearningImport(parsed.learning);
+        }
       } catch (e) { rows = []; }
       if (res && res.count != null) {
         state.windowsSaved = res.count;
@@ -457,6 +469,15 @@
         if (parsed && Array.isArray(parsed.aiMemory) &&
             typeof window.__lpAiMemoryImport === "function")
           window.__lpAiMemoryImport(parsed.aiMemory);
+        if (parsed && Array.isArray(parsed.underdogCandidates) &&
+            typeof window.__lpUnderdogRestore === "function")
+          window.__lpUnderdogRestore(parsed.underdogCandidates);
+          if (Array.isArray(parsed.settleCandidates) && typeof window.__lpSettleRestore === "function") window.__lpSettleRestore(parsed.settleCandidates);
+          if (parsed.context && typeof window.__lpCtxRestore === "function") window.__lpCtxRestore(parsed.context);
+          if (parsed.dna && typeof window.__lpDnaRestore === "function") window.__lpDnaRestore(parsed.dna);
+        if (parsed && parsed.learning &&
+            typeof window.__lpLearningImport === "function")
+          window.__lpLearningImport(parsed.learning);
         if (parsed && Array.isArray(parsed.watchdog) && parsed.watchdog.length) {
           var seenWd = {};
           wdLog.forEach(function (x) { seenWd[x.id + "|" + x.at] = 1; });
@@ -658,16 +679,17 @@
     var cb = app.coinbase || {}, ka = app.kalshi || {}, ai = app.ai || {};
     var lm = app.localModel || {}, au = app.auto || {}, fc = app.forecast || {};
     var ch = app.chart || {}, wk = app.worker || {}, kapi = app.kalshiApi || {};
-    var fl = app.fills || {};
+    var fl = app.fills || {}; var ge = app.graphEvents || {};
     var issues = [];
     function add(id, sev, msg, recovery) { issues.push({id: id, sev: sev, msg: msg, recovery: recovery || null}); }
     if (nat.isNative && !nat.bridgeOk) add("bridge", "critical", "Native bridge error — plugin calls cannot run");
     if (rec.enabled && rec.responds && !rec.running)
       add("recorder-dead", "critical", "Recorder enabled but not running", "ensureRecorder");
     if (rec.running && rec.lastTickAgeS != null && rec.lastTickAgeS > 120)
-      add("recorder-stale", "critical", "Recorder ticks stale " + rec.lastTickAgeS + "s", "ensureRecorder");
-    if (rec.pendingTicks > 45)
-      add("unmerged", "warn", rec.pendingTicks + " recorder ticks unmerged", "merge");
+      add("recorder-stale", "critical", "Recorder ticks stale " + rec.lastTickAgeS + "s" +
+        (rec.lastStopReason ? " (last stop: " + rec.lastStopReason + ")" : " (screen-off/app suspended?)"), "ensureRecorder");
+    if (rec.pendingTicks > 90)
+      add("unmerged", "warn", rec.pendingTicks + " recorder ticks unmerged (merge already attempted)", "merge");
     if (d.syncMismatch)
       add("sync-mismatch", "warn", "Windows sync mismatch: " + d.syncMismatch, "sync");
     if (!cb.price || (cb.lastTickAgeS != null && cb.lastTickAgeS > 30))
@@ -695,12 +717,23 @@
       add("mirror-armed", "critical", "REAL MONEY mirror armed with kill switch off — not auto-changing, check manually");
     if (app.autoIntent && app.autoIntent.on && !au.on)
       add("auto-off", "warn", "Auto trader intent ON but currently off (not auto-arming)");
-    if (fl.simulatedRecent > 0)
+    if (fl.simulatedRecent > 0 && fl.simulatedNew !== false)
       add("fill-simulated", "warn", fl.simulatedRecent + " paper fill(s) on stale/model quotes in last hour (simulated, excluded from headline P&L)");
     if (fl.wideSpreadRecent > 0)
       add("fill-wide-spread", "warn", fl.wideSpreadRecent + " paper fill(s) through a too-wide spread in last hour");
     if (fl.realistic === false && fl.legacyRecent > 0)
       add("fill-legacy", "info", "Realistic fills OFF — paper P&L is optimistic (legacy fills)");
+    if (ge.err) add("graph-events", "warn", "Graph event detector error: " + String(ge.err).slice(0, 90));
+    var ud = au.underdog || {};
+    if (ud.on && (!(ud.maxWin > 0) || !(ud.maxDay > 0) || !(ud.stakeFrac > 0) || ud.stakeFrac > 100 || !(ud.lo < ud.hi)))
+      add("underdog-caps", "warn", "Underdog entries ON without sane caps (band " + ud.lo + "-" + ud.hi + "c, stake " + ud.stakeFrac + "%, max " + ud.maxWin + "/window " + ud.maxDay + "/day) — check Auto Trader settings");
+    var dyn = fc.dynamic || {};
+    if (dyn.enabled && dyn.err)
+      add("dynamic-forecast", "warn", "Dynamic forecast error: " + String(dyn.err).slice(0, 90), "refreshForecast");
+    else if (dyn.enabled && dyn.ageS != null && dyn.ageS > 90)
+      add("dynamic-forecast-stale", "warn", "Dynamic forecast stale " + dyn.ageS + "s (v" + (dyn.version || 0) + ")", "refreshForecast");
+    if (rec.batteryLevel != null && rec.batteryLevel < 25 && rec.charging === false)
+      add("low-battery", "warn", "Battery " + rec.batteryLevel + "% and not plugged in — plug in or recording may stop");
     if (wk.quotaHold) add("worker-quota", "info", "Worker daily-limit hold (local routes cover quotes/recording)");
     if (kapi.lastCheckAt && Date.now() - kapi.lastCheckAt > 86400000)
       add("kalshi-check-stale", "info", "Kalshi API check stale >24h");
@@ -770,6 +803,22 @@
     var now = Math.round(Date.now() / 1000);
     if (!force && now - wdLastRun < 50) return Promise.resolve(wdStatus());
     wdLastRun = now;
+    // v66: refresh recorder state + merge backlog BEFORE judging, so a
+    // resume-from-suspension snapshot doesn't false-alarm stale/unmerged.
+    var pre = Promise.resolve();
+    try {
+      var rec0 = state.recorder || {};
+      var pend0 = pendingTicksOf(rec0);
+      var stale0 = rec0.enabled && (!rec0.running ||
+        (rec0.lastAt && now - rec0.lastAt > 120));
+      if (state.native && pend0 > 15) pre = mergeTicks().catch(function () { return null; });
+      else if (state.native && stale0) { ensureRecorderRunning();
+        pre = new Promise(function (res) { setTimeout(res, 1500); })
+          .then(function () { return mergeTicks().catch(function () { return null; }); }); }
+    } catch (e) {}
+    return pre.then(function () { return runWatchdogInner(now); });
+  }
+  function runWatchdogInner(now) {
     var app = {};
     try { app = typeof window.__lpHealthData === "function" ? window.__lpHealthData() : {}; } catch (e) {}
     var rec = state.recorder || {};
@@ -780,13 +829,38 @@
           now - state.windowsSync.at / 1000 > 360)
         syncMismatch = "device " + state.windowsSaved + " vs app " + app.windows.count;
     } catch (e) {}
+    // Simulated-fill dedupe: only warn when a NEW simulated fill appears,
+    // not every minute for the same fill sitting in the last-hour window.
+    try {
+      var fl0 = app.fills || {};
+      var seen = JSON.parse(localStorage.getItem("lp_wd_sim_seen") || "null") || {};
+      var latest = fl0.simulatedLatestT || 0;
+      fl0.simulatedNew = latest > (seen.latest || 0);
+      if (fl0.simulatedNew) localStorage.setItem("lp_wd_sim_seen",
+        JSON.stringify({latest: latest, at: now}));
+      app.fills = fl0;
+    } catch (e) {}
     var issues = wdEvaluate({
       app: app, appAgeS: (Date.now() - BOOT_AT) / 1000, syncMismatch: syncMismatch,
       native: {isNative: state.native, bridgeOk: bridgeOk()},
       recorder: {responds: state.recorderResponds, enabled: rec.enabled, running: rec.running,
         lastTickAgeS: rec.lastAt ? Math.max(0, now - rec.lastAt) : null,
-        pendingTicks: pendingTicksOf(rec)}
+        pendingTicks: pendingTicksOf(rec),
+        batteryLevel: rec.batteryLevel, charging: rec.charging,
+        lastStopReason: rec.lastStopReason}
     });
+    // Optional low-battery notification, once per day.
+    try {
+      var lowB = issues.some(function (x) { return x.id === "low-battery"; });
+      var notifyOn = !(app.auto && app.auto.lowBatteryNotify === false);
+      var dayKey = new Date().toDateString();
+      if (lowB && notifyOn && window.Notification &&
+          Notification.permission === "granted" &&
+          localStorage.getItem("lp_lowbatt_day") !== dayKey) {
+        localStorage.setItem("lp_lowbatt_day", dayKey);
+        new Notification("Livepred: battery low", {body: "Plug the tablet in or overnight recording may stop."});
+      }
+    } catch (e) {}
     var chain = Promise.resolve();
     issues.forEach(function (issue) {
       var r = wdLogAdd(wdLog, issue, now, 900);
@@ -929,6 +1003,16 @@
         "plugged in" + (rec.batteryLevel >= 0 ? " · battery " + rec.batteryLevel + "%" : ""));
     }
 
+    var initErrs = app.initErrors || [], secs = app.sections || {};
+    var missingSecs = Object.keys(secs).filter(function (k) { return !secs[k]; });
+    if (initErrs.length || missingSecs.length) {
+      add("module-init", "Module init", "warn",
+        (initErrs.length ? "init errors: " + initErrs.join("; ") : "") +
+        (missingSecs.length ? " missing sections: " + missingSecs.join(", ") : ""),
+        "Screenshot Settings top + this check; a section builder threw");
+    } else if (Object.keys(secs).length) {
+      add("module-init", "Module init", "pass", "all sections built, no init errors");
+    }
     var warming = d.appAgeS != null && d.appAgeS < 30;
     if (cb.wsOk && cb.lastTickAgeS != null && cb.lastTickAgeS <= 15) {
       add("coinbase", "Coinbase live feed", "pass",
@@ -1000,8 +1084,18 @@
       add("worker", "Cloudflare Worker", "warn", "daily limit hold — running local-only",
         "Resets 7 PM EST; direct quotes/recording unaffected");
     } else if (d.workerReachable === true) {
+      var routeTxt = "";
+      try { var rr = wk.routes || {};
+        var fmtR = function (o) { return Object.keys(o || {}).sort(function (a, b) {
+            return o[b] - o[a]; }).map(function (k) { return k + " " + o[k]; }).join(", "); };
+        if (rr.todayTotal != null) routeTxt = " · Worker sends today " + rr.todayTotal +
+          (fmtR(rr.today) ? " (" + fmtR(rr.today) + ")" : "") +
+          " · last hour " + (rr.hourTotal || 0) +
+          (fmtR(rr.hour) ? " (" + fmtR(rr.hour) + ")" : "") +
+          " · direct Kalshi quotes don't count";
+      } catch (e) {}
       add("worker", "Cloudflare Worker", "pass",
-        "reachable" + (wk.requestsToday != null ? " · ~" + wk.requestsToday + " requests today from this device" : ""));
+        "reachable" + (routeTxt || (wk.requestsToday != null ? " · " + wk.requestsToday + " Worker sends today from this device" : "")));
     } else if (d.workerReachable === false) {
       add("worker", "Cloudflare Worker", "warn", "unreachable",
         "Sync/AI-proxy/live routes paused; direct quotes still work");
@@ -1030,7 +1124,12 @@
       add("windows", "Saved windows on device", "pass",
         (win.count || 0) + " windows · device-file save/load verified" +
         (d.windowsSyncText ? " · " + d.windowsSyncText : "") +
-        (d.storageText ? " · " + d.storageText : ""));
+        (win.storage && win.storage.text ? " · " + win.storage.text : "") +
+        (d.storageText ? " · " + d.storageText : ""),
+        win.storage && win.storage.warn
+          ? "Saved-window payload is growing — export a backup; retention is keep-all, nothing auto-deletes" : "");
+      if (win.storage && win.storage.warn)
+        checks[checks.length - 1].status = "warn";
     } else if (d.windowsRoundTrip === false) {
       add("windows", "Saved windows on device", "fail",
         (win.count || 0) + " windows in app, device-file round-trip failed",
@@ -1065,10 +1164,16 @@
         " · AI gate " + au.aiGate + (au.kill ? " · kill switch ON" : " · kill switch off"),
         "Do not leave real money unattended overnight — switch to PAPER", true);
     } else {
+      var modeLabel = {signal: "Signal picks", scalp: "scalp (quick exits — not Signal picks)",
+        hold: "hold to close", trend: "trend follow", late: "late entry",
+        free: "paper free-fire"}[au.mode] || au.mode;
       add("auto", "Auto trader / money mode", "pass",
-        "PAPER · auto " + (au.on ? "on (" + au.mode + ")" : "off") +
+        "PAPER · auto " + (au.on ? "on (" + modeLabel + ")" : "off") +
         " · AI gate " + au.aiGate +
-        (lossLeft != null ? " · daily loss room $" + lossLeft.toFixed(2) : " · daily loss limit off"));
+        (lossLeft != null ? " · daily loss limit $" + (+au.dailyLossLimit).toFixed(2) +
+          " · today " + ((au.todayPnl || 0) >= 0 ? "+" : "-") + "$" +
+          Math.abs(au.todayPnl || 0).toFixed(2) + " · room $" + lossLeft.toFixed(2)
+          : " · daily loss limit off"));
     }
 
     if (fc.current && fc.next && fc.savedLine) {
@@ -1081,6 +1186,13 @@
       add("forecast", "Forecast", "warn", "no preserved forecast yet (builds at window open)");
     }
 
+    var learn = app.learning || d.learning || null;
+    if (learn) {
+      if (learn.error) add("learning", "Learning loop", "warn", learn.error);
+      else add("learning", "Learning loop", "pass",
+        (learn.lastRun ? "last run " + new Date(learn.lastRun * 1000).toLocaleString() : "not run yet") +
+        (learn.calibrated ? " · calibration v" + learn.calVersion + " applied (grading raw)" : " · raw probabilities"));
+    }
     var wd = d.watchdog || null;
     if (wd) {
       if (wd.critical > 0) add("watchdog", "Watchdog", "fail",
@@ -1090,15 +1202,143 @@
         wd.issues + " issue(s) in last hour, none critical");
       else add("watchdog", "Watchdog", "pass", "OK · " + (wd.total || 0) + " cached diagnostics");
     }
+    // ---- System Readiness tiles (v68): one diagnostic sees everything ----
+    var dyn = fc.dynamic || {};
+    add("prediction", "Prediction ready",
+      fc.current && (dyn.enabled === false || dyn.ageS != null) ? "pass" : "warn",
+      "preserved " + (fc.current ? "current" : "missing") +
+      (fc.next ? " + next" : "") +
+      " · dynamic " + (dyn.enabled === false ? "off" :
+        dyn.ageS != null ? "v" + (dyn.version || "?") + " · " + dyn.ageS + "s old" : "waiting") +
+      (fc.remainderEnd != null ? " · remainder $" + Math.round(fc.remainderEnd).toLocaleString() : "") +
+      (fc.stale ? " · preserved line stale vs live (grading only)" : ""));
+    var ent = app.entries || null;
+    add("auto-entries", "Auto trade ready",
+      au.on ? "pass" : "warn",
+      "auto " + (au.on ? "on (" + (au.mode || "signal") + ")" : "OFF") +
+      (au.alwaysPaper ? " · Always-trade paper ON" : " · Always-trade off") +
+      (ent ? " · entries " + ent.count + "/" + ent.max + " this window" : "") +
+      (ent && ent.status ? " · " + ent.status : ""),
+      au.on ? "" : "Turn Auto Trader on when you want it trading");
+    var ex = app.exitMgr || {};
+    add("exit-manager", "Exit manager",
+      ex.preset === "off" ? "warn" : "pass",
+      "preset " + (ex.preset || "balanced") +
+      " · " + (ex.open || 0) + " managed open" +
+      (ex.quoteAgeS != null ? " · quote " + ex.quoteAgeS + "s old" : "") +
+      (ex.lastCheckAgeS != null ? " · last exit check " + ex.lastCheckAgeS + "s ago" : "") +
+      " · checks every tick/quote, exits on Kalshi bid − slip/fees",
+      ex.preset === "off" ? "Open bets ride to settlement — pick a preset on the Auto module" : "");
+    var rk = app.risk || {};
+    add("risk-caps", "Risk caps",
+      rk.dailyLossOn ? "pass" : "warn",
+      "max " + (rk.maxWin != null ? rk.maxWin : "?") + "/window · max open " +
+      (rk.maxOpen != null ? rk.maxOpen : "?") +
+      (rk.stakePct != null ? " · stake " + rk.stakePct + "%" : "") +
+      (rk.balance != null ? " · paper balance $" + (+rk.balance).toFixed(2) : "") +
+      (rk.dailyLossOn ? " · daily loss limit $" + (+rk.dailyLossLimit).toFixed(2) +
+        " · today " + ((rk.todayPnl || 0) >= 0 ? "+" : "-") + "$" +
+        Math.abs(rk.todayPnl || 0).toFixed(2) : " · daily loss limit OFF"),
+      rk.dailyLossOn ? "" : "Turn on the daily loss limit before real money");
+    var ge = app.graphEvents || null, ud = au.underdog || {};
+    add("learning-systems", "Learning / events / underdog",
+      ge && ge.err ? "warn" : "pass",
+      "graph events " + (ge ? (ge.err || "tracking") : "n/a") +
+      " · underdog entries " + (ud.on ? "ON" : "off (candidates still tracked)") +
+      (ud.candidates != null ? " · " + ud.candidates + " candidates" : "") +
+      (learn ? " · learning loop " + (learn.error || "ok") : "") +
+      " · shadow systems cannot trade until gate + your toggle");
+    var stl = app.settle || null;
+    add("settlement-timing", "Settlement timing analyzer",
+      stl ? "pass" : "warn",
+      stl ? ("shadow only · candidates " + (stl.candidates || 0) +
+        " · graded " + (stl.graded || 0) + " (real-quote " + (stl.realGraded || 0) +
+        "/100 gate, proxy " + (stl.proxyGraded || 0) + ")" +
+        (stl.live ? " · live " + stl.live.side + " lock " +
+          Math.round((stl.live.lock || 0) * 100) + "% · " + stl.live.left + "s left" : "") +
+        " · snapshots this window " + (stl.snapsThisWindow || 0) +
+        (stl.lastSnapAgeS != null ? " · last snapshot " + stl.lastSnapAgeS + "s ago" : "") +
+        " · Coinbase proxy average, not BRTI; never trades")
+        : "analyzer status unavailable",
+      stl ? "" : "Open the app in the last 90s of a window to record snapshots");
+    var ctx = app.ctx || null;
+    add("market-context", "Market context recorder",
+      ctx ? "pass" : "warn",
+      ctx ? ("shadow only · tags " + ((ctx.live && ctx.live.tags) || []).join(", ") +
+        " · snapshots this window " + (ctx.snapsThisWindow || 0) +
+        " · windows with context " + (ctx.windowsWithCtx || 0) +
+        " · graded events " + (ctx.gradedEvents || 0) +
+        " · book " + (ctx.bookAgeS != null ? ctx.bookAgeS + "s old" : (ctx.bookErr || "waiting")) +
+        " · cross " + (ctx.crossAgeS != null ? ctx.crossAgeS + "s old" : (ctx.crossErr || "waiting")) +
+        " · news " + (ctx.newsCount || 0) + " headlines" +
+        (ctx.newsAgeS != null ? " cached " + Math.round(ctx.newsAgeS / 60) + "m ago via " + (ctx.newsRoute || "fetch") : " not fetched yet") +
+        " · public data only, likely-driver inference, never trades")
+        : "context status unavailable",
+      ctx ? "" : "Open Market Context module; check source toggles in Settings");
+    var dna = app.dna || null;
+    add("candle-dna", "Candle DNA matcher",
+      dna ? "pass" : "warn",
+      dna ? ("shadow only · templates " + (dna.templates || 0) +
+        " · forecast stability " + (dna.stability != null ? dna.stability + "%" : "—") +
+        " · predicted UP " + (dna.predUp != null ? dna.predUp + "%" : "—") +
+        " · graded " + (dna.graded || 0) + "/100 gate" +
+        (dna.hitPct != null ? " · hit " + dna.hitPct + "%" : "") +
+        " · never trades")
+        : "DNA status unavailable",
+      dna ? "" : "Open Candle DNA module in Learning");
+    var secs2 = app.sections || {};
+    add("updater-importer", "App updates & importer",
+      secs2.updater && secs2.importSettings ? "pass" : "warn",
+      "updater " + (secs2.updater ? "ready" : "missing") +
+      " · universal importer " + (secs2.importSettings ? "ready" : "missing") +
+      " · Settings → App updates & files");
+    if (ai.accuracy && ai.accuracy.graded) {
+      var aiTile = checks.filter(function (c) { return c.id === "ai"; })[0];
+      if (aiTile) aiTile.detail += " · accuracy " + ai.accuracy.recentRight + "/" +
+        ai.accuracy.recentN + " recent (" + ai.accuracy.graded + " graded)";
+    }
+    // Tile states in user words.
+    checks.forEach(function (c) {
+      c.state = c.status === "pass" ? "READY" :
+        c.blocker ? "BLOCKED" :
+        (c.id === "local-model" && lm.enabled && !lm.gatePassed) ||
+        c.id === "learning-systems" || c.id === "settlement-timing" || c.id === "market-context" || c.id === "candle-dna" ? "OFF-SHADOW" : "WARN";
+    });
     var blockers = checks.filter(function (c) { return c.blocker; });
     var warns = checks.filter(function (c) { return c.status === "warn"; });
     var fails = checks.filter(function (c) { return c.status === "fail"; });
+    // Three separate verdicts. Real money is strict and fail-closed:
+    // balance must be verified via Check connection; diagnostic never
+    // runs the signed check or arms anything itself.
+    var kapi2 = app.kalshiApi || {};
+    var realMissing = [];
+    if (kapi2.balance == null) realMissing.push("tap Check connection and see your balance");
+    if (kapi2.lastCheckAt && Date.now() - kapi2.lastCheckAt > 86400000)
+      realMissing.push("Check connection again (last check stale >24h)");
+    if (kapi2.authError) realMissing.push("fix Kalshi key error: " + kapi2.authError);
+    if (!au.mirrorReal) realMissing.push("arm REAL MONEY deliberately (mirror is OFF)");
+    if (au.kill) realMissing.push("turn kill switch off deliberately");
+    var paperBlockers = [];
+    if (!cb.price) paperBlockers.push("Coinbase live feed: no live price");
+    if (au.mirrorReal) paperBlockers.push("REAL MONEY mirror armed — not paper");
+    var verdicts = {
+      paper: {ready: paperBlockers.length === 0, blockers: paperBlockers},
+      overnight: {ready: blockers.length === 0,
+        blockers: blockers.map(function (c) { return c.label; })},
+      real: {ready: realMissing.length === 0, blockers: realMissing}
+    };
     return {
       checks: checks,
+      verdicts: verdicts,
       ready: blockers.length === 0,
       blockers: blockers.map(function (c) { return c.label; }),
       warnCount: warns.length, failCount: fails.length,
-      summary: "Ready for overnight: " + (blockers.length ? "NO" : "YES") +
+      summary: "Paper: " + (verdicts.paper.ready ? "READY" : "BLOCKED (" +
+          verdicts.paper.blockers.join(", ") + ")") +
+        " · Overnight: " + (verdicts.overnight.ready ? "READY" : "NO") +
+        " · Real money: " + (verdicts.real.ready ? "READY" :
+          "BLOCKED — " + verdicts.real.blockers.join("; ")) +
+        " || Ready for overnight: " + (blockers.length ? "NO" : "YES") +
         " — " + warns.length + " warning" + (warns.length === 1 ? "" : "s") +
         (blockers.length ? " · blockers: " + blockers.map(function (c) { return c.label; }).join(", ") : "")
     };
@@ -1106,8 +1346,19 @@
   state.evaluateHealth = evaluateHealth;
 
   var lastHealth = null, healthRunning = false;
+  function scrubReport(t) {
+    return String(t || "")
+      .replace(/(api[_-]?key|private[_-]?key|token|secret|password|key)["']?\s*[:=]\s*["']?[^\s"',}]+/gi, "$1=[scrubbed]")
+      .replace(/-----BEGIN[\s\S]*?-----END[^-----]*-----/g, "[scrubbed key]")
+      .replace(/\b(sk|csk|gsk)-[A-Za-z0-9_-]{8,}\b/g, "[scrubbed key]");
+  }
+  state.scrubReport = scrubReport;
   function renderHealth(result) {
     lastHealth = result;
+    try { localStorage.setItem("lp_readiness_cache", JSON.stringify(
+      {at: Date.now(), summary: result.summary,
+       verdicts: result.verdicts || null,
+       blockers: result.blockers || []})); } catch (e) {}
     try {
       var sum = document.querySelector("#lpHealthSummary");
       if (sum) sum.textContent = result.summary;
@@ -1117,7 +1368,8 @@
       result.checks.forEach(function (c) {
         var row = el("div", "tiny lp-health-row");
         var icon = c.status === "pass" ? "✅" : c.status === "warn" ? "⚠️" : "❌";
-        row.textContent = icon + " " + c.label + ": " + c.detail +
+        row.textContent = icon + " [" + (c.state || c.status.toUpperCase()) + "] " +
+          c.label + ": " + c.detail +
           (c.hint ? " — " + c.hint : "");
         list.appendChild(row);
       });
@@ -1125,14 +1377,14 @@
   }
   function healthReportText() {
     if (!lastHealth) return "Livepred health check: not run yet";
-    var lines = ["Livepred overnight health check — App v" + VERSION,
+    var lines = ["Livepred system readiness diagnostic — App v" + VERSION,
                  new Date().toLocaleString(), lastHealth.summary, ""];
     lastHealth.checks.forEach(function (c) {
       lines.push("[" + c.status.toUpperCase() + "] " + c.label + ": " + c.detail +
         (c.hint ? " — " + c.hint : ""));
     });
     lines.push("", appStatusText());
-    return lines.join("\n");
+    return scrubReport(lines.join("\n"));
   }
   state.healthReportText = healthReportText;
 
@@ -1181,6 +1433,7 @@
         workerOk = true; return Promise.resolve(); // quota-held: don't spend a request proving it
       }
       try {
+        try { if (window.__lpCountWorkerRequest) window.__lpCountWorkerRequest("/api/status"); } catch (e) {}
         return realFetch(WORKER_BASE + "/api/status", {method: "GET"})
           .then(function (r) { workerOk = r.status !== 429; if (r.status === 429) workerOk = true; })
           .catch(function () { workerOk = false; });
@@ -1315,18 +1568,24 @@
       wrap.appendChild(retryBtn);
 
       var healthHead = el("div", "qp-head");
-      var hhSpan = el("span", null, "Overnight health check");
+      var hhSpan = el("span", null, "System readiness — full diagnostic");
       hhSpan.appendChild(el("small", null,
-        "Checks bridge, recorder, feeds, AI, saved windows, local model and money mode before you sleep. Does not spend an AI call."));
+        "One check sees everything: auto trade, prediction, Kalshi API, recorder, exit manager, learning. Verdicts for paper / overnight / real money. Never spends an AI call or runs the signed Kalshi check."));
       healthHead.appendChild(hhSpan);
       wrap.appendChild(healthHead);
-      var healthSummary = el("div", "tiny", "Not run yet — tap Run checks.");
+      var cachedReady = null;
+      try { cachedReady = JSON.parse(localStorage.getItem("lp_readiness_cache") || "null"); } catch (e) {}
+      var healthSummary = el("div", "tiny", cachedReady && cachedReady.summary
+        ? cachedReady.summary + " (cached " +
+          Math.max(0, Math.round((Date.now() - cachedReady.at) / 60000)) +
+          "m ago — tap Run full diagnostic to refresh)"
+        : "Not run yet — tap Run full diagnostic.");
       healthSummary.id = "lpHealthSummary";
       wrap.appendChild(healthSummary);
       var healthList = el("div", null);
       healthList.id = "lpHealthList";
       wrap.appendChild(healthList);
-      var runBtn = el("button", "btn-sec", "Run checks");
+      var runBtn = el("button", "btn-sec", "Run full diagnostic");
       runBtn.type = "button"; runBtn.id = "lpHealthRun";
       runBtn.addEventListener("click", function () { runHealthChecks(); });
       wrap.appendChild(runBtn);
@@ -1339,7 +1598,7 @@
         }
       });
       wrap.appendChild(testAiBtn);
-      var copyBtn = el("button", "btn-sec", "Copy checks report");
+      var copyBtn = el("button", "btn-sec", "Copy diagnostic report");
       copyBtn.type = "button"; copyBtn.id = "lpHealthCopy";
       copyBtn.addEventListener("click", function () {
         var text = healthReportText();
@@ -1355,6 +1614,39 @@
         } catch (e) {}
       });
       wrap.appendChild(copyBtn);
+      // Live Check (v71): temporary scrubbed diagnostic link the user
+      // explicitly shares. Needs worker.js with /api/live-check deployed.
+      var lcHead = el("div", "qp-head");
+      var lcSpan = el("span", null, "Share live check");
+      lcSpan.appendChild(el("small", null,
+        "Creates a temporary link (30 min) with a scrubbed diagnostic snapshot — readiness, recorder, auto, open bets, DNA/context/settlement status, errors. No keys or secrets. Send the link to Muse to check the tablet. Revoke anytime."));
+      lcHead.appendChild(lcSpan);
+      wrap.appendChild(lcHead);
+      var lcStatus = el("div", "tiny", "Live check: not sharing.");
+      lcStatus.id = "lpLiveCheckStatus";
+      wrap.appendChild(lcStatus);
+      var lcAutoLabel = el("label", "tiny");
+      var lcAuto = document.createElement("input");
+      lcAuto.type = "checkbox"; lcAuto.checked = true; lcAuto.id = "lpLiveCheckAuto";
+      lcAutoLabel.appendChild(lcAuto);
+      lcAutoLabel.appendChild(document.createTextNode(" Auto-refresh snapshot every 45s while sharing"));
+      wrap.appendChild(lcAutoLabel);
+      var lcStart = el("button", "btn-sec", "Share live check");
+      lcStart.type = "button"; lcStart.id = "lpLiveCheckStart";
+      lcStart.addEventListener("click", function () { startLiveCheck(lcStatus, lcAuto); });
+      wrap.appendChild(lcStart);
+      var lcCopy = el("button", "btn-sec", "Copy live check link");
+      lcCopy.type = "button"; lcCopy.id = "lpLiveCheckCopy"; lcCopy.hidden = true;
+      lcCopy.addEventListener("click", function () {
+        if (!liveCheck.url) return;
+        try { navigator.clipboard.writeText(liveCheck.url); lcCopy.textContent = "Copied ✓"; } catch (e) {}
+      });
+      wrap.appendChild(lcCopy);
+      var lcStop = el("button", "btn-sec", "Stop + revoke link");
+      lcStop.type = "button"; lcStop.id = "lpLiveCheckStop"; lcStop.hidden = true;
+      lcStop.addEventListener("click", function () { stopLiveCheck(lcStatus); });
+      wrap.appendChild(lcStop);
+      liveCheck.ui = {status: lcStatus, copy: lcCopy, stop: lcStop, start: lcStart};
       var wdHead = el("div", "qp-head");
       var wdSpan = el("span", null, "App Watchdog");
       wdSpan.appendChild(el("small", null,
@@ -1424,6 +1716,100 @@
       ensuring = false;
     }
   }
+  // ---- Live Check link (v71) ----
+  var liveCheck = {code: null, token: null, url: null, expires: 0, timer: null, ui: null};
+  state.liveCheck = liveCheck;
+  function liveCheckPayload() {
+    var p = null;
+    try { p = typeof window.__lpLiveCheckPayload === "function"
+      ? window.__lpLiveCheckPayload() : null; } catch (e) {}
+    if (!p) p = {kind: "livepred-live-check", at: new Date().toISOString(),
+                 report: healthReportText()};
+    if (p.report) p.report = scrubReport(p.report);
+    p.readinessReport = scrubReport(healthReportText());
+    return p;
+  }
+  function liveCheckFetch(path, opts) {
+    return realFetch(WORKER_BASE + path, opts).then(function (r) {
+      return r.text().then(function (t) {
+        var body = null; try { body = JSON.parse(t); } catch (e) {}
+        if (!r.ok) {
+          var msg = body && body.error ? body.error :
+            (r.status === 404
+              ? "Live Check endpoint not found — deploy the v71 worker.js to Cloudflare first, or use Copy diagnostic report."
+              : "Live Check failed (HTTP " + r.status + ").");
+          throw new Error(msg);
+        }
+        return body;
+      });
+    });
+  }
+  function liveCheckUi(msg) {
+    if (!liveCheck.ui) return;
+    if (msg) liveCheck.ui.status.textContent = msg;
+    var active = !!liveCheck.code;
+    liveCheck.ui.copy.hidden = !active;
+    liveCheck.ui.stop.hidden = !active;
+    liveCheck.ui.start.textContent = active ? "Refresh snapshot now" : "Share live check";
+  }
+  function pushLiveCheck() {
+    if (!liveCheck.code) return Promise.resolve();
+    return liveCheckFetch("/api/live-check/" + encodeURIComponent(liveCheck.code) + "/update", {
+      method: "POST",
+      headers: {"Content-Type": "application/json",
+                "X-Live-Check-Token": liveCheck.token},
+      body: JSON.stringify({payload: liveCheckPayload()})
+    }).then(function () {
+      liveCheckUi("Live check sharing until " +
+        new Date(liveCheck.expires).toLocaleTimeString() +
+        " · updated " + new Date().toLocaleTimeString() +
+        " · link: " + liveCheck.url);
+    }).catch(function (e) {
+      liveCheckUi("Live check update failed: " + plainErr(e) +
+        " · link may have expired — tap Share live check again.");
+    });
+  }
+  function startLiveCheck(statusEl, autoBox) {
+    if (liveCheck.code) { pushLiveCheck(); return; }
+    liveCheckUi("Creating live check link…");
+    var prep = lastHealth ? Promise.resolve() : runHealthChecks().catch(function () {});
+    prep.then(function () {
+      return liveCheckFetch("/api/live-check", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({payload: liveCheckPayload(), ttlMin: 30})
+      });
+    }).then(function (res) {
+      liveCheck.code = res.code; liveCheck.token = res.token;
+      liveCheck.url = WORKER_BASE + "/api/live-check/" + res.code;
+      liveCheck.expires = res.expires;
+      liveCheckUi("Live check sharing until " +
+        new Date(liveCheck.expires).toLocaleTimeString() +
+        " · send this link: " + liveCheck.url);
+      try { navigator.clipboard.writeText(liveCheck.url); } catch (e) {}
+      if (liveCheck.timer) clearInterval(liveCheck.timer);
+      liveCheck.timer = setInterval(function () {
+        if (Date.now() > liveCheck.expires) { stopLiveCheck(null, true); return; }
+        if (!autoBox || autoBox.checked) pushLiveCheck();
+      }, 45000);
+    }).catch(function (e) {
+      liveCheckUi("Live check failed: " + plainErr(e) +
+        " Fallback: Copy diagnostic report and paste it in chat.");
+    });
+  }
+  function stopLiveCheck(statusEl, expired) {
+    var code = liveCheck.code, token = liveCheck.token;
+    if (liveCheck.timer) clearInterval(liveCheck.timer);
+    liveCheck.code = null; liveCheck.token = null; liveCheck.url = null;
+    liveCheck.timer = null;
+    liveCheckUi(expired ? "Live check link expired." : "Live check: not sharing (revoked).");
+    if (code && !expired) {
+      liveCheckFetch("/api/live-check/" + encodeURIComponent(code), {
+        method: "DELETE", headers: {"X-Live-Check-Token": token}
+      }).catch(function () {});
+    }
+  }
+  state.startLiveCheck = startLiveCheck;
+  state.stopLiveCheck = stopLiveCheck;
   state.ensureToggle = ensureToggle;
 
   // ---- Native direct Kalshi signing (v2.1, real money, fail-closed) ----
@@ -1618,6 +2004,9 @@
     updateStatusLine();
   }, 2000);
   every(function () { if (state.native && !document.hidden) syncWindowsNow(false); }, 5 * 60 * 1000);
+  // v66: merge recorder ticks every 2m while foreground so pending never
+  // piles past the watchdog threshold between resumes (was 46-48 recurring).
+  every(function () { if (state.native && !document.hidden) mergeTicks(); }, 2 * 60 * 1000);
   every(function () {
     if (document.hidden) return;
     var close = null;
@@ -1634,6 +2023,9 @@
     } else {
       maybeInit(); ensureToggle(); ensureRecorderRunning(); refreshToggle();
       if (state.native) mergeTicks();
+      // Readiness auto-refresh on resume, throttled to 5 minutes.
+      try { var rc = JSON.parse(localStorage.getItem("lp_readiness_cache") || "null");
+        if (!rc || Date.now() - rc.at > 300000) runHealthChecks(); } catch (e) {}
     }
   });
   if (document.readyState === "loading") {

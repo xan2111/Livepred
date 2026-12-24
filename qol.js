@@ -54,12 +54,60 @@ function lpProxyModeInfer(mode,url){
 window.__lpSettingsSearchPlan=lpSettingsSearchPlan;
 window.__lpProxyTestResult=lpProxyTestResult;
 window.__lpProxyModeInfer=lpProxyModeInfer;
+// v71 GUI pass: short visible hint (<=8 words); full text in expander.
+// Dangerous settings keep their full warning visible, never collapsed.
+function lpShortHint(text){
+  const words=String(text||"").trim().split(/\s+/).filter(Boolean);
+  return words.length<=8?words.join(" "):words.slice(0,8).join(" ")+"…";
+}
+function lpHintIsDanger(text){
+  return /mirror|kill switch|real money|REAL MONEY|private key|uninstall/i.test(String(text||""));
+}
+window.__lpShortHint=lpShortHint;
+window.__lpHintIsDanger=lpHintIsDanger;
 /* lp-pure:end */
+
+/* ---------- v71 GUI text pass: tiles/chips/short hints everywhere ----
+   Long setting hints -> short hint + What is this? expander (full text
+   stays in DOM, so settings search still finds it). Module subs become
+   one line (CSS ellipsis + title). Settings section headers get a
+   row-count chip. Idempotent; IDs/controls untouched. */
+function lpGuiTextPass(){
+  $$(".srow small").forEach(sm=>{
+    if(sm.dataset.lpGui)return;
+    const text=sm.textContent.trim();
+    if(text.length<=90||lpHintIsDanger(text)){sm.dataset.lpGui="keep";return;}
+    sm.dataset.lpGui="1";
+    const short=document.createElement("span");
+    short.className="lp-hint-short"; short.textContent=lpShortHint(text);
+    const det=document.createElement("details");
+    det.className="lp-details";
+    const sum=document.createElement("summary"); sum.textContent="What is this?";
+    const body=document.createElement("div"); body.className="tiny"; body.textContent=text;
+    det.appendChild(sum); det.appendChild(body);
+    sm.replaceWith(short,det);
+  });
+  $$(".sec-s").forEach(el=>{ if(el.textContent.trim()) el.title=el.textContent.trim(); });
+  $$("#settingsCard .set > details, #settingsCard .set > div").forEach(sec=>{
+    const head=sec.tagName==="DETAILS"?sec.querySelector(":scope > summary")
+      :sec.querySelector(":scope > .set-g");
+    if(!head||head.dataset.lpChip)return;
+    const n=sec.querySelectorAll(".srow").length;
+    if(!n)return;
+    head.dataset.lpChip="1";
+    const chip=document.createElement("span");
+    chip.className="chip"; chip.textContent=n+" settings";
+    head.appendChild(chip);
+  });
+}
+window.__lpGuiTextPass=lpGuiTextPass;
 
 
 /* ---------- Modules: fit all on screen ---------- */
-const MODULES=[["callCard","Call"],["tellCard","Teller"],["coachCard","Coach"],["aiCard","AI"],["autoCard","Auto"],["forecasterCard","Forecast"],["localCard","Local"],["patCard","Patterns"],["boardCard","Board"],["whaleCard","Whales"],["settingsCard","Settings"]];
+const MODULES=[["callCard","Call"],["tellCard","Teller"],["coachCard","Coach"],["aiCard","AI"],["autoCard","Auto"],["forecasterCard","Forecast"],["localCard","Local"],["patCard","Patterns"],["eventsCard","Events"],["learnCard","Learning"],["boardCard","Board"],["whaleCard","Whales"],["settingsCard","Settings"]];
+function lpSplitViewport(w,h){return (w!=null?w:window.innerWidth)<640||(h!=null?h:window.innerHeight)<640;}
 function applyFit(){
+  document.body.dataset.split=lpSplitViewport()?"1":"0";
   document.body.classList.toggle("fit-mods",!!P.fit);
   document.body.classList.toggle("qol-reduce-motion",!!P.reduceMotion);
   document.body.classList.toggle("qol-large-text",!!P.largeText);
@@ -67,6 +115,17 @@ function applyFit(){
   MODULES.forEach(([id])=>{const el=document.getElementById(id);if(el)el.classList.toggle("qol-collapsed",!!P.collapsed[id]);});
   const b=$("#qolFitBtn"); if(b){b.textContent=P.fit?"Fit: ON":"Fit: OFF";b.classList.toggle("on",!!P.fit);}
 }
+let lpResizeT=null,lpLastW=window.innerWidth,lpLastH=window.innerHeight;
+function lpOnViewportChange(){
+  const w=window.innerWidth,h=window.innerHeight;
+  if(Math.abs(w-lpLastW)<2&&Math.abs(h-lpLastH)<2)return;
+  lpLastW=w;lpLastH=h;
+  clearTimeout(lpResizeT);
+  lpResizeT=setTimeout(()=>{applyFit();try{window.dispatchEvent(new Event("resize"));}catch(e){}},120);
+}
+window.addEventListener("resize",lpOnViewportChange);
+window.addEventListener("orientationchange",lpOnViewportChange);
+if(window.visualViewport)window.visualViewport.addEventListener("resize",lpOnViewportChange);
 function buildDock(){
   const side=$("#sidePanel"); if(!side||$("#modDock"))return;
   const dock=document.createElement("div");dock.id="modDock";
@@ -410,9 +469,31 @@ function tabGuard(){
   }catch(e){}};
   beat();setInterval(beat,3000);
 }
-function init(){tabGuard();buildDock();buildSettingsQoL();buildSettingsOverhaul();buildAdmin();buildPresetsColors();buildMedia();applyFit();}
-if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",init);else init();
+// v66 init-order fix: init() must NOT run here. LP_PRESETS (const) and
+// buildSettingsOverhaul are defined AFTER this IIFE; in the Capacitor
+// WebView readyState is often not "loading" when qol.js executes, so the
+// old immediate init() hit the LP_PRESETS TDZ, threw, and silently killed
+// Presets/save/backup (Import settings), Administrator, and Modules &
+// colors — exactly the 20:56 device screenshot. Init is invoked at the
+// END of this file, and each builder is isolated so one throw can't
+// kill the rest.
+function init(){
+  const builders=[["tabGuard",tabGuard],["buildDock",buildDock],
+    ["buildSettingsQoL",buildSettingsQoL],
+    ["buildSettingsOverhaul",()=>window.buildSettingsOverhaul&&window.buildSettingsOverhaul()],
+    ["buildAdmin",buildAdmin],["buildPresetsColors",buildPresetsColors],
+    ["buildMedia",buildMedia],["applyFit",applyFit],["lpGuiTextPass",lpGuiTextPass]];
+  window.__lpQolInitErrors=window.__lpQolInitErrors||[];
+  for(const [name,fn] of builders){
+    try{fn();}catch(e){
+      window.__lpQolInitErrors.push(name+": "+((e&&e.message)||e));
+      try{console.warn("[livepred qol]",name,e);}catch(_){}
+    }
+  }
+}
+window.__lpQolInit=init;
 })();
+
 
 /* ---------- Settings overhaul: presets, validate+save, import/export ---------- */
 const LP_PRESETS={
@@ -449,6 +530,7 @@ function lpValidateSettings(){
   if(window.__lpQuotaUntil&&Date.now()<window.__lpQuotaUntil)issues.push("Cloudflare limit active — Worker features paused, local-only mode until retry succeeds.");
   return{issues,fixes};
 }
+window.__lpValidateSettings=lpValidateSettings;
 function buildSettingsOverhaul(){
   const card=$("#settingsCard .set");if(!card||$("#lpSetOverhaul"))return;
   const box=document.createElement("div");box.id="lpSetOverhaul";
@@ -464,6 +546,7 @@ function buildSettingsOverhaul(){
     el.textContent=head+(fixes.length?"\nFixed: "+fixes.join("; "):"")+(issues.length?"\n⚠ "+issues.join("\n⚠ "):"\nNo hiccups found.");};
   $("#lpPresetSel").onchange=e=>{const p=LP_PRESETS[e.target.value];if(!p)return;
     Object.assign(ST,p.set);const r=lpValidateSettings();saveST();
+    try{if(typeof autoJournalWrite==="function")autoJournalWrite("preset applied: "+p.label);}catch(e){}
     report(r.issues,r.fixes,"Preset applied: "+p.label+" — saved. Reloading to refresh controls…");
     setTimeout(()=>location.reload(),900);};
   $("#lpSaveCheck").onclick=()=>{const r=lpValidateSettings();saveST();
@@ -472,13 +555,16 @@ function buildSettingsOverhaul(){
     const blob=new Blob([JSON.stringify({app:"Livepred",kind:"settings",exportedAt:new Date().toISOString(),settings:clean},null,2)],{type:"application/json"});
     const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="livepred-settings.json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);};
   $("#lpImportSet").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!f)return;
-    try{const j=JSON.parse(await f.text());const src=j.settings||j;let n=0;
-      for(const k of Object.keys(ST)){if(!k.startsWith("_")&&Object.prototype.hasOwnProperty.call(src,k)&&typeof src[k]===typeof ST[k]){ST[k]=src[k];n++;}}
-      if(!n)throw new Error("No recognized settings in that file — note: keys starting with _ are skipped to prevent import of internal variables");
-      const r=lpValidateSettings();saveST();
-      report(r.issues,r.fixes,"Imported "+n+" settings — saved. Reloading…");
+    try{const j=JSON.parse(await f.text());
+      const kind=window.__lpClassifyImport?window.__lpClassifyImport(j):"invalid";
+      if(kind==="workspace"){$("#lpSetReport").textContent="That's a workspace/wallet backup, not a settings file — nothing changed here. Import it in Account → Import JSON Backup (it restores wallets + settings).";return;}
+      if(kind!=="settings"){$("#lpSetReport").textContent="That file isn't a Livepred settings file. Expected livepred-all-settings.json (kind: settings) here, or a workspace backup in Account → Import JSON Backup. Nothing changed.";return;}
+      const res=window.__lpImportSettingsObject(j);
+      if(!res.ok)throw new Error(res.error);
+      const r=res.report||{issues:[],fixes:[]};
+      report(r.issues,r.fixes,"Imported "+res.n+" settings — saved · wallets untouched · mirror "+(res.mirror?"ON (check!)":"OFF")+" · auto "+(res.auto?"ON":"OFF")+". Reloading…");
       setTimeout(()=>location.reload(),900);
-    }catch(err){$("#lpSetReport").textContent="Import failed: "+err.message;}};
+    }catch(err){$("#lpSetReport").textContent="Import failed: "+err.message+" Nothing changed.";}};
 }
 
 /* ---------- All-systems pack: settings, backtest, journal tiles, budget, settle avg, alerts ---------- */
@@ -545,7 +631,7 @@ function lpJournalTiles(){
   const auto=agg(closed.filter(t=>t.auto)),man=agg(closed.filter(t=>!t.auto));
   const tile=(l,a)=>`<div class="fc-tile"><div class="fc-lab">${l}</div><div class="fc-val">${a.n?Math.round(a.w/a.n*100)+"%":"—"}</div><div class="fc-sub">${a.n} trades · $${a.p.toFixed(2)}</div></div>`;
   host.innerHTML=`<div class="fc-grid">${tile("All closed",all)}${tile("UP bets",up)}${tile("DOWN bets",dn)}${tile("Auto",auto)}${tile("Manual",man)}
-  <div class="fc-tile"><div class="fc-lab">Worker requests today</div><div class="fc-val">${window.__lpReqToday?window.__lpReqToday():0}</div><div class="fc-sub">${(()=>{const est=window.__lpReqPerDayEst?window.__lpReqPerDayEst():null;const qp=window.__lpQuoteProxy;const active=!!(qp&&ST.quoteProxyMode!=="off"&&qp.valid(ST.quoteProxyUrl)&&qp.route().mode==="proxy");const b=qp&&est!=null?qp.budget(est,active):null;let t="this device today";if(b)t+=" · ~"+b.cf.toLocaleString()+"/day Cloudflare at this rate · "+(active?"without proxy ~"+b.alt.toLocaleString()+"/day (quotes ~5.7k/day moved off Worker, proxy calls today "+qp.today()+")":"with quote proxy ~"+b.alt.toLocaleString()+"/day (quotes ~5.7k/day would move off Worker)");return t+" · limit 100k/day";})()}</div></div></div>`;
+  <div class="fc-tile"><div class="fc-lab">Worker sends today (actual)</div><div class="fc-val">${window.__lpReqToday?window.__lpReqToday():0}</div><div class="fc-sub">${(()=>{const est=window.__lpReqPerDayEst?window.__lpReqPerDayEst():null;const qp=window.__lpQuoteProxy;const active=!!(qp&&ST.quoteProxyMode!=="off"&&qp.valid(ST.quoteProxyUrl)&&qp.route().mode==="proxy");const b=qp&&est!=null?qp.budget(est,active):null;let t="this device today";if(b)t+=" · ~"+b.cf.toLocaleString()+"/day Cloudflare at this rate · "+(active?"without proxy ~"+b.alt.toLocaleString()+"/day (quotes ~5.7k/day moved off Worker, proxy calls today "+qp.today()+")":"with quote proxy ~"+b.alt.toLocaleString()+"/day (quotes ~5.7k/day would move off Worker)");return t+" · direct Kalshi quotes excluded · limit 100k/day";})()}</div></div></div>`;
 }
 function lpSettleAlerts(){
   if(window.__lpSettleInit)return;window.__lpSettleInit=1;
@@ -570,5 +656,18 @@ function lpSettleAlerts(){
     }
   }catch(e){}},2000);
 }
-const __lpInitSystems=()=>{lpSystemsSettings();lpBacktest();lpSettleAlerts();};
+const __lpInitSystems=()=>{ // v68: isolate each builder (init-order bug class)
+  window.__lpQolInitErrors=window.__lpQolInitErrors||[];
+  [["lpSystemsSettings",lpSystemsSettings],["lpBacktest",lpBacktest],
+   ["lpSettleAlerts",lpSettleAlerts],
+   ["lpGuiTextPass",()=>window.__lpGuiTextPass&&window.__lpGuiTextPass()]].forEach(([name,fn])=>{
+    try{fn();}catch(e){window.__lpQolInitErrors.push(name+": "+((e&&e.message)||e));}
+  });};
 if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",__lpInitSystems);else __lpInitSystems();
+
+/* v66: run QoL init only after every definition above has evaluated
+   (LP_PRESETS const included), regardless of readyState. */
+window.buildSettingsOverhaul = buildSettingsOverhaul;
+if (document.readyState === "loading")
+  document.addEventListener("DOMContentLoaded", () => window.__lpQolInit && window.__lpQolInit());
+else if (window.__lpQolInit) window.__lpQolInit();

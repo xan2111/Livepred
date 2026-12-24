@@ -242,6 +242,7 @@ html[data-theme="light"] #settingsCard .lp-searchbar{box-shadow:0 8px 24px rgba(
 body.qol-reduce-motion #settingsCard *{transition:none!important;animation:none!important}
 /* zoom controls: always tappable, never covered by settings/modern layers */
 #chart{touch-action:none}
+#chart{overscroll-behavior:contain;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 .cz{pointer-events:auto;z-index:6}
 .cz button{min-width:44px;min-height:44px;touch-action:manipulation;pointer-events:auto}
 /* Native app box must never be silently hidden (v1.1-v1.5 bug) */
@@ -249,3 +250,158 @@ body.qol-reduce-motion #settingsCard *{transition:none!important;animation:none!
 #lpNativeBox .lp-health-row{padding:3px 0;line-height:1.45}
 #lpHealthSummary{font-weight:700;padding:6px 0}
 body.fit-mods #localCard:not(.qol-collapsed){max-height:58dvh}
+
+/* ===== v65 split-screen / multi-window responsive =====
+   Dual-app split gives narrow (320-600px) and/or short viewports.
+   Stack chart above modules, reflow tiles, never overflow sideways. */
+html,body{overflow-x:hidden;max-width:100vw}
+*,*::before,*::after{box-sizing:border-box}
+img,svg,canvas,iframe,table{max-width:100%}
+.card,.module,.chartcard,#sidePanel,#view-trade .col{min-width:0;max-width:100%}
+.sec-t,.sec-s,.tiny,.at-status,.trow span{overflow-wrap:anywhere}
+@media(max-width:900px){
+  #view-trade #app{display:block!important}
+  #view-trade .col:last-child{position:static!important;width:auto!important;max-height:none!important;overflow:visible!important;transform:none!important}
+  body.fit-mods #sidePanel{max-height:none!important;overflow:visible!important}
+}
+@media(max-width:640px){
+  :root{--side-w:100%}
+  body.fit-mods #sidePanel{grid-template-columns:1fr!important;padding:8px;gap:8px}
+  body.fit-mods #sidePanel>.card{width:100%;padding:10px}
+  #chart{height:clamp(220px,38dvh,380px)!important;min-height:200px!important}
+  .chartcard{min-height:0!important;padding:10px!important}
+  .fc-grid{grid-template-columns:repeat(auto-fit,minmax(min(96px,100%),1fr))!important}
+  .kpi-grid,.kpi-grid.cols-6,.baltiles,.tiles{grid-template-columns:repeat(auto-fit,minmax(min(110px,100%),1fr))!important}
+  .at-seg{grid-template-columns:repeat(auto-fit,minmax(72px,1fr))!important}
+  .at-seg4{grid-template-columns:repeat(auto-fit,minmax(64px,1fr))!important}
+  .at-row{flex-wrap:wrap}
+  .at-steps{grid-template-columns:1fr 1fr!important}
+  #modDock{flex-wrap:wrap;padding:6px}
+  #modDock button,#modDock select{flex:1 1 auto;min-height:40px}
+  .srow{flex-wrap:wrap!important;gap:6px}
+  .srow>span{flex:1 1 100%}
+  .srow input[type=number],.srow input[type=text],.srow select{flex:1 1 140px;max-width:100%!important;min-height:40px}
+  .nav-mobile{overflow-x:auto;scrollbar-width:none}
+  .nav-m-btn{flex:1 0 auto;min-width:56px}
+  .topbar{flex-wrap:wrap;height:auto!important;min-height:0!important}
+  #ranges{flex-wrap:wrap}
+  #ranges button{flex:1 1 64px;min-height:40px}
+  .bet{min-height:84px}
+  .opts,.status-strip{flex-wrap:wrap}
+  .modal{width:calc(100vw - 16px)!important;max-width:calc(100vw - 16px)!important;max-height:92dvh;overflow-y:auto}
+}
+@media(max-width:420px){
+  html{font-size:13.5px}
+  .view{padding:8px 6px 16px}
+  #view-trade .col:first-child{padding:8px 6px;gap:8px}
+  .at-steps{grid-template-columns:1fr!important}
+  .fc-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+  .fc-val{font-size:15px}
+  .lm-lab{flex-basis:64px}
+  .lm-val{min-width:48px}
+  .cz{right:8px!important;bottom:8px}
+  .chart-legend{font-size:10px;gap:3px 7px}
+}
+@media(max-width:340px){
+  .fc-grid,.kpi-grid,.kpi-grid.cols-6{grid-template-columns:1fr!important}
+  .brand .tag,.hr .tag{display:none!important}
+  .bet span:nth-child(2){font-size:19px}
+}
+@media(max-height:640px){
+  #chart{height:clamp(190px,34dvh,320px)!important;min-height:170px!important}
+  .chartcard{min-height:0!important}
+  body.fit-mods #sidePanel{max-height:none!important;overflow:visible!important}
+  body.fit-mods #sidePanel>.card{max-height:none!important;overflow:visible!important}
+  .topbar{min-height:0!important;padding:6px 10px}
+  .modal{max-height:94dvh}
+}
+@media(max-height:460px){
+  #chart{height:clamp(160px,36dvh,240px)!important;min-height:150px!important}
+  .nav-m-btn .ico{font-size:16px}
+  .nav-m-btn{font-size:9px;padding:4px 2px}
+  #toast{bottom:calc(var(--mobile-nav-h,56px) + 8px)}
+}
+body[data-split="1"] #view-trade #app{display:block!important}
+body[data-split="1"] body.fit-mods #sidePanel,body[data-split="1"].fit-mods #sidePanel{grid-template-columns:1fr!important;max-height:none!important;overflow:visible!important}
+
+/* Graph Focus layout option (v70): sticky graph + slides + open bets strip.
+   Balanced (default) and Modules keep existing layout; Graph Focus only
+   when user selects it. */
+#gfTabs{display:none}
+#gfOpenBets,#gfStatus{display:none}
+body[data-layout="graph"] #gfTabs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;margin:0 0 8px}
+#gfTabs button{min-height:44px;border:1px solid var(--line);border-radius:12px;background:var(--card2);color:var(--mut);font-weight:750;font-size:12px;cursor:pointer;padding:6px 2px}
+#gfTabs button.on{color:var(--accent);border-color:var(--accent)}
+body[data-layout="graph"] #sidePanel{display:flex!important;flex-direction:column;gap:8px}
+body[data-layout="graph"] #sidePanel>.card.gf-hidden{display:none!important}
+body[data-layout="graph"] #sidePanel>.card{width:100%;box-sizing:border-box;min-width:0;overflow-wrap:anywhere}
+body[data-layout="graph"] #gfOpenBets{display:block;position:sticky;bottom:34px;z-index:20;margin:8px 10px 0;padding:10px 12px;border:2px solid var(--accent);border-radius:14px;background:var(--card);box-shadow:0 8px 28px rgba(0,0,0,.35)}
+.gf-ob-head{font-size:12px;font-weight:850;letter-spacing:.04em;text-transform:uppercase;margin-bottom:6px}
+.gf-ob-body{display:flex;flex-wrap:wrap;gap:6px}
+.gf-bet{border:1px solid var(--line);border-radius:10px;padding:6px 8px;font-size:12px;background:var(--card2)}
+.gf-next{color:var(--mut)}
+body[data-layout="graph"] #gfStatus{display:block;position:sticky;bottom:0;z-index:20;margin:6px 10px 8px;padding:7px 10px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--mut);font-size:12px;overflow-wrap:anywhere}
+body[data-layout="modules"] #sidePanel{display:grid!important;grid-template-columns:1fr 1fr;gap:8px;align-content:start}
+body[data-layout="modules"] #sidePanel>.card{min-width:0;overflow-wrap:anywhere}
+@media(min-width:700px){
+  body[data-layout="graph"] #view-trade #app{grid-template-columns:minmax(0,1.55fr) minmax(300px,1fr)!important}
+  body[data-layout="graph"] #view-trade .col:first-child{position:sticky;top:var(--nav-h);max-height:calc(100dvh - var(--nav-h));overflow-y:auto}
+  body[data-layout="graph"] .chartcard{min-height:min(52dvh,560px)}
+}
+@media(max-width:699px){
+  body[data-layout="graph"] #view-trade #app{grid-template-columns:minmax(0,1fr)!important}
+  body[data-layout="graph"] #view-trade .col:first-child{position:sticky;top:var(--nav-h);z-index:15;background:var(--bg);max-height:62dvh;overflow-y:auto}
+  body[data-layout="graph"] .chartcard{min-height:240px}
+  body[data-layout="modules"] #sidePanel{grid-template-columns:minmax(0,1fr)!important}
+  #gfTabs button{font-size:11px}
+}
+body[data-split="1"][data-layout="graph"] #view-trade #app{grid-template-columns:minmax(0,1fr)!important}
+body[data-split="1"][data-layout="graph"] #view-trade .col:first-child{position:sticky;top:var(--nav-h);max-height:58dvh;overflow-y:auto}
+#view-trade,#view-trade #app,#sidePanel{min-width:0;overflow-x:hidden}
+
+/* Candle DNA scanner (v70, original styling, no copyrighted assets) */
+.dna-scanner{border:1px solid var(--line);border-radius:12px;padding:10px;
+  background:linear-gradient(180deg,rgba(77,208,225,.07),transparent 55%)}
+.dna-scan-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+.dna-scan-title{font-weight:800;letter-spacing:.14em;font-size:12px;color:#4dd0e1}
+.dna-stab{text-align:right;line-height:1}
+.dna-stab b{font-size:34px;font-weight:800;color:var(--text)}
+.dna-stab span{display:block;font-size:10px;letter-spacing:.18em;color:var(--mut)}
+.dna-strip{position:relative;display:flex;gap:3px;margin:10px 0 6px;overflow:hidden;
+  border-radius:8px;padding:4px;background:rgba(0,0,0,.18)}
+.dna-seg{flex:1;min-width:0;height:44px;border-radius:5px;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;color:#0b0f14;font-weight:700;
+  border:1px solid rgba(255,255,255,.18)}
+.dna-seg-n{font-size:10px;opacity:.75}
+.dna-seg-mark{font-size:14px;line-height:1}
+.dna-matched{background:var(--up)}
+.dna-partial{background:#ffd166}
+.dna-mismatch{background:var(--dn)}
+.dna-forecast{background:#b388ff;opacity:.55}
+.dna-missing{background:#3a4656;color:#c7d0db;opacity:.8}
+.dna-scanline{position:absolute;top:0;bottom:0;width:34px;left:-40px;pointer-events:none;
+  background:linear-gradient(90deg,transparent,rgba(77,208,225,.0) 10%,
+  rgba(77,208,225,.45) 50%,rgba(77,208,225,0) 90%,transparent);
+  border-left:2px solid rgba(77,208,225,.85);
+  animation:dna-scan 3.2s ease-in-out infinite alternate}
+@keyframes dna-scan{from{left:-40px}to{left:calc(100% + 6px)}}
+@media (prefers-reduced-motion: reduce){.dna-scanline{animation:none;left:50%}}
+.dna-legend{display:flex;gap:5px;align-items:center;flex-wrap:wrap}
+.dna-dot{width:9px;height:9px;border-radius:3px;display:inline-block}
+.dna-rings{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0}
+.dna-ring-wrap{text-align:center;flex:1;min-width:56px}
+.dna-ring{--p:0;width:54px;height:54px;margin:0 auto;border-radius:50%;
+  background:conic-gradient(#4dd0e1 calc(var(--p)*1%),var(--line) 0);
+  display:flex;align-items:center;justify-content:center}
+.dna-ring span{width:42px;height:42px;border-radius:50%;background:var(--card,#111827);
+  display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700}
+.dna-swap{border:1px dashed var(--line);border-radius:10px;padding:8px;margin-top:8px}
+.dna-swap-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0}
+.dna-swap-card{border-radius:8px;padding:6px 10px;font-weight:700;color:#0b0f14;
+  display:flex;flex-direction:column;align-items:center;min-width:92px}
+.dna-swap-card small{font-weight:400;font-size:10px}
+.dna-swap-arrow{font-size:20px;color:#4dd0e1}
+.dna-swap-stab{display:flex;flex-direction:column;align-items:center}
+.dna-swap-stab small{color:var(--mut);font-size:10px;letter-spacing:.12em}
+body[data-split="1"] .dna-seg{height:36px}
+body[data-split="1"] .dna-stab b{font-size:26px}

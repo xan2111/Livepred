@@ -323,7 +323,7 @@
       q10: pred.q10 != null ? +pred.q10.toFixed(2) : null,
       q90: pred.q90 != null ? +pred.q90.toFixed(2) : null,
       quoteUp: st.quoteUp != null && isFinite(st.quoteUp)
-        ? +(+st.quoteUp).toFixed(4) : null,
+        ? +((+st.quoteUp <= 1 ? +st.quoteUp : +st.quoteUp / 100)).toFixed(4) : null,
       modelP: st.modelP != null && isFinite(st.modelP)
         ? +(+st.modelP).toFixed(4) : null,
       price: +fin(st.price, 0).toFixed(2)});
@@ -429,9 +429,22 @@
       cached = {status: "disabled"}; cachedAt = nowMs; return cached;
     }
     var pred = predict(st);
+    // Learning-loop calibration (v62): display only. recordSnapshot,
+    // grading and the shadow gate always use raw pred.pUp.
+    try {
+      var cal = (typeof window !== "undefined" &&
+        window.__lpLearningCalibration)
+        ? window.__lpLearningCalibration() : null;
+      if (cal && pred.status === "ok" && pred.pUp != null) {
+        var z = Math.log(Math.max(1e-4, Math.min(1 - 1e-4, pred.pUp)) /
+          (1 - Math.max(1e-4, Math.min(1 - 1e-4, pred.pUp))));
+        pred.pUpCal = 1 / (1 + Math.exp(-(cal.a * z + cal.b)));
+        pred.calVersion = cal.version || null;
+      }
+    } catch (e) {}
     pred.close = st.close; pred.strike = st.strike;
     pred.price = st.price; pred.modelP = st.modelP;
-    pred.quoteUp = st.quoteUp; pred.overlay = st.overlay !== false;
+    pred.quoteUp = st.quoteUp != null && isFinite(st.quoteUp) ? (+st.quoteUp <= 1 ? +st.quoteUp : +st.quoteUp / 100) : null; pred.overlay = st.overlay !== false;
     cached = pred; cachedAt = nowMs;
     return pred;
   }
@@ -574,7 +587,11 @@
       (pred.warming ? " · warming up (few candles, not graded)" : "") +
       (pf.sensitivity !== 1
         ? " · adj ×" + pf.sensitivity.toFixed(2) + ", raw " +
-          pctDisp(pred.pUp) + "% UP" : "") + "</span></div>";
+          pctDisp(pred.pUp) + "% UP" : "") +
+      (pred.pUpCal != null
+        ? " · calibrated " + pctDisp(pred.pUpCal) + "% UP (raw " +
+          pctDisp(pred.pUp) + "%, grading/gate raw)" : "") +
+      "</span></div>";
     h += '<div class="lm-gauge" role="img" aria-label="Local model ' +
       upPct + '% up, ' + dnPct + '% down">' +
       '<span class="lm-g-up" style="width:' + upPct + '%"></span>' +
