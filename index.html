@@ -9,8 +9,8 @@
 <link rel="icon" href="icon-192.png" type="image/png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="styles.css?v=20261224m">
-<link rel="stylesheet" href="qol.css?v=20261224m">
+<link rel="stylesheet" href="styles.css?v=20261224n">
+<link rel="stylesheet" href="qol.css?v=20261224n">
 </head>
 <body>
 <div id="shell">
@@ -610,7 +610,7 @@
             <div style="display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 10px"><button class="btn2" id="s_mtrain" type="button">Train now</button><button class="btn2" id="s_mrw" type="button">Reset windows</button><button class="btn2" id="s_mrc" type="button">Reset calibration</button><button class="btn2" id="s_mrp" type="button">Reset patterns</button><button class="btn2" id="s_mra" type="button">Reset all memory</button></div>
             <label class="srow"><span>Access token<small>The TOKEN secret you set in Cloudflare</small></span><input type="password" id="s_rtok" class="field" autocomplete="off"></label>
             <div class="tiny" id="s_rstat">&mdash;</div>
-            <div style="margin:4px 0 10px"><button class="btn2" id="s_rsync" type="button">Sync cloud recorder windows</button></div>
+            <div style="margin:4px 0 10px"><button class="btn2" id="s_rsync" type="button">Sync cloud recorder windows</button> <button class="btn2" id="s_lpSync" type="button">Sync tablet &#8596; web now</button></div>
             <div class="set-g">Background trader (runs while app is closed)</div>
             <label class="srow"><span>Background paper trader<small>Cloudflare Worker cron checks every minute and paper-trades in D1. Turn browser Auto Trader off to avoid double trading.</small></span><input type="checkbox" class="sw" id="s_bgOn"></label>
             <div class="tiny" id="s_bgStat" style="margin:0 2px 8px">Not checked yet. Needs access token above.</div>
@@ -945,14 +945,14 @@
 
 <div id="toast"></div>
 
-<script src="native-bridge.js?v=20261224m"></script>
-<script src="local-model-data.js?v=20261224m"></script>
-<script src="app.js?v=20261224m"></script>
-<script src="qol.js?v=20261224m"></script>
-<script src="local-model.js?v=20261224m"></script>
-<script src="learning.js?v=20261224m"></script>
-<script src="updater.js?v=20261224m"></script>
-<script src="help.js?v=20261224m"></script>
+<script src="native-bridge.js?v=20261224n"></script>
+<script src="local-model-data.js?v=20261224n"></script>
+<script src="app.js?v=20261224n"></script>
+<script src="qol.js?v=20261224n"></script>
+<script src="local-model.js?v=20261224n"></script>
+<script src="learning.js?v=20261224n"></script>
+<script src="updater.js?v=20261224n"></script>
+<script src="help.js?v=20261224n"></script>
 <script>
 /* Modules panel show/hide (tablet and up) */
 (function () {

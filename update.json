@@ -1,22 +1,21 @@
 {
   "app": "Livepred",
   "package": "app.livepred",
-  "versionName": "5.2",
-  "versionCode": 43,
-  "webCache": "20261224m",
+  "versionName": "5.3",
+  "versionCode": 44,
+  "webCache": "20261224n",
   "apkUrl": "https://livepred.gokublueslayerio.workers.dev/livepred-android-debug.apk",
-  "sha256": "492640dea9f317b6ffa6d1604cdcf066d6287213354db20115000e223d8b7c97",
-  "sizeBytes": 4499649,
+  "sha256": "0a2987aab6a98c7b73210cc05d4b7d17d950bef2ef26dc36e9aeaa34bcadb81c",
+  "sizeBytes": 4503745,
   "minAndroidSdk": 23,
   "mandatory": false,
-  "publishedAt": "2026-12-24T16:40:16Z",
+  "publishedAt": "2026-12-24T18:05:37Z",
   "changelog": [
-    "v88 web default Auto on workers.dev (Kalshi CORS fallback to Worker; Direct only GitHub Pages/file)",
-    "Cross-exchange/news via Worker allowlist proxy; DNA null% fixed; Pattern 30-candle threshold",
-    "Journal tiles match trades; duplicate auto fills blocked; right-panel clipping; EDGE chip aligns WAIT",
-    "Collapsed modules live summaries; cloud sync tablet<->web windows/AI/journal recorded wins, keys never sync; Proof Center sync row",
-    "WORKER REDEPLOY REQUIRED for /api/proxy + /api/sync"
+    "v89 urgent: Cloud sync lpSrcRank scope crash fixed (helpers aliased into app scope) \u2014 sync actually runs",
+    "Manual Sync tablet-web button in Settings Recorder; sync state persisted for Proof Center; cloud window count shown",
+    "Cross-exchange: 8s timeouts, native transport on Android, retry in 15s on failure instead of waiting forever",
+    "Install over v5.2, do not uninstall. Same token tablet+web, tap Sync tablet-web now once, Proof Center Cloud sync success = synced"
   ],
-  "web": "v88",
-  "cache": "20261224m"
+  "web": "v89",
+  "cache": "20261224n"
 }

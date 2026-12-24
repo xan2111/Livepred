@@ -1,6 +1,6 @@
 (() => {
 "use strict";
-const LP_BUILD = {web: "v88", cache: "20261224m", android: "5.2", versionCode: 43};
+const LP_BUILD = {web: "v89", cache: "20261224n", android: "5.3", versionCode: 44};
 // v74 boot log: every init step timestamped; watchdog banner if boot stalls.
 window.__lpBootLog = [];
 window.__lpBoot = function (step, err) {
@@ -158,7 +158,8 @@ window.__lpBuild = LP_BUILD;
     return lpDataRouteResolve(setting, native, location.hostname);
   };
   window.__lpDataRoute = lpDataRouteNow;
-  window.__lpV88 = {lpDataRouteResolve, lpPctText, lpEdgeChip, lpSyncMergeWindows, lpSyncStripKeys, lpIsDupAutoFill};
+  window.__lpV88 = {lpDataRouteResolve, lpPctText, lpEdgeChip, lpSrcRank, lpSyncMergeWindows, lpSyncStripKeys, lpIsDupAutoFill};
+  window.__lpV89 = window.__lpV88;
   window.__lpDirectRouteText = lpDirectRouteText;
   const lpDirectBlocked = (route) => new Response(
     JSON.stringify({error: lpDirectRouteText(route), route}),
@@ -248,6 +249,15 @@ window.__lpBuild = LP_BUILD;
     return r;
   };
 })();
+/* v89: pure helpers above live inside the fetch-wrapper IIFE; alias them
+   into app scope — v88 sync/DNA/edge code called them bare and threw
+   "lpSrcRank is not defined", so Cloud sync never ran. */
+const lpPctText = window.__lpV88.lpPctText;
+const lpEdgeChip = window.__lpV88.lpEdgeChip;
+const lpSrcRank = window.__lpV88.lpSrcRank;
+const lpSyncMergeWindows = window.__lpV88.lpSyncMergeWindows;
+const lpSyncStripKeys = window.__lpV88.lpSyncStripKeys;
+const lpIsDupAutoFill = window.__lpV88.lpIsDupAutoFill;
 /* lp-diag-pure:start — 429 route wording + error source capture (v67) */
 function lp429RouteText(route) {
   return {
@@ -7840,15 +7850,30 @@ async function ctxFetchBook(now) {
   } finally { CTX.bookBusy = false; }
 }
 async function lpProxyFetch(url) {
-  // v88: web cross/news via Worker allowlist proxy (CORS), direct fallback.
+  // v89: native transport first (no CORS), else Worker allowlist proxy,
+  // else direct. Every leg timed out at 8s — a hung proxy fetch left
+  // Cross-exchange on "waiting" forever with crossBusy stuck true.
+  const timed = (u, o) => {
+    const c = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const t = c ? setTimeout(() => c.abort(), 8000) : null;
+    return fetch(u, Object.assign({}, o || {}, c ? {signal: c.signal} : {}))
+      .finally(() => { if (t) clearTimeout(t); });
+  };
+  const native = window.__lpNative && window.__lpNative.native &&
+    typeof window.__lpNative.transport === "function";
+  if (native) {
+    try { const r = await window.__lpNative.transport(url,
+      {method: "GET", headers: {"Accept": "application/json"}}, false);
+      if (r && r.ok) return r; } catch (e) {}
+  }
   const route = window.__lpDataRoute ? window.__lpDataRoute() : "direct";
   if (route !== "direct" && !/github\.io$/.test(location.hostname)) {
     try {
-      const r = await fetch("/api/proxy?url=" + encodeURIComponent(url));
+      const r = await timed("/api/proxy?url=" + encodeURIComponent(url));
       if (r.ok) return r;
     } catch (e) {}
   }
-  return fetch(url);
+  return timed(url);
 }
 async function ctxFetchCross(now) {
   if (CTX.crossBusy || document.hidden) return;
@@ -7863,11 +7888,14 @@ async function ctxFetchCross(now) {
       .then(r => { if (!r.ok) throw new Error("Bitstamp HTTP " + r.status); return r.json(); })
       .then(j => { if (j && +j.last > 0) others.push({name: "Bitstamp", price: +j.last}); })
   ];
-  const settled = await Promise.allSettled(jobs);
+  let settled;
+  try { settled = await Promise.allSettled(jobs); }
+  catch (e) { settled = [{status: "rejected", reason: e}]; }
   settled.forEach(s => { if (s.status === "rejected") errs.push((s.reason && s.reason.message) || "unavailable"); });
   const cross = lpCtxCross(S.price, others);
   if (cross) { CTX.cross = cross; CTX.crossAt = nowS(); CTX.crossErr = errs.join("; "); }
-  else CTX.crossErr = errs.join("; ") || "cross-exchange unavailable";
+  else { CTX.crossErr = (errs.join("; ") || "cross-exchange unavailable") +
+      " — retrying"; CTX.crossNextAt = Math.min(CTX.crossNextAt || 0, nowS() + 15); }
   CTX.crossBusy = false;
 }
 function ctxNewsFetch(url) {
@@ -11281,7 +11309,12 @@ function getStats() {
   return {wins, losses, realized, unreal, tot: realized + unreal, openCount, wr: wins + losses ? Math.round(wins / (wins + losses) * 100) : 0};
 }
 
-const LP_SYNC = {at: 0, err: "", up: 0, down: 0, busy: false};
+const LP_SYNC = Object.assign({at: 0, err: "", up: 0, down: 0, busy: false},
+  (() => { try { return JSON.parse(localStorage.getItem("lp_sync_state") || "{}"); }
+    catch (e) { return {}; } })(), {busy: false});
+const lpSyncSave = () => { try { localStorage.setItem("lp_sync_state",
+  JSON.stringify({at: LP_SYNC.at, err: LP_SYNC.err, up: LP_SYNC.up,
+    down: LP_SYNC.down})); } catch (e) {} };
 window.__lpSyncState = LP_SYNC;
 async function lpSyncNow(manual) {
   const tk = (localStorage.getItem("btc15_rec_token") || "").trim();
@@ -11305,8 +11338,8 @@ async function lpSyncNow(manual) {
     const j = await r.json();
     LP_SYNC.at = Math.round(nowS()); LP_SYNC.err = "";
     LP_SYNC.up = recorded.length;
-    LP_SYNC.down = (j.windows || []).length;
-    localStorage.setItem("lp_last_sync", String(Date.now()));
+    LP_SYNC.down = j.windowCount != null ? +j.windowCount : (j.windows || []).length;
+    localStorage.setItem("lp_last_sync", String(Date.now())); lpSyncSave();
     if (manual) toast("Synced: sent " + LP_SYNC.up + " windows, cloud has " +
       LP_SYNC.down + " (keys never sync)");
     // pull cloud windows into history store, recorded wins
@@ -11333,7 +11366,7 @@ async function lpSyncNow(manual) {
       }
     } catch (e) {}
   } catch (e) {
-    LP_SYNC.err = (e && e.message) || "sync failed";
+    LP_SYNC.err = (e && e.message) || "sync failed"; lpSyncSave();
     if (manual) toast("Sync: " + LP_SYNC.err);
   } finally { LP_SYNC.busy = false; }
 }
@@ -15980,6 +16013,19 @@ if ($("#exportForecast")) $("#exportForecast").onclick = () => {
       if (ev && ev.isTrusted) toast(e.message);
     }
   };
+  const lpBtn = $("#s_lpSync");
+  if (lpBtn) lpBtn.onclick = async () => {
+    lpBtn.disabled = true; lpBtn.textContent = "Syncing tablet \u2194 web\u2026";
+    try { await lpSyncNow(true); } finally {
+      lpBtn.disabled = false;
+      lpBtn.textContent = "Sync tablet \u2194 web now";
+      st.textContent = LP_SYNC.err ? "Cloud sync: " + LP_SYNC.err
+        : LP_SYNC.at ? "Cloud sync OK \u00b7 sent " + LP_SYNC.up +
+          " windows \u00b7 cloud has " + LP_SYNC.down + " \u00b7 " +
+          new Date(LP_SYNC.at * 1000).toLocaleTimeString()
+        : st.textContent;
+    }
+  };
   refresh();
 })();
 (function collapsibleSettings() {
@@ -16395,7 +16441,7 @@ renderAI();
 
 renderLists();
 setView(curView);
-if ("serviceWorker" in navigator && location.protocol.startsWith("http") && !(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())) navigator.serviceWorker.register("sw.js?v=20261224m").catch(() => {});
+if ("serviceWorker" in navigator && location.protocol.startsWith("http") && !(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())) navigator.serviceWorker.register("sw.js?v=20261224n").catch(() => {});
 syncAutoUI(); try { renderAuto(nowS()); } catch (e) {}
 if ($("#feedRetryBtn")) $("#feedRetryBtn").onclick = () => {
   toast("Retrying Coinbase + Kalshi feeds…");
