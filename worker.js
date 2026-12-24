@@ -26,6 +26,7 @@ async function init(db) {
   ]);
   try { await db.prepare("ALTER TABLE windows ADD COLUMN path TEXT").run(); } catch (e) {}
   try { await db.prepare("ALTER TABLE ai_calls ADD COLUMN path TEXT").run(); } catch (e) {}
+  try { await db.prepare("ALTER TABLE bg_trades ADD COLUMN strike REAL").run(); } catch (e) {}
   for (const col of ["quote_up REAL", "settle_avg REAL", "flags TEXT"]) { try { await db.prepare("ALTER TABLE windows ADD COLUMN " + col).run(); } catch (e) {} }
   ready = true;
   })();
@@ -277,12 +278,12 @@ const kerr = (r) => { const e = r.j && (r.j.message || r.j.error || r.j.code); r
 async function kroute(req, env, u, db, j) {
   if (!kready) { await db.prepare("CREATE TABLE IF NOT EXISTS korders (id INTEGER PRIMARY KEY AUTOINCREMENT, t INTEGER, ticker TEXT, side TEXT, count INTEGER, price INTEGER, ref TEXT, status TEXT, resp TEXT)").run(); kready = true; }
   const err = (m, s = 400) => new Response(JSON.stringify({error: m}), {status: s, headers: {"Content-Type": "application/json"}});
-  const killVal = await db.prepare("SELECT v FROM meta WHERE k='kkill'").first("v"); let killed = killVal !== "0"; const forceKill = async () => { killed = true; await db.prepare("INSERT OR REPLACE INTO meta (k,v) VALUES ('kkill','1')").run(); }; const p = u.pathname.replace(/^\/api\/(klive|kdemo)\//,""); const cred0=await kcreds(env,db), kcfg=cred0.cfg||{};
+  const killVal = await db.prepare("SELECT v FROM meta WHERE k='kkill'").first("v"); let killed = killVal !== "0"; const forceKill = async () => { killed = true; await db.prepare("INSERT OR REPLACE INTO meta (k,v) VALUES ('kkill','1')").run(); }; const p = u.pathname.replace(/^\/api\/klive\//,""); const cred0=await kcreds(env,db), kcfg=cred0.cfg||{};
   const day = Math.floor(Date.now() / 86400000) * 86400;
   try {
     if (p === "config" && req.method === "POST") { const b=await req.json().catch(()=>({}));
       const prev=kcfg, next={keyId:String(b.keyId||prev.keyId||"").slice(0,120),privateKey:String(b.privateKey||prev.privateKey||"").slice(0,8000),
-      maxCount:Math.min(25,Math.max(1,+b.maxCount||5)),maxMarket:Math.min(5,Math.max(1,+b.maxMarket||2)),maxDay:Math.min(100,Math.max(1,+b.maxDay||25))};
+      maxCount:Math.min(25,Math.max(1,+b.maxCount||+prev.maxCount||5)),maxMarket:Math.min(5,Math.max(1,+b.maxMarket||+prev.maxMarket||2)),maxDay:Math.min(100,Math.max(1,+b.maxDay||+prev.maxDay||25))};
       await db.prepare("INSERT OR REPLACE INTO meta (k,v) VALUES ('kconfig',?)").bind(JSON.stringify(next)).run(); kkey=null; await forceKill();
       return j({killed:true,safetyReset:true,keyConfigured:!!((env.KALSHI_KEY_ID||next.keyId)&&(env.KALSHI_PRIVATE_KEY||next.privateKey)),maxCount:next.maxCount,maxMarket:next.maxMarket,maxDay:next.maxDay}); }
     if (p === "config" && req.method === "DELETE") { await db.prepare("DELETE FROM meta WHERE k='kconfig'").run(); kkey=null; await forceKill(); return j({cleared:true,killed:true,safetyReset:true}); }
@@ -302,7 +303,7 @@ async function kroute(req, env, u, db, j) {
       const count = Math.floor(+b.count), price = Math.round(+b.price), side = b.side === "yes" || b.side === "no" ? b.side : null;
       if (!/^KXBTC15M-[A-Z0-9-]+$/.test(b.ticker || "")) return err("Only KXBTC15M markets are allowed");
       if (!side || !(count >= 1) || !(price >= 1 && price <= 99)) return err("Bad order");
-      if (count > maxC) return err("Count is over the limit of " + maxC);
+      const trimmed = count > maxC; const sendCount = trimmed ? maxC : count;
       const ref = String(b.ref || "").slice(0, 80);
       if (ref && await db.prepare("SELECT id FROM korders WHERE ref=? AND status IN ('ok','pending')").bind(ref).first()) return err("This bet was already sent", 409);
       const row = await db.prepare("INSERT INTO korders (t,ticker,side,count,price,ref,status,resp) VALUES (?,?,?,?,?,?,'pending','') RETURNING id").bind(Math.floor(Date.now() / 1000), b.ticker, side, count, price, ref).first("id");
@@ -310,12 +311,12 @@ async function kroute(req, env, u, db, j) {
       const mk = await db.prepare("SELECT COUNT(*) n FROM korders WHERE ticker=? AND status IN ('ok','pending')").bind(b.ticker).first("n");
       if (sp / 100 > maxDay || mk > maxMk) { await db.prepare("DELETE FROM korders WHERE id=?").bind(row).run(); return err(mk > maxMk ? "Order limit for this market reached" : "Daily live spend limit of $" + maxDay + " reached"); }
       // A thrown request or a 5xx leaves the row "pending", so it still counts against the caps.
-      const r = await kcall(env, db, "POST", "/portfolio/events/orders", {ticker: b.ticker, client_order_id: crypto.randomUUID(), side: side === "yes" ? "bid" : "ask", count: count.toFixed(2), price: ((side === "yes" ? price : 100 - price) / 100).toFixed(4), time_in_force: "immediate_or_cancel", self_trade_prevention_type: "taker_at_cross"});
+      const r = await kcall(env, db, "POST", "/portfolio/events/orders", {ticker: b.ticker, client_order_id: crypto.randomUUID(), side: side === "yes" ? "bid" : "ask", count: sendCount.toFixed(2), price: ((side === "yes" ? price : 100 - price) / 100).toFixed(4), time_in_force: "immediate_or_cancel", self_trade_prevention_type: "taker_at_cross"});
       const filled = r.ok ? Number(r.j.fill_count || 0) : 0;
       const status = r.ok ? (filled > 0 ? "ok" : "nofill") : r.status >= 500 ? "pending" : "fail";
       await db.prepare("UPDATE korders SET status=?, count=?, resp=? WHERE id=?").bind(status, filled > 0 ? filled : count, JSON.stringify(r.j).slice(0, 500), row).run();
       if (!r.ok && (r.status === 401 || r.status === 403 || /auth/i.test(kerr(r)))) await forceKill();
-      return r.ok ? j({order_id: r.j.order_id || "sent", filled}) : err(kerr(r), r.status || 502);
+      return r.ok ? j({order_id: r.j.order_id || "sent", filled, trimmed, requested: count}) : err(kerr(r), r.status || 502);
     }
   } catch (e) { return err(String(e.message || e), 500); }
   return err("Not found", 404);
@@ -351,9 +352,21 @@ async function bgSettle(db, st, cfg) {
   const now = Math.floor(Date.now()/1000);
   const open = (await db.prepare("SELECT * FROM bg_trades WHERE status='open' AND close<=?").bind(now).all()).results || [];
   for (const q of open) {
-    const w = await db.prepare("SELECT strike,end FROM windows WHERE close=?").bind(q.close).first();
-    if (!w || !(w.end>0) || !(w.strike>0)) continue;
-    const win = (w.end >= w.strike) === (q.side === "UP");
+    const w = await db.prepare("SELECT strike,end,settle_avg FROM windows WHERE close=?").bind(q.close).first();
+    if (!w || !(w.end>0) || !(w.strike>0)) {
+      // v78: recorder missed this window — expire after 2h with refund
+      // instead of staying open forever and stalling the trader.
+      if (now - q.close > 7200) {
+        st.balance += q.cost + q.fee;
+        await db.prepare("UPDATE bg_trades SET status='void',pnl=0 WHERE id=?").bind(q.id).run();
+      }
+      continue;
+    }
+    // v78: grade against the same basis entry used — Kalshi strike stored
+    // on the trade (q.strike when present) and settlement average.
+    const strike = q.strike > 0 ? q.strike : w.strike;
+    const settlePx = w.settle_avg > 0 ? w.settle_avg : w.end;
+    const win = (settlePx >= strike) === (q.side === "UP");
     const pnl = (win ? q.n : 0) - q.cost - q.fee;
     st.balance += (win ? q.n : 0);
     st.lossStreak = pnl < 0 ? (st.lossStreak||0)+1 : 0;
@@ -411,8 +424,8 @@ async function bgLoop(env, recorded) {
   if (exposure+cost+fee > Math.max(0, st.balance*0.08) && !free) return done("per-window exposure cap");
   const id = "bg-"+close+"-"+now+"-"+Math.random().toString(36).slice(2,8);
   st.balance -= cost+fee; st.lastEntry = now;
-  await db.prepare("INSERT INTO bg_trades (id,t,close,ticker,side,n,price,cost,fee,status,pnl,reason) VALUES (?,?,?,?,?,?,?,?,?,'open',NULL,?)")
-    .bind(id,now,close,market?market.ticker:null,side,n,ask,cost,fee,(free?"free-fire":"signal")+" edge "+edge.toFixed(1)+"c pw "+Math.round(pw*100)+"%").run();
+  await db.prepare("INSERT INTO bg_trades (id,t,close,ticker,side,n,price,cost,fee,status,pnl,reason,strike) VALUES (?,?,?,?,?,?,?,?,?,'open',NULL,?,?)")
+    .bind(id,now,close,market?market.ticker:null,side,n,ask,cost,fee,(free?"free-fire":"signal")+" edge "+edge.toFixed(1)+"c pw "+Math.round(pw*100)+"%",strike).run();
   return done("entered "+side+" "+n+" @ "+ask+"c");
 }
 async function bgStatus(db) {
@@ -560,7 +573,8 @@ export default {
       return new Response(await r.text(), {status: r.status, headers: {"Content-Type": "application/json", "Cache-Control": "public, max-age=3600"}}); }
     if (!env.TOKEN || req.headers.get("Authorization") !== "Bearer " + env.TOKEN) return j({error:"Unauthorized — access token missing or does not match Worker TOKEN secret"}, 401);
     const db = env.DB; await init(db);
-    if (u.pathname.startsWith("/api/klive/") || u.pathname.startsWith("/api/kdemo/")) return kroute(req, env, u, db, j);
+    if (u.pathname.startsWith("/api/kdemo/")) return j({error: "Demo route removed in v78: it pointed at production. Use /api/klive/* (REAL money, kill switch + caps) or paper mode."}, 410);
+    if (u.pathname.startsWith("/api/klive/")) return kroute(req, env, u, db, j);
     if (u.pathname === "/api/status") {
       const n = await db.prepare("SELECT COUNT(*) n FROM windows WHERE end IS NOT NULL").first("n");
       const last = await db.prepare("SELECT MAX(t) t FROM ticks").first("t");

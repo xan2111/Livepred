@@ -1214,15 +1214,15 @@
     if (run) run.onclick = function () { runLearning(true); };
     var rb = document.getElementById("learnRollback");
     if (rb) rb.onclick = function () {
-      if (!rollbackCalibration() && typeof toast === "function")
-        toast("No calibration to roll back");
+      if (!rollbackCalibration() && window.__lpToast)
+        window.__lpToast("No calibration to roll back");
     };
     var cp = document.getElementById("learnCopy");
     if (cp) cp.onclick = function () {
       var txt = reportText();
       if (navigator.clipboard && navigator.clipboard.writeText)
         navigator.clipboard.writeText(txt).then(function () {
-          if (typeof toast === "function") toast("Learning report copied");
+          if (window.__lpToast) window.__lpToast("Learning report copied");
         }).catch(function () {});
     };
     var tt = document.getElementById("learnTimingCorrection");
@@ -1234,8 +1234,8 @@
     };
     var trb = document.getElementById("learnTimingRollback");
     if (trb) trb.onclick = function () {
-      if (!rollbackTiming() && typeof toast === "function")
-        toast("No timing correction to roll back");
+      if (!rollbackTiming() && window.__lpToast)
+        window.__lpToast("No timing correction to roll back");
     };
     var tg = document.getElementById("learnEventSignal");
     if (tg) tg.onchange = function () {

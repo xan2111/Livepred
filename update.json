@@ -1,18 +1,18 @@
 {
   "app": "Livepred",
   "package": "app.livepred",
-  "versionName": "4.1",
-  "versionCode": 32,
-  "webCache": "20261224b",
+  "versionName": "4.2",
+  "versionCode": 33,
+  "webCache": "20261224c",
   "apkUrl": "https://livepred.gokublueslayerio.workers.dev/livepred-android-debug.apk",
-  "sha256": "4cae59c853c22f2c3cd5543c48129d8cbb9e4b1ebea47591f124b21c95ceed0f",
+  "sha256": "f81df99ab15dd65dce4b64060ecead1a6ba414f412066c59ec6b24f09310e8f2",
   "sizeBytes": 4434113,
   "minAndroidSdk": 23,
   "mandatory": false,
-  "publishedAt": "2026-12-24T05:34:20.817718Z",
+  "publishedAt": "2026-12-24T06:07:19.795447Z",
   "changelog": [
-    "Historical Seed Pack bundled: 35,077 settled KXBTC15M windows (Dec 2025-Dec 2026) compact columnar asset; Settings > Historical windows > Import seed pack (bundled), partial kalshi-history rows, dedupe/merge never overwrites recorded, storage estimate, Delete seed history, standalone seed file import; candlestick backfill spoon-feeds quote paths by range; anti-leakage gates/holdout unchanged",
-    "Dynamic GUI scale-to-fit: Settings Layout GUI scale Auto/Compact/Comfortable/Large + Fit to screen toggle; container-query modules/scanner stack in split/narrow columns, CLONE MATCH below, labels truncate, touch targets min 40px, aspect-aware ultrawide/tall layouts, no horizontal overflow",
-    "LP_BUILD version stamp corrected to v77/4.1"
+    "v78 safety audit: kdemo production route removed (410), rejected mirror orders clear live flag, partial fills/cap trims correct paper bet, SIMULATED/stale/paper-only never mirror, imports cannot enable real money, empty caps preserve prior",
+    "Regrade early Coinbase grades on Kalshi result, hist-candle retry, wallet quarantine + multi-tab merge, import bet sanitization/CSV safety, bg trader expiry + Kalshi strike/settle-avg grading, toast/PAT/settings-search fixes, docs truthful",
+    "WORKER DEPLOY REQUIRED for kdemo 410/cap trim/bg fixes"
   ]
 }

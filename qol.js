@@ -8,6 +8,11 @@ try{Object.assign(P,JSON.parse(localStorage.getItem(KEY)||"{}"));}catch(e){}
 const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(P));}catch(e){}};
 const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
 const esc=s=>String(s||"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+// v78: settings search (first IIFE) reaches app ST/saveST via the bridge,
+// so restoring pre-search layout actually persists.
+const ST=new Proxy({},{get:(_,k)=>{const a=window.__lpAppState||{};return a.ST?a.ST[k]:undefined;},
+  set:(_,k,v)=>{const a=window.__lpAppState||{};if(a.ST)a.ST[k]=v;return true;}});
+const saveST=()=>{const a=window.__lpAppState||{};if(a.saveST)a.saveST();};
 
 /* lp-pure:start — pure logic, extracted verbatim by synthetic tests */
 // Settings search plan. Input tree nodes: {title, text, always, children[]}

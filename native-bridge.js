@@ -31,7 +31,7 @@
    - Recorder foreground-service toggle + tick merge on resume. */
 (function () {
   "use strict";
-  var VERSION = "4.1";
+  var VERSION = "4.2";
   var BOOT_AT = Date.now();
   var WORKER_BASE = "https://livepred.gokublueslayerio.workers.dev";
   var KALSHI_BASE = "https://external-api.kalshi.com/trade-api/v2";
@@ -469,7 +469,7 @@
       state.freshRestore = {added: added, total: total, ai: aiCount || 0,
         at: Date.now(), msg: msg};
       try { localStorage.setItem("lp_fresh_restore", JSON.stringify(state.freshRestore)); } catch (e) {}
-      if (typeof toast === "function") toast(msg);
+      if (window.__lpToast) window.__lpToast(msg);
       if (document.body && !document.querySelector("#lpFreshRestore")) {
         var bar = el("div", null, "");
         bar.id = "lpFreshRestore";
@@ -485,8 +485,8 @@
           var f = document.querySelector("#lpUpdFile, #lpImportFile") ||
             document.querySelector('input[type="file"][accept*="json"]');
           if (f) f.click();
-          else if (typeof toast === "function")
-            toast("Settings > App updates & files > Import Livepred file");
+          else if (window.__lpToast)
+            window.__lpToast("Settings > App updates & files > Import Livepred file");
         });
         var ok = el("button", "btn-sec", "Got it");
         ok.addEventListener("click", function () { bar.remove(); });
@@ -557,8 +557,8 @@
       updateWindowsLine();
       if (out.added > 0 && localBefore === 0)
         freshRestorePrompt(out.added, localBefore + out.added, aiCount);
-      else if (out.added > 0 && typeof toast === "function")
-        toast("Restored " + out.added + " saved windows from device file");
+      else if (out.added > 0 && window.__lpToast)
+        window.__lpToast("Restored " + out.added + " saved windows from device file");
       scheduleWindowsSave(1000); // persist the merged union back to device
       return out;
     }).catch(function () {
@@ -632,7 +632,7 @@
       if (manual) {
         var msg = "Windows synced: +" + state.windowsSync.added + " added, " +
           state.windowsSync.updated + " updated, " + state.windowsSync.total + " total";
-        try { if (typeof toast === "function") toast(msg); } catch (e) {}
+        try { if (window.__lpToast) window.__lpToast(msg); } catch (e) {}
         var el = document.querySelector("#lpNativeWindowsStatus");
         if (el) el.textContent = msg + " · " + windowsStatusText();
       }

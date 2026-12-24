@@ -1,6 +1,6 @@
 (() => {
 "use strict";
-const LP_BUILD = {web: "v77", cache: "20261224b", android: "4.1", versionCode: 32};
+const LP_BUILD = {web: "v78", cache: "20261224c", android: "4.2", versionCode: 33};
 // v74 boot log: every init step timestamped; watchdog banner if boot stalls.
 window.__lpBootLog = [];
 window.__lpBoot = function (step, err) {
@@ -1822,6 +1822,75 @@ function lpDynCandleGrade(snap, actualByMinute) {
 // any size, scalp goal checked against bid with zero friction. Real book:
 // you buy the ask, you sell the bid, spread+fees+slippage eat thin scalps.
 function lpFeeFor(n, c) { const p = c / 100; return Math.ceil(0.07 * n * p * (1 - p) * 100 - 1e-9) / 100; }
+/* lp-safety-pure:start — v78 real-money/data safety, extracted by tests */
+// A bet may mirror to REAL money only if it was priced off a fresh Kalshi
+// quote and is not simulated/paper-only. Fail closed on anything else.
+function lpMirrorGuard(q) {
+  if (!q) return {ok: false, reason: "no bet"};
+  if (q.paperOnly || q.alwaysPaper) return {ok: false, reason: "paper-only bet — never mirrored"};
+  if (q.simulated) return {ok: false, reason: "SIMULATED fill (stale/model quote) — never mirrored to real money"};
+  if (!q.ticker) return {ok: false, reason: "no Kalshi ticker — paper only, nothing sent"};
+  if (q.kalshiFresh === false || q.quoteSource !== "kalshi")
+    return {ok: false, reason: "quote was not fresh Kalshi at entry — never mirrored"};
+  if (!(q.n >= 1) || !(q.c >= 1 && q.c <= 99)) return {ok: false, reason: "bad count/price — nothing sent"};
+  return {ok: true};
+}
+// Correct a paper bet to the actually-filled contract count (partial fill
+// or cap trim). Returns dollars to refund to the paper balance.
+function lpApplyFilled(q, filled) {
+  filled = Math.floor(+filled);
+  if (!q || !(filled >= 0) || filled >= q.n) return 0;
+  const oldCost = +q.cost || 0, oldFee = +q.fee || 0;
+  q.n = filled;
+  q.cost = +(filled * q.c / 100).toFixed(2);
+  q.fee = q.feeOn === false ? 0 : lpFeeFor(filled, q.c);
+  q.feeTotal = q.fee;
+  q.partialFill = true;
+  return +((oldCost + oldFee) - (q.cost + q.fee)).toFixed(2);
+}
+// Imported bets: coerce numerics, drop unusable rows. CSV export assumes
+// cost/fee numbers; a string cost used to crash it.
+function lpSanitizeBet(q) {
+  if (!q || typeof q !== "object") return null;
+  const num = (v, d) => Number.isFinite(+v) ? +v : d;
+  if (!Number.isFinite(+q.t) || (q.side !== "UP" && q.side !== "DOWN")) return null;
+  const n = Math.floor(num(q.n, 0));
+  if (!(n >= 0 && n <= 1000000)) return null;
+  q.n = n; q.t = +q.t;
+  q.c = Math.max(0, Math.min(100, num(q.c, 0)));
+  q.cost = Math.max(0, num(q.cost, n * q.c / 100));
+  q.fee = Math.max(0, num(q.fee, 0));
+  if (q.pnl != null) q.pnl = num(q.pnl, 0);
+  if (q.strike != null) q.strike = num(q.strike, null);
+  if (q.final != null) q.final = num(q.final, null);
+  if (!["open","won","lost","sold","void"].includes(q.status)) q.status = "void";
+  // Imported bets never arrive marked live/real.
+  delete q.live; delete q.kdemo;
+  return q;
+}
+// Multi-tab wallet merge: union bets by id per wallet (newer status wins:
+// settled beats open), balance from the side with more bets / later stamp.
+function lpMergeWallets(mine, theirs) {
+  if (!theirs || !Array.isArray(theirs.list)) return mine;
+  const rank = (q) => q.status === "open" ? 0 : 1;
+  for (const tw of theirs.list) {
+    const mw = mine.list.find(w => w.id === tw.id);
+    if (!mw) { mine.list.push(tw); continue; }
+    const byId = new Map((mw.data.pos || []).map(q => [q.id, q]));
+    for (const q of (tw.data.pos || [])) {
+      const cur = byId.get(q.id);
+      if (!cur || rank(q) > rank(cur)) byId.set(q.id, q);
+    }
+    mw.data.pos = [...byId.values()].sort((a, b) => a.id - b.id);
+    mw.data.nid = Math.max(mw.data.nid || 1, tw.data.nid || 1,
+      mw.data.pos.reduce((m, q) => Math.max(m, q.id + 1), 1));
+    if ((tw.data.pos || []).length > (mw.data.pos || []).length)
+      mw.data.balance = tw.data.balance;
+  }
+  return mine;
+}
+/* lp-safety-pure:end */
+
 function lpSlipC(slipC, left) {
   const base = Math.max(0, Math.min(5, +slipC || 0));
   return base + (left != null && left < 120 ? 1 : 0); // late window: thinner book
@@ -2404,8 +2473,9 @@ function loadLegacy() {
   return {balance: START, pos: [], nid: 1};
 }
 function loadWallets() {
+  const rawW = localStorage.getItem(WKEY);
   try {
-    const w = JSON.parse(localStorage.getItem(WKEY));
+    const w = JSON.parse(rawW);
     if (w && Array.isArray(w.list) && w.list.length && w.activeId) {
       if (!w.schemaVersion || w.schemaVersion < SCHEMA_VERSION) {
         w.schemaVersion = SCHEMA_VERSION;
@@ -2414,7 +2484,11 @@ function loadWallets() {
       }
       return w;
     }
-  } catch (e) {}
+  } catch (e) {
+    // v78: damaged wallet save is quarantined, never silently overwritten.
+    if (rawW) { try { localStorage.setItem(WKEY + "_damaged_" + Date.now(), rawW); } catch (_) {}
+      setTimeout(() => { try { toast("Saved wallets were damaged — original kept in quarantine backup, rebuilt from legacy copy. Export a backup."); } catch (_) {} }, 1500); }
+  }
   const legacy = loadLegacy();
   const initial = {
     schemaVersion: SCHEMA_VERSION,
@@ -2442,11 +2516,31 @@ const save = () => {
   activeWallet.data = A;
   W.schemaVersion = SCHEMA_VERSION;
   try {
+    // v78 multi-tab: merge whatever another tab saved before overwriting,
+    // so two open tabs cannot erase each other's bets.
+    try { const other = JSON.parse(localStorage.getItem(WKEY));
+      if (other && other._tab && other._tab !== window.__lpTabId) {
+        const keepActive = activeWallet.id;
+        lpMergeWallets(W, other);
+        activeWallet = W.list.find(x => x.id === keepActive) || W.list[0];
+        A = activeWallet.data;
+      } } catch (_) {}
+    W._tab = window.__lpTabId = window.__lpTabId || Math.random().toString(36).slice(2);
     localStorage.setItem(WKEY, JSON.stringify(W));
     if (activeWallet.id === "main") localStorage.setItem(KEY, JSON.stringify(A));
   } catch (e) { warnStorage(e); }
 };
 
+window.addEventListener("storage", (e) => {
+  if (e.key !== WKEY || !e.newValue) return;
+  try { const other = JSON.parse(e.newValue);
+    if (other && other._tab !== window.__lpTabId) {
+      const keepActive = activeWallet.id;
+      lpMergeWallets(W, other);
+      activeWallet = W.list.find(x => x.id === keepActive) || W.list[0];
+      A = activeWallet.data; dirty = true;
+    } } catch (_) {}
+});
 // Local single-user profile & webhook preferences
 const loadProfile = () => {
   const def = {name: "Solo Trader", webhookUrl: "", webhookOn: false, aiEndpoint: "", aiModel: "gpt-4o-mini", aiApiKey: "", aiOn: false, aiAutoPoll: false};
@@ -2854,6 +2948,9 @@ async function loadHistCandle(close) {
     } catch (e) { return false; }
   })();
   HIST.set(close, run);
+  // v78: a failed history fetch must not be cached forever — clear it so
+  // the next settle pass retries instead of voiding the bet.
+  run.then((ok) => { if (!ok && HIST.get(close) === run) HIST.delete(close); });
   return run;
 }
 async function loadCandles() {
@@ -4151,7 +4248,7 @@ function roll(now) {
   const hadWindow = S.close !== null;
   if (hadWindow && S.price != null) { scoreWindowPrediction(S.open); ghostScore(); }
   if (hadWindow && S.price != null) histSave({close: S.close, open: S.open, strike: S.strike, end: S.price, up: S.price >= S.strike ? 1 : 0, sigma: S.sigma, strikeSrc: S.strikeSrc, path: pathOf(S.open), snap: V.snap && V.snap.close === S.close ? V.snap : null, quote_up: (S.kq && S.kq.yesAsk > 0 ? S.kq.yesAsk / 100 : null), events: geWindowEvents(S.open, S.close, S.strike, S.price), eventsV: 1,
-    swap: (() => { const pf = PRED_HIST.find(x => x.for === S.open); return pf && pf.res && pf.res.swap ? pf.res.swap : null; })(), swapV: 1, dyn: dynWindowRecord(S.open, S.price), dynV: 1, ud: UD_CANDS.filter(c => +c.window === +S.close), udV: 1, settle: settleWindowRecord(S.close), settleV: 1, ctx: ctxWindowRecord(S.close), ctxV: 1, dna: dnaWindowRecord(S.close), dnaV: 1, flags: JSON.stringify({pat: (typeof PAT !== 'undefined' && PAT && PAT.list ? PAT.list.slice(0,6).map(x => x.name || x.id || String(x)) : []), whale: (typeof WH !== 'undefined' && WH ? (WH.lean || null) : null)})});
+    swap: (() => { const pf = PRED_HIST.find(x => x.for === S.open); return pf && pf.res && pf.res.swap ? pf.res.swap : null; })(), swapV: 1, dyn: dynWindowRecord(S.open, S.price), dynV: 1, ud: UD_CANDS.filter(c => +c.window === +S.close), udV: 1, settle: settleWindowRecord(S.close), settleV: 1, ctx: ctxWindowRecord(S.close), ctxV: 1, dna: dnaWindowRecord(S.close), dnaV: 1, flags: JSON.stringify({pat: (typeof PS !== 'undefined' && PS.res && PS.res.rows ? PS.res.rows.filter(x => x.dir).slice(0,6).map(x => x.name || x.id || String(x)) : []), whale: (typeof WH !== 'undefined' && WH ? (WH.lean || null) : null)})});
   S.open = o; S.close = c; S.strike = strike; S.strikeSrc = src;
   setTimeout(refreshWindowPrediction, 500);
   if (hadWindow) setTimeout(loadCandles, 4000);
@@ -7606,19 +7703,38 @@ function settle(now) {
   for (const q of A.pos.slice()) {
     if (q.close == null || now < q.close + 2) continue;
     const open = q.status === "open";
+    // v78: bets graded early from Coinbase get regraded once Kalshi's
+    // official result arrives (within 2h), balance/P&L corrected.
+    if (!open && q.ticker && !q.kres && q.src && q.src !== "kalshi" &&
+        (q.status === "won" || q.status === "lost") && now - q.close < 7200) {
+      if (!q._kt || now - q._kt > 6) { q._kt = now; kalshiResult(q); }
+      if (q.kres) {
+        const win2 = (q.kres === "yes") === (q.side === "UP");
+        const wasWin = q.status === "won";
+        if (win2 !== wasWin) {
+          A.balance += (win2 ? q.n : 0) - (wasWin ? q.n : 0);
+          q.status = win2 ? "won" : "lost";
+          q.pnl = (win2 ? q.n : 0) - q.cost - q.fee;
+          toast("Bet #" + q.id + " regraded by Kalshi result: " + q.status + " " + sgn$(q.pnl));
+        }
+        q.src = "kalshi"; save(); dirty = true;
+      }
+      continue;
+    }
     if (!open && !(q.status === "sold" && q.out == null)) continue;
     if (q.ticker && !q.kres && (!q._kt || now - q._kt > 6)) { q._kt = now; kalshiResult(q); }
     const staleHist = q._histReq && !q._histDone && now - (q._histAt || 0) > 30;
     if (open && now > q.close + 60 && (!q._histReq || staleHist)) {
       q._histReq = true; q._histAt = now;
-      loadHistCandle(q.close).then((ok) => { q._histDone = true; q._histOk = !!ok; dirty = true; });
+      q._histTries = (q._histTries || 0) + 1;
+      loadHistCandle(q.close).then((ok) => { q._histDone = true; q._histOk = !!ok; if (!ok) { q._histReq = false; q._histDone = false; } dirty = true; });
     }
     const fin = finalPx(q.close);
     let win = null, src = "";
     if (q.kres) { win = (q.kres === "yes") === (q.side === "UP"); src = "kalshi"; }
     else if (fin && q.strike != null && (!q.ticker || now > q.close + 90)) { win = (fin.px >= q.strike) === (q.side === "UP"); src = fin.src; }
     if (win == null) {
-      if (open && now > q.close + 1800 && q._histDone) voidBet(q);
+      if (open && now > q.close + 1800 && q._histDone && (q._histTries || 0) >= 3) voidBet(q);
       continue;
     }
     if (open) done(q, win, fin ? fin.px : null, src);
@@ -7754,10 +7870,26 @@ async function knRefresh() {
 window.__lpKnRefresh = knRefresh;
 async function kalshiMirror(q) {
   if (!ST.kDemo) return;
-  if (!q.ticker) return toast("Paper only: no fresh Kalshi quote, nothing sent");
+  const guard = lpMirrorGuard(q);
+  if (!guard.ok) return toast("Paper only: " + guard.reason);
   if (!window.__lpIsLeader()) return toast("Kalshi LIVE blocked: another Livepred tab is the leader");
-  // Native direct route (device key): same gates, kill checked locally
-  // fail-closed, caps re-enforced in native plugin. No Worker/token needed.
+  const applyResult = (j) => {
+    q.kdemo = j.order_id || "sent";
+    if (!j.filled) { q.live = false; undo(q.id); return toast("Kalshi LIVE: not filled, bet removed"); }
+    if (j.filled < q.n) {
+      const refund = lpApplyFilled(q, j.filled);
+      A.balance += refund;
+      toast("Kalshi LIVE: only " + j.filled + " filled" +
+        (j.trimmed ? " (trimmed to cap)" : "") + " — paper bet corrected, " + fmt$(refund) + " refunded");
+    }
+    save(); dirty = true;
+  };
+  const applyReject = (msg) => {
+    // v78: rejected/failed orders clear the live flag so the paper bet
+    // can be sold/undone again instead of being stuck "real".
+    q.live = false; q.kdemo = "failed"; save(); dirty = true;
+    toast("Kalshi LIVE rejected: " + msg + " — paper bet kept, not real");
+  };
   const kn = await knRefresh();
   if (kn && kn.configured) {
     if (kn.killed) return toast("Blocked: kill switch is on");
@@ -7766,20 +7898,11 @@ async function kalshiMirror(q) {
       const j = await window.__lpKalshi.order({ticker: q.ticker,
         side: q.side === "UP" ? "yes" : "no", count: q.n, price: q.c,
         ref: q.id + "-" + Math.floor(q.t)});
-      q.kdemo = j.order_id || "sent";
-      if (!j.filled) { q.live = false; undo(q.id); return toast("Kalshi LIVE: not filled, bet removed"); }
-      if (j.filled < q.n) toast("Kalshi LIVE: only " + j.filled + " of " + q.n + " filled. Check Kalshi.");
-      save();
-    } catch (e) {
-      q.kdemo = "failed"; save();
-      toast("Kalshi LIVE: " + ((e && e.message) || "direct order failed"));
-    }
+      applyResult(j);
+    } catch (e) { applyReject((e && e.message) || "direct order failed"); }
     return;
   }
   const tk = (localStorage.getItem("btc15_rec_token") || "").trim(); if (!tk) return toast("Kalshi LIVE: set your recorder token first");
-  // Kill-switch check against the real endpoint with auth (the old /api/status call
-  // had no token and no killed field, so it never actually checked). Cached 15s to
-  // coalesce bursts; unknown status blocks the order (fail closed).
   try {
     if (!window.__lpKillCache || Date.now() - window.__lpKillCache.at > 15000) {
       const r = await fetch("/api/klive/status", {headers: {Authorization: "Bearer " + tk}});
@@ -7790,10 +7913,11 @@ async function kalshiMirror(q) {
   } catch(e) { return toast("Kalshi LIVE blocked: couldn't verify kill switch — nothing sent"); }
   q.live = true; save();
   fetch("/api/klive/order", {method: "POST", headers: {Authorization: "Bearer " + tk, "Content-Type": "application/json"}, body: JSON.stringify({ticker: q.ticker, side: q.side === "UP" ? "yes" : "no", count: q.n, price: q.c, ref: q.id + "-" + Math.floor(q.t)})})
-    .then((r) => r.json().then((j) => ({ok: r.ok, j}))).then(({ok, j}) => { q.kdemo = ok ? (j.order_id || "sent") : "failed"; if (!ok) toast("Kalshi LIVE: " + (j.error || "order failed"));
-      else if (!j.filled) { q.live = false; undo(q.id); return toast("Kalshi LIVE: not filled, bet removed"); }
-      else if (j.filled < q.n) toast("Kalshi LIVE: only " + j.filled + " of " + q.n + " filled. Check Kalshi."); save(); })
-    .catch(() => toast("Kalshi LIVE: could not reach the worker"));
+    .then((r) => r.json().then((j) => ({ok: r.ok, j}))).then(({ok, j}) => {
+      if (!ok) return applyReject(j.error || "order failed");
+      applyResult(j);
+    })
+    .catch(() => applyReject("could not reach the worker (order may not have sent — check Kalshi before re-betting)"));
 }
 function bet(side, opts) {
   if (opts && opts.auto && !window.__lpIsLeader()) return;
@@ -8987,7 +9111,7 @@ function csvCell(v) {
 }
 function exportCsv() {
   const rows = [["id", "time", "side", "contracts", "entry_cents", "cost", "fee", "status", "sold_cents", "pnl", "target", "final", "auto", "left_at_entry", "kalshi_fresh", "whale_dir", "note", "tags"]];
-  for (const q of A.pos) rows.push([q.id, new Date(q.t * 1000).toISOString(), q.side, q.n, q.c, q.cost.toFixed(2), q.fee.toFixed(2), q.status, q.sold != null ? q.sold : "", q.pnl != null ? q.pnl.toFixed(2) : "", q.strike != null ? q.strike.toFixed(2) : "", q.final != null ? q.final.toFixed(2) : "", q.auto ? 1 : 0, q.leftAtEntry != null ? q.leftAtEntry : "", q.kalshiFresh != null ? (q.kalshiFresh ? 1 : 0) : "", q.whaleDir || "", q.note || "", q.tags || ""]);
+  for (const q of A.pos) rows.push([q.id, new Date(q.t * 1000).toISOString(), q.side, q.n, q.c, (+q.cost||0).toFixed(2), (+q.fee||0).toFixed(2), q.status, q.sold != null ? q.sold : "", q.pnl != null ? (+q.pnl||0).toFixed(2) : "", q.strike != null ? (+q.strike||0).toFixed(2) : "", q.final != null ? (+q.final||0).toFixed(2) : "", q.auto ? 1 : 0, q.leftAtEntry != null ? q.leftAtEntry : "", q.kalshiFresh != null ? (q.kalshiFresh ? 1 : 0) : "", q.whaleDir || "", q.note || "", q.tags || ""]);
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([rows.map((r) => r.map(csvCell).join(",")).join("\n")], {type: "text/csv"})); a.download = "btc15-" + activeWallet.id + "-trades.csv"; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000); toast("Exported " + A.pos.length + " trades");
 }
@@ -9037,6 +9161,9 @@ window.__lpImportSettingsObject = function (data) {
   const plan = lpSettingsImportPlan(data, ST);
   if (!plan.n) return {ok: false, n: 0,
     error: "No recognized settings in that file. Expected a Livepred settings file (kind: settings) or a workspace backup with wallets."};
+  // v78: imports can never enable real money. kDemo in a file is ignored;
+  // mirror stays as-is (off unless user armed it in-app with confirmation).
+  if (plan.settings) delete plan.settings.kDemo;
   Object.assign(ST, plan.settings);
   // v68 hardening: a key present in an imported file is a deliberate choice,
   // including false. Mark explicit so reload migrations cannot flip it back
@@ -9069,14 +9196,14 @@ window.__lpImportWorkspaceObject = function (data) {
   const validActive = validWallets && data.wallets.list.some(w => w.id === data.wallets.activeId);
   if (!validActive) return {ok: false, error: "Workspace backup found, but wallet structure/values failed validation — nothing changed."};
   const nextW = JSON.parse(JSON.stringify(data.wallets));
-  nextW.list.forEach(w => { w.data.balance = clamp(+w.data.balance, 0, 100000000); w.data.nid = Math.max(1, parseInt(w.data.nid,10)||1); w.data.pos = w.data.pos.filter(q => q && Number.isFinite(+q.t) && (q.side === "UP" || q.side === "DOWN") && Number.isFinite(+q.n) && +q.n >= 0 && +q.n <= 1000000); });
+  nextW.list.forEach(w => { w.data.balance = clamp(+w.data.balance, 0, 100000000); w.data.nid = Math.max(1, parseInt(w.data.nid,10)||1); w.data.pos = w.data.pos.map(lpSanitizeBet).filter(Boolean).slice(0, 10000); });
   W = nextW; W.schemaVersion = SCHEMA_VERSION; activeWallet = W.list.find(x => x.id === W.activeId); A = activeWallet.data;
   let hadKey = false;
   if (data.profile && typeof data.profile === "object") {
     const pf = Object.assign({}, data.profile);
     if (pf.aiApiKey) hadKey = true; // never import keys from a file
     PROF = Object.assign(PROF, {name:String(pf.name||PROF.name).slice(0,80)}); saveProf(); }
-  if (data.settings && typeof data.settings === "object" && !Array.isArray(data.settings)) { const safeSettings = {}; Object.keys(data.settings).slice(0,300).forEach(k => { if (!k.startsWith("_") && !/api[_-]?key|secret|token|password|private[_-]?key/i.test(k) && Object.prototype.hasOwnProperty.call(ST, k) && typeof data.settings[k] === typeof ST[k]) safeSettings[k] = data.settings[k]; }); Object.assign(ST, safeSettings); [["localModel","localModelExplicit"],["localModelOverlay","localModelOverlayExplicit"],["aiBlendPath","aiBlendPathExplicit"],["alwaysPaperTrade","alwaysPaperExplicit"],["cloudRecSync","cloudRecSyncExplicit"]].forEach(([k,m])=>{ if (Object.prototype.hasOwnProperty.call(safeSettings,k)) ST[m]=true; else if (!ST[m] && k!=="alwaysPaperTrade" && k!=="cloudRecSync") ST[k]=true; }); saveST(); applySettings(); }
+  if (data.settings && typeof data.settings === "object" && !Array.isArray(data.settings)) { const safeSettings = {}; Object.keys(data.settings).slice(0,300).forEach(k => { if (k !== "kDemo" && !k.startsWith("_") && !/api[_-]?key|secret|token|password|private[_-]?key/i.test(k) && Object.prototype.hasOwnProperty.call(ST, k) && typeof data.settings[k] === typeof ST[k]) safeSettings[k] = data.settings[k]; }); Object.assign(ST, safeSettings); [["localModel","localModelExplicit"],["localModelOverlay","localModelOverlayExplicit"],["aiBlendPath","aiBlendPathExplicit"],["alwaysPaperTrade","alwaysPaperExplicit"],["cloudRecSync","cloudRecSyncExplicit"]].forEach(([k,m])=>{ if (Object.prototype.hasOwnProperty.call(safeSettings,k)) ST[m]=true; else if (!ST[m] && k!=="alwaysPaperTrade" && k!=="cloudRecSync") ST[k]=true; }); saveST(); applySettings(); }
   $("#fee").checked = A.fee !== false;
   if (Array.isArray(data.aiMemory)) { try { window.__lpAiMemoryImport(data.aiMemory); } catch (e) {} }
   if (Array.isArray(data.localModel) && window.__lpLocalModel) { try { window.__lpLocalModel.importData(data.localModel); } catch (e) {} }
@@ -12481,7 +12608,7 @@ setInterval(() => { const now = nowS(); const candleAge = now - lastCandleFetch;
   kb.onclick = async () => { try { await api("kill", {method: "POST", body: JSON.stringify({on: !killed})}); check(); } catch (e) { st.textContent = e.message; } };
   const importToDevice=async(stat)=>{
     const x=await window.__lpKalshi.importKey($("#kKeyId").value.trim(), $("#kPriv").value.trim(),
-      {maxCount:+$("#kMaxCount").value, maxMarket:+$("#kMaxMarket").value, maxDay:+$("#kMaxDay").value});
+      {maxCount:+$("#kMaxCount").value||undefined, maxMarket:+$("#kMaxMarket").value||undefined, maxDay:+$("#kMaxDay").value||undefined});
     ST.kDemo=false; cb.checked=false; $("#kMirror").checked=false; saveST();
     $("#kPriv").value=""; await knRefresh(); paintStatus();
     stat.textContent="Saved to secure device storage · key "+(x.keyIdHint||"")+" · caps "+x.maxCount+"/"+x.maxMarket+"/$"+x.maxDay+" · safety reset: mirror OFF, kill switch ON — tap Check connection, verify balance shows, then arm REAL deliberately";
@@ -12498,7 +12625,7 @@ setInterval(() => { const now = nowS(); const candleAge = now - lastCandleFetch;
       await importToDevice(stat); return;
     }
     if($("#kMirror").checked && !confirm("Enable Kalshi LIVE mirror? Paper bets will also place REAL-money orders, subject to caps and kill switch."))return;
-    const body={keyId:$("#kKeyId").value.trim(),privateKey:$("#kPriv").value.trim(),maxCount:+$("#kMaxCount").value,maxMarket:+$("#kMaxMarket").value,maxDay:+$("#kMaxDay").value};
+    const body={keyId:$("#kKeyId").value.trim(),privateKey:$("#kPriv").value.trim(),maxCount:+$("#kMaxCount").value||undefined,maxMarket:+$("#kMaxMarket").value||undefined,maxDay:+$("#kMaxDay").value||undefined};
     const x=await api("config",{method:"POST",body:JSON.stringify(body)});
     ST.kDemo=false; cb.checked=false; $("#kMirror").checked=false; saveST();
     $("#kPriv").value=""; stat.textContent="Saved · key "+(x.keyConfigured?"configured":"not set (use Worker secrets)")+" · caps "+x.maxCount+"/"+x.maxMarket+"/$"+x.maxDay+" · safety reset: mirror OFF, kill switch ON — verify balance shows, then use REAL toggle deliberately"; check();
