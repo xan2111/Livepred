@@ -31,7 +31,7 @@
    - Recorder foreground-service toggle + tick merge on resume. */
 (function () {
   "use strict";
-  var VERSION = "6.1";
+  var VERSION = "6.1.3";
   var BOOT_AT = Date.now();
   var WORKER_BASE = "https://livepred.gokublueslayerio.workers.dev";
   var KALSHI_BASE = "https://external-api.kalshi.com/trade-api/v2";
@@ -1186,6 +1186,10 @@
       window.__lpHealthData()) || {}; } catch (e) {
       lines.push("", "Health assembly ERROR: " + ((e && e.message) || e));
     }
+    try { lines.push("", (typeof window.__lpSelfCheckText === "function" ?
+      window.__lpSelfCheckText() :
+      "SELF-CHECK v" + VERSION + " — FAIL: self-check function missing (app.js not loaded/stale)")); }
+    catch (e) { lines.push("", "SELF-CHECK v" + VERSION + " — FAIL crashed: " + ((e && e.message) || e)); }
     lines.push("", "Boot / sections / restore / feed",
       "- Boot log: " + (window.__lpBootLog || []).map(function (x) {
         return x.step + (x.err ? " ERROR " + x.err : ""); }).join(" | "),

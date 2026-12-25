@@ -1,0 +1,25 @@
+const fs=require("fs"),path=require("path");const root=path.join(__dirname,"..");
+let pass=0,fail=0;const ok=(n,c,d="")=>{c?pass++:fail++;console.log((c?"PASS ":"FAIL ")+n+" "+d)};
+const app=fs.readFileSync(path.join(root,"app.js"),"utf8");
+const nat=fs.readFileSync(path.join(root,"native-bridge.js"),"utf8");
+const html=fs.readFileSync(path.join(root,"index.html"),"utf8");
+const css=fs.readFileSync(path.join(root,"styles.css"),"utf8");
+ok("version 6.1.3/52/v97/cache d",app.includes('android: "6.1.3", versionCode: 52')&&app.includes('web: "v97", cache: "20261225d"')&&html.includes("app.js?v=20261225d")&&!html.includes("20261225c"));
+ok("native VERSION exact 6.1.3 (report header)",nat.includes('var VERSION = "6.1.3";'));
+ok("nearPx defined on own line (6.1.2 blank-graph root cause)",/^\s*const nearPx =/m.test(app)&&!/flatten price const nearPx/.test(app));
+// execute axis snippet exactly as in drawChartFull
+let lo=50100,hi=50300;const S={price:50200};
+const nearPx=new Function("lo","hi","S",app.slice(app.indexOf("const axisCap"),app.indexOf("if (OVERLAY && ST.showPred",app.indexOf("const axisCap")))+";return nearPx;")(lo,hi,S);
+ok("nearPx executes",nearPx(50250)===true&&nearPx(60000)===false);
+ok("draw fallback never blank + records failure",app.includes("__lpChartDraw={at:Date.now(),ok:false")&&app.includes("Chart fallback"));
+ok("draw success recorded",app.includes("__lpChartDraw={at:Date.now(),ok:true"));
+ok("self-check FAILs blank graph (pixels+draw)",app.includes('add("graph-pixels", _px>40?"PASS":"FAIL"')&&app.includes('add("graph-draw", _dr&&_dr.ok?"PASS":"FAIL"'));
+ok("self-check header tiles",app.includes('add("header-tiles"'));
+ok("native Copy bug report includes SELF-CHECK (user export path)",nat.includes("__lpSelfCheckText")&&nat.includes("SELF-CHECK v"));
+ok("app exposes self-check text",app.includes("window.__lpSelfCheckText=lpSelfCheckText"));
+ok("topbar/PERF sticky, header in flow",css.includes(".topbar{position:sticky!important"));
+ok("BUY in-flow not fixed overlay",css.includes("#view-trade.active .trade-actions{position:static!important"));
+ok("right modules sole scroller, left static",css.includes("#view-trade #sidePanel{position:sticky")&&css.includes("overflow-y:auto!important")&&css.includes(".col:first-child{position:static!important"));
+ok("tabbed slides reverted",css.includes("#gfTabs{display:none!important}")&&app.includes('card.classList.toggle("gf-hidden", false)'));
+ok("self-check scroll containers",app.includes('add("scroll-containers"'));
+console.log(`\n${pass} PASS ${fail} FAIL`);process.exit(fail?1:0);

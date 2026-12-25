@@ -1,6 +1,6 @@
 (() => {
 "use strict";
-const LP_BUILD = {web: "v96", cache: "20261225c", android: "6.1.2", versionCode: 51, split: (window.LP_SPLIT && window.LP_SPLIT.runtime) || "web-lite"};
+const LP_BUILD = {web: "v97", cache: "20261225d", android: "6.1.3", versionCode: 52, split: (window.LP_SPLIT && window.LP_SPLIT.runtime) || "web-lite"};
 // v74 boot log: every init step timestamped; watchdog banner if boot stalls.
 window.__lpBootLog = [];
 window.__lpBoot = function (step, err) {
@@ -9922,8 +9922,7 @@ function applyLayout() {
     if (window.__lpRegisterModule) window.__lpRegisterModule(card);
     const cardSlide = lpGfSlideForCard(card.id);
     card.dataset.gfSlide = cardSlide || "";
-    card.classList.toggle("gf-hidden",
-      mode === "graph" && cardSlide !== slide);
+    card.classList.toggle("gf-hidden", false); // v6.1.3 tabbed slides reverted: all modules, right column scrolls
   });
   const sel = $("#s_layoutMode");
   if (sel && sel.value !== chosen) sel.value = chosen;
@@ -12489,12 +12488,18 @@ function lpSelfCheck() {
     const hitOk = hit && (hit===el || el.contains(hit) || hit.contains(el));
     return {ok:!!hitOk, why: hitOk?"visible+hittable":"blocked by "+(hit?(hit.id||hit.className||hit.tagName):"nothing"), r}; };
   try {
-    add("build", LP_BUILD.android==="6.1.2"?"PASS":"WARN", "Android "+LP_BUILD.android+" web "+LP_BUILD.web+" cache "+LP_BUILD.cache+" origin "+location.origin);
+    add("build", LP_BUILD.android==="6.1.3"?"PASS":"FAIL", "Android "+LP_BUILD.android+" web "+LP_BUILD.web+" cache "+LP_BUILD.cache+" origin "+location.origin);
     const scripts=[...document.scripts].map(s=>s.src).filter(Boolean);
-    add("asset-versions", scripts.every(s=>s.includes("20261225c")||!s.includes("?v="))?"PASS":"FAIL", scripts.map(s=>s.split("/").pop()).join(" "));
+    add("asset-versions", scripts.every(s=>s.includes(LP_BUILD.cache)||!s.includes("?v="))?"PASS":"FAIL", scripts.map(s=>s.split("/").pop()).join(" "));
     add("service-worker", ("serviceWorker" in navigator && window.Capacitor)?"WARN":"PASS", window.Capacitor?"native: SW must be unregistered (killServiceWorker)":"web SW ok");
     const cv=$("#chart"); const cvv=vis(cv);
     add("graph-canvas", cvv.ok?"PASS":"FAIL", cvv.why+" "+(cv?Math.round(cv.clientWidth)+"x"+Math.round(cv.clientHeight):""));
+    const _dr=window.__lpChartDraw||null;
+    add("graph-draw", _dr&&_dr.ok?"PASS":"FAIL", _dr?("last draw "+Math.max(0,Math.round((Date.now()-_dr.at)/1000))+"s ago ok="+_dr.ok+" points="+(_dr.points||0)+(_dr.err?" err="+_dr.err:"")):"no successful chart draw recorded this session");
+    let _px=-1,_pxErr=""; try{ if(cv&&cv.width>8&&cv.height>8){ const _g=cv.getContext("2d"),_d=_g.getImageData(0,0,cv.width,cv.height).data; _px=0; for(let i=0;i<_d.length;i+=64*4){ if(_d[i+3]>0&&(_d[i]+_d[i+1]+_d[i+2])>60)_px++; } } }catch(e){_pxErr=e.message}
+    add("graph-pixels", _px>40?"PASS":"FAIL", _px<0?("canvas unreadable "+_pxErr):("lit sample pixels="+_px+" (blank graph if <=40) canvas="+(cv?cv.width+"x"+cv.height:"none")));
+    const _ht=vis($("#headerTiles")),_pr=vis($("#price"));
+    add("header-tiles", (_ht.ok&&_pr.ok)?"PASS":"FAIL", "tiles="+_ht.why+" price="+_pr.why+(_ht.r?" rect="+Math.round(_ht.r.left)+","+Math.round(_ht.r.top)+" "+Math.round(_ht.r.width)+"x"+Math.round(_ht.r.height):""));
     add("graph-viewport", (V.t1>V.t0 && V.zoom>=0.2)?"PASS":"FAIL", "range="+S.range+" zoom="+V.zoom.toFixed(2)+" pan="+Math.round(V.pan)+"s span="+Math.round(V.t1-V.t0)+"s t0="+fmtT(V.t0)+" t1="+fmtT(V.t1));
     const lg=window.__lpLastGesture;
     add("last-gesture", lg?"PASS":"WARN", lg?JSON.stringify(lg):"no zoom/pan gesture yet this session — pinch graph then re-export");
@@ -12511,6 +12516,10 @@ function lpSelfCheck() {
       const r=el.getBoundingClientRect();
       if (r.width>0 && (r.right>innerWidth+8 || r.left<-8)) over.push((el.id||el.className)+" right="+Math.round(r.right)+" vw="+innerWidth);
     });
+    const _sp=$("#sidePanel"),_lc=document.querySelector("#view-trade .col"),_ta=document.querySelector(".trade-actions");
+    const _cs=el=>el?getComputedStyle(el):{};
+    add("scroll-containers", (_sp&&/auto|scroll/.test(_cs(_sp).overflowY)&&_lc&&!/auto|scroll/.test(_cs(_lc).overflowY)&&_ta&&_cs(_ta).position==="static")?"PASS":"FAIL",
+      "rightModules overflowY="+(_sp?_cs(_sp).overflowY:"missing")+" maxH="+(_sp?_cs(_sp).maxHeight:"")+" left overflowY="+(_lc?_cs(_lc).overflowY:"missing")+" buy position="+(_ta?_cs(_ta).position:"missing")+" tabsHidden="+(!$("#gfTabs")||_cs($("#gfTabs")).display==="none"));
     add("layout-overflow", over.length?"FAIL":"PASS", over.length?over.slice(0,5).join("; "):"no card past viewport edge ("+innerWidth+"x"+innerHeight+" dpr="+(devicePixelRatio||1)+")");
     const _st=$("#status"),_tag=document.querySelector(".brand .tag"),_pc=$("#perfChip");
     const _col=el=>el?getComputedStyle(el).color+" bg="+getComputedStyle(el).backgroundColor:"missing";
@@ -12531,8 +12540,8 @@ function lpSelfCheck() {
   window.__lpSelfCheck=out; return out;
 }
 function lpSelfCheckText(){ const s=lpSelfCheck();
-  return "SELF-CHECK v6.1.2 — "+s.summary+"\n"+s.checks.map(c=>"["+c.status+"] "+c.name+": "+c.detail).join("\n"); }
-window.__lpSelfCheckRun=lpSelfCheck;
+  return "SELF-CHECK v"+LP_BUILD.android+" — "+s.summary+"\n"+s.checks.map(c=>"["+c.status+"] "+c.name+": "+c.detail).join("\n"); }
+window.__lpSelfCheckRun=lpSelfCheck; window.__lpSelfCheckText=lpSelfCheckText;
 setTimeout(()=>{ try{ const s=lpSelfCheck(); console.log("[lp-self-check]",s.summary,s.checks.filter(c=>c.status!=="PASS")); }catch(e){} }, 6000);
 function bugReportText() {
   const now = nowS(), candleN = S.candles.filter((c) => c[0] + 60 <= now).length;
@@ -15096,8 +15105,17 @@ requestAnimationFrame(draw);
   sg.setTransform(staticDpr, 0, 0, staticDpr, 0, 0); sg.clearRect(0, 0, w, h);
   LP_DRAW_MARKS = {start: pn};
   LP_CHART_RENDER_STATIC = true;
-  try { drawChartFull(sg, w, h, perfPlan, pn, frameGap); }
-  finally { LP_CHART_RENDER_STATIC = false; }
+  try { drawChartFull(sg, w, h, perfPlan, pn, frameGap);
+    window.__lpChartDraw={at:Date.now(),ok:true,points:(window.__lpChartStats&&window.__lpChartStats.pointsDrawn)||0};
+  } catch(e){ LP_CHART_RENDER_STATIC=false;
+    window.__lpChartDraw={at:Date.now(),ok:false,err:String(e&&e.message||e)};
+    try{logErr("chart-draw",e)}catch(_e){}
+    // fallback: never blank — price/strike/axis straight on main canvas
+    g.clearRect(0,0,w,h); g.fillStyle="#8593a3"; g.font="13px system-ui";
+    g.fillText("Chart fallback — "+fmt$(S.price)+" vs strike "+fmt$(S.strike),14,28);
+    g.strokeStyle="#ff2a2a"; g.beginPath(); g.moveTo(6,h/2); g.lineTo(w-72,h/2); g.stroke();
+    g.fillStyle="#fff"; g.fillText(fmt$(S.price),w-66,h/2); return;
+  } finally { LP_CHART_RENDER_STATIC = false; }
   LP_CHART_STATIC.key = key; LP_CHART_STATIC.at = pn;
   LP_CHART_STATIC.pan = V.pan; LP_CHART_STATIC.zoom = V.zoom;
   LP_CHART_STATIC.meta = {t0: V.t0, t1: V.t1, yMin, yMax,
@@ -15211,7 +15229,8 @@ function drawChartFull(g, w, h, perfPlan, pn, frameGap) {
   const GH = ghostForecast(now);
   // Forecast wicks only stretch the axis when near live price (stale
   // preserved forecasts far away must not blow out the scale).
-  const axisCap = Math.max((hi-lo)*0.9, S.price*0.0012); // v6.1.2 tighter: band must not flatten price const nearPx = (v) => isFinite(v) && Math.abs(v - (lo+hi)/2) <= axisCap; // v6.1.1 visual only: bands clipped, width disclosed in tiles, forecast unchanged
+  const axisCap = Math.max((hi-lo)*0.9, S.price*0.0012); // v6.1.3: nearPx was swallowed by this comment in 6.1.2 -> ReferenceError -> blank graph
+  const nearPx = (v) => isFinite(v) && Math.abs(v - (lo+hi)/2) <= axisCap; // visual only: bands clipped, forecast unchanged
   if (OVERLAY && ST.showPred !== false && PRED && PRED.candles) for (const c of PRED.candles) if (c.t >= t0 && c.t <= t1) { if (nearPx(c.l)) lo=Math.min(lo,c.l); if (nearPx(c.h)) hi=Math.max(hi,c.h); }
   if (ST.showPred !== false && ST.predHist !== false && S.range <= 15) for (const f of PRED_HIST) if ((!PRED || f.for !== PRED.for) && f.for >= S.open - 900 && !lpForecastStale(f, S.open, S.price)) for (const c of f.candles) if (c.t >= t0 && c.t <= t1) { if (nearPx(c.l)) lo = Math.min(lo, c.l); if (nearPx(c.h)) hi = Math.max(hi, c.h); }
   if (OVERLAY && ST.showPred !== false && REM && Array.isArray(REM.candles))

@@ -1,19 +1,19 @@
 {
   "app": "Livepred",
   "package": "app.livepred",
-  "versionName": "6.1.2",
-  "versionCode": 51,
-  "webCache": "20261225c",
+  "versionName": "6.1.3",
+  "versionCode": 52,
+  "webCache": "20261225d",
   "apkUrl": "https://livepred.gokublueslayerio.workers.dev/livepred-android-debug.apk",
-  "sha256": "da22da866d6876eaf5bbda8e9252e4d8b2032c4774a8aa424d4f1a6d0265eda2",
+  "sha256": "72064ef4f934ec7b068cf15ad67b9014ee0f9a1073212dcd55f9c92939271cd0",
   "sizeBytes": 4643535,
   "minAndroidSdk": 23,
   "mandatory": false,
-  "publishedAt": "2026-12-25T12:02:04Z",
+  "publishedAt": "2026-12-25T12:10:12Z",
   "changelog": [
-    "v6.1.2 device-truth hotfix: self-check diagnostics in bug report/Live Check, fixed BUY bar, PERF guaranteed, predator black/red any theme, graph static-layer pan/minute key, tighter band axis",
-    "Install over v6.1.1, do not uninstall. Export bug report: SELF-CHECK section shows PASS/WARN/FAIL per system"
+    "v6.1.3 blank-graph root cause (nearPx comment-swallowed), SELF-CHECK in native Copy bug report + graph pixel/draw FAIL, exact version label, stable layout: BUY in-flow, left static, right modules scroll, tabs reverted",
+    "Install over v6.1.2, do not uninstall"
   ],
-  "web": "v96",
-  "cache": "20261225c"
+  "web": "v97",
+  "cache": "20261225d"
 }
