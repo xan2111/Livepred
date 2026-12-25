@@ -1960,6 +1960,24 @@ function lpSellPlan(o) {
   return {allow: false,
     why: "No bid and no model price yet — wait for live price"};
 }
+function lpThresholdPlan(preset, baseMinEdge, mirror) {
+  const base = +baseMinEdge || 3;
+  if (mirror) return {preset: "mirror-base", minEdge: base, paperOnly: false};
+  const p = ["strict", "balanced", "learning"].includes(preset)
+    ? preset : "balanced";
+  const minEdge = p === "strict" ? base + 2
+    : p === "learning" ? Math.max(1, base - 1.5) : base;
+  return {preset: p, minEdge: Math.round(minEdge * 10) / 10, paperOnly: true};
+}
+function lpThresholdDistance(edgeC, minEdge) {
+  if (edgeC == null) return {state: "signal-missing", distC: null,
+    text: "no edge yet — signal missing, not threshold-blocked"};
+  const dist = Math.round((edgeC - minEdge) * 10) / 10;
+  return {state: dist >= 0 ? "clears" : "threshold-blocked", distC: dist,
+    nearMiss: dist < 0 && dist >= -1.5,
+    text: "edge " + edgeC.toFixed(1) + "¢ vs required " + minEdge +
+      "¢ (" + (dist >= 0 ? "+" : "") + dist + "¢)"};
+}
 function lpAutoSignalWhy(o) {
   o = o || {};
   if (!o.hasModel) return "waiting for live price/strike (Coinbase)";
@@ -6416,11 +6434,12 @@ function bestBet(m) {
   });
   cands.sort((x, y) => y.edge - x.edge);
   const b = cands[0];
-  const minEdge = +ST.minEdge || 3;
+  const minEdge = lpThresholdPlan(ST.paperThreshold, ST.minEdge,
+    !!ST.kDemo).minEdge;
   const verdict = b.edge * 100 >= minEdge ? "GO" : "WAIT";
   return {side: b.side, ask: b.c, calibratedWinProb: b.calWin, feeCents: fee(b.c),
           edgeAfterFees: b.edge, breakEvenPct: b.breakEvenPct, verdict,
-          leanDir: b.leanDir, modelLean: b.modelLean, plan: b.plan, topEv: Math.max(b.r.a.evH, b.r.a.evS)};
+          leanDir: b.leanDir, modelLean: b.modelLean, plan: b.plan, minEdge, topEv: Math.max(b.r.a.evH, b.r.a.evS)};
 }
 
 // ---------- Auto Trader x AI gate (v49) ----------
@@ -10395,7 +10414,24 @@ function autoTrade(m, now) {
   const UD = !free && ST.autoUnderdog ? underdogCandidate(m, now) : null;
   const udEntry = !!(UD && UD.allow);
   if (!free && !probe && !udEntry && (!BBT || BBT.verdict !== "GO")) { autoGoSince = 0;
-    autoWhy = (UD && UD.state ? UD.why + " · " : "") + (BBT ? "best edge " + (BBT.edgeAfterFees * 100).toFixed(1) + "¢ is under your " + ST.minEdge + "¢ minimum" : "waiting for prices"); return; }
+    const td = lpThresholdDistance(BBT ? BBT.edgeAfterFees * 100 : null,
+      BBT && BBT.minEdge != null ? BBT.minEdge : ST.minEdge);
+    autoWhy = (UD && UD.state ? UD.why + " · " : "") +
+      (BBT ? "threshold-blocked: " + td.text +
+        (td.nearMiss ? " · near miss" : "") +
+        " · paper preset " + lpThresholdPlan(ST.paperThreshold,
+          ST.minEdge, !!ST.kDemo).preset
+        : "signal-missing: waiting for prices");
+    if (td.nearMiss) { try {
+      const nm = JSON.parse(localStorage.getItem("lp_near_miss_v1") || "[]");
+      if (!nm.length || nm[nm.length - 1].window !== S.close) {
+        nm.push({at: Math.round(now), window: S.close,
+          side: BBT.side, edgeC: +(BBT.edgeAfterFees * 100).toFixed(1),
+          minEdge: BBT.minEdge, distC: td.distC});
+        localStorage.setItem("lp_near_miss_v1",
+          JSON.stringify(nm.slice(-50)));
+      } } catch (e) {} }
+    return; }
   // Underdog ON also raises the bar for in-band BBT picks: no cheap entry
   // under the underdog min edge just because it cleared the normal bar.
   if (!free && !probe && ST.autoUnderdog && BBT && BBT.ask >= (+ST.udLo || 30) && BBT.ask <= (+ST.udHi || 45) &&
@@ -10607,6 +10643,11 @@ document.addEventListener("click", (e) => {
     done(ST.alwaysPaperTrade
       ? "Always trade on paper ON — fills up to Max bets/window in free-fire, spaced out (AI veto bypassed, caps still apply, never real money)"
       : "Always trade on paper OFF — free-fire can be blocked by AI gate/fill gate again");
+  } else if (act === "threshold") {
+    ST.paperThreshold = ["strict", "balanced", "learning"].includes(val)
+      ? val : "balanced";
+    done("Paper entry threshold: " + ST.paperThreshold +
+      " (paper only — real-money mirror threshold unchanged)");
   } else if (act === "timing") {
     ST.autoTiming = ["early", "balanced", "late"].includes(val) ? val : "balanced";
     done("Entry timing: " + ST.autoTiming);
@@ -10689,6 +10730,13 @@ const timingSeg = '<div class="at-row"><span class="at-lbl">Entry timing</span><
   segBtn("timing", "balanced", "Balanced", (ST.autoTiming || "balanced") === "balanced") +
   segBtn("timing", "late", "Late", ST.autoTiming === "late") + '</div></div>' +
   lpWhatIsThis('<div class="tiny">Early probes 40% stake in first 6m only on bigger edge, adds if it persists. Backtest: earlier alone was not more profitable — edge vs quote pays.</div>');
+const thrPlan = lpThresholdPlan(ST.paperThreshold, ST.minEdge, !!ST.kDemo);
+const thrSeg = '<div class="at-row"><span class="at-lbl">Paper threshold</span><div class="at-seg at-seg4" role="group" aria-label="Paper entry threshold preset">' +
+  segBtn("threshold", "strict", "Strict", thrPlan.preset === "strict") +
+  segBtn("threshold", "balanced", "Balanced", thrPlan.preset === "balanced") +
+  segBtn("threshold", "learning", "Paper-learning", thrPlan.preset === "learning") +
+  '</div></div>' +
+  lpWhatIsThis('<div class="tiny">Paper only: Strict needs 2¢ more edge, Paper-learning needs 1.5¢ less (min 1¢) so you can see more entries while learning. Real-money mirror always uses your base Min edge. Caps/kill/cooldown unchanged.</div>');
 const presetChips = '<div class="at-presets"><span class="at-lbl">Preset</span>' +
   ["conservative", "balanced", "aggressive"].map(p => '<button type="button" class="at-chip" data-auto-act="preset" data-auto-val="' + p + '">' + p[0].toUpperCase() + p.slice(1) + '</button>').join("") +
   '<button type="button" class="at-chip" data-auto-act="preset" data-auto-val="underdog-hunter">Underdog hunter</button></div>';
@@ -10719,7 +10767,7 @@ const statusLines = '<div class="at-status">' + escapeHtml(autoAiStatusText()) +
   (autoLastDecision ? '<br>Last decision: ' + escapeHtml(autoLastDecision.reason) : "") + '</div>';
   return {
     quick: '<div class="at-quick-lbl">Auto Trader settings</div>' + modeSeg + alwaysSeg + exitSeg + aiSeg,
-    more: autoDiagHtml() + timingSeg + udSeg + steps + presetChips + statusLines
+    more: autoDiagHtml() + timingSeg + thrSeg + udSeg + steps + presetChips + statusLines
   };
 }
 function renderAuto(now) {
@@ -10769,7 +10817,16 @@ function renderAuto(now) {
     '<div class="tile"><span>Auto P&amp;L</span><b class="' + (pnl >= 0 ? "win" : "lose") + '">' + sgn$(pnl) + '</b></div>' +
     '<div class="tile"><span>Record</span><b>' + w + 'W–' + l + 'L' + (flat ? ' · ' + flat + ' flat' : '') + '</b></div>' +
     '<div class="tile"><span>Predicted → actual</span><b>' + (C.n ? Math.round(C.pred * 100) + "% → " + Math.round(C.act * 100) + "%" : "—") + '</b></div>' +
-    '<div class="tile"><span>Calibration</span><b>' + (C.n >= 20 ? "×" + C.k.toFixed(2) : "learning " + C.n + "/20") + '</b></div></div>';
+    '<div class="tile"><span>Calibration</span><b>' + (C.n >= 20 ? "×" + C.k.toFixed(2) : "learning " + C.n + "/20") + '</b></div>' +
+    (() => { try { const bb2 = bestBet(model(now));
+      const tp = lpThresholdPlan(ST.paperThreshold, ST.minEdge, !!ST.kDemo);
+      const td2 = lpThresholdDistance(bb2 ? bb2.edgeAfterFees * 100 : null,
+        bb2 && bb2.minEdge != null ? bb2.minEdge : tp.minEdge);
+      const nm = JSON.parse(localStorage.getItem("lp_near_miss_v1") || "[]");
+      return '<div class="tile"><span>Threshold distance</span><b>' +
+        escapeHtml(td2.text) + '</b><small>' + td2.state + ' · preset ' +
+        tp.preset + ' · near misses ' + nm.length + '</small></div>';
+    } catch (e) { return ""; } })() + '</div>';
   const rows = grp("▲ UP", (q) => q.side === "UP") + grp("▼ DOWN", (q) => q.side === "DOWN") + grp("Patterns agreed", (q) => q.pa === "agree") + grp("Patterns neutral", (q) => q.pa === "neutral") + grp("Hold plan", (q) => q.plan === "HOLD") + grp("Scalp plan", (q) => q.plan === "SCALP") + grp("Mode: hold", (q) => q.amode === "hold") + grp("Mode: trend", (q) => q.amode === "trend") + grp("Mode: late", (q) => q.amode === "late") + grp("Stop rule hit", (q) => ["stop", "trail", "reversal"].includes(q.exitWhy)) + grp("Always-paper entries", (q) => q.alwaysPaper) + grp("Underdog entries", (q) => q.underdog) + grp("Favorite entries", (q) => !q.underdog);
   if (rows) html += '<div class="tsec">What is working</div><div>' + rows + '</div>';
   if (ST.autoTape !== false && au.length) html += '<div class="tsec">Auto tape</div><div>' + au.slice(-6).reverse().map((q) => '<div class="trow"><span class="chip ' + (q.side === "UP" ? "g" : "r") + '">' + q.side + '</span><span>' + q.n + ' @ ' + q.c + '¢ · ' + q.status + (q.exitWhy ? " (" + q.exitWhy + ")" : "") + (q.autoReason ? '<br><small>' + escapeHtml(q.autoReason) + '</small>' : "") + '</span><span class="r ' + (q.pnl == null ? "" : q.pnl >= 0 ? "win" : "lose") + '">' + (q.pnl == null ? "open" : sgn$(q.pnl)) + '</span></div>').join("") + '</div>';
