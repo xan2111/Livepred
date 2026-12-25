@@ -724,3 +724,53 @@ details.lp-details{margin-top:6px}
 details.lp-details>summary{cursor:pointer;color:var(--mut);font-size:12px}
 @media (max-width:700px){.tiles{grid-template-columns:repeat(auto-fit,minmax(88px,1fr))!important}
 .module-body{max-height:64dvh}}
+
+/* v91 hotfix: scroll-on-tap, backdrop scrim, DNA Builder visual */
+/* Tap targets: no double-tap zoom delay, no scroll anchoring jumps.
+   content-visibility:auto on cards made expand re-layout shoot the
+   page on phones (intrinsic-size guess vs real height) — off. */
+#sidePanel .card{content-visibility:visible;overflow-anchor:none}
+#sidePanel,.card,.sec-h{overflow-anchor:none}
+.sec-h,.module-toggle{ touch-action:manipulation;
+  -webkit-tap-highlight-color:transparent; user-select:none;
+  -webkit-user-select:none }
+.module-toggle{min-width:64px;min-height:36px}
+html{scroll-behavior:auto}
+/* Backdrop readability: cards near-opaque, brighter sub text */
+body.lp-has-backdrop .card{box-shadow:0 2px 14px rgba(0,0,0,.45)}
+body.lp-has-backdrop .sec-s,body.lp-has-backdrop .tiny{color:#c7d2e0}
+body.lp-has-backdrop .sec-t{text-shadow:0 1px 3px rgba(0,0,0,.7)}
+/* DNA Builder visual strip */
+.bld{margin:10px 0;padding:10px;border:1px solid var(--line);
+  border-radius:14px;background:rgba(0,0,0,.18)}
+.bld-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.bld-grade{margin-left:auto;font-weight:700;font-size:12px}
+.bld-strip{display:grid;grid-template-columns:repeat(15,1fr);gap:3px;
+  margin:8px 0 4px}
+.bld-seg{display:flex;flex-direction:column;align-items:center;gap:1px;
+  min-width:0;padding:3px 0;border-radius:6px;background:rgba(255,255,255,.04)}
+.bld-n{font-size:9px;opacity:.7;line-height:1}
+.bld-barwrap{height:44px;width:100%;display:flex;align-items:flex-end;
+  justify-content:center}
+.bld-bar{display:flex;align-items:flex-start;justify-content:center;
+  width:78%;min-height:14px;border-radius:3px 3px 0 0;font-size:11px;
+  line-height:1.1;background:currentColor}
+.bld-bar{color:inherit}
+.bld-actual .bld-bar,.bld-graded .bld-bar{
+  background:color-mix(in srgb,currentColor 55%,transparent)}
+.bld-pred .bld-bar{border:1px dashed currentColor;
+  background:repeating-linear-gradient(45deg,
+    color-mix(in srgb,currentColor 34%,transparent) 0 4px,
+    transparent 4px 8px)}
+.bld-missing{opacity:.45}
+.bld-sz{font-size:9px;font-weight:800;line-height:1}
+.bld-conf{font-size:9px;line-height:1.1;min-height:10px}
+.bld-ok{color:var(--up)} .bld-bad{color:var(--dn)}
+.bld-spark{width:100%;height:42px;display:block;margin-top:2px}
+.bld-strike{stroke:#f7931a;stroke-width:.7;stroke-dasharray:2.5 2}
+.bld-path{fill:none;stroke:#4dd0e1;stroke-width:1.6;
+  stroke-linejoin:round;stroke-linecap:round}
+@media (max-width:640px){
+  .bld-strip{gap:2px}.bld-barwrap{height:36px}
+  .bld-conf{font-size:8px}.bld{padding:8px}
+}

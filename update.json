@@ -1,25 +1,22 @@
 {
   "app": "Livepred",
   "package": "app.livepred",
-  "versionName": "5.4",
-  "versionCode": 45,
-  "webCache": "20261224o",
+  "versionName": "5.5",
+  "versionCode": 46,
+  "webCache": "20261224p",
   "apkUrl": "https://livepred.gokublueslayerio.workers.dev/livepred-android-debug.apk",
-  "sha256": "0a81ac7906b9e91bbf1b0514c3e0000605ddd86239ead11658e7762cd354f80a",
-  "sizeBytes": 4507841,
+  "sha256": "30f337de1caee8da82eaf2b205fe39d9039c57e29089b915ca60f0ba87329a1d",
+  "sizeBytes": 4511937,
   "minAndroidSdk": 23,
   "mandatory": false,
-  "publishedAt": "2026-12-25T00:39:43Z",
+  "publishedAt": "2026-12-25T04:10:19Z",
   "changelog": [
-    "v90: Auto entry bug fixed - signals were starved when Call Maker card was collapsed/off-screen; Auto now recovers its own signals and names the exact missing one",
-    "Paper entry-threshold presets Strict/Balanced/Paper-learning + live threshold-distance tile + near-miss log; mirror threshold never affected",
-    "GUI declutter + refresh tiers + chart viewport loading/decimated cache; Sell button always shown, graph dead-drag fixed, Settings layout perf",
-    "DNA Window Builder (shadow): predicted DNA strip for remaining segments from matched clones + dynamic + local, graded per candle; best clone shown by default",
-    "Collapsed modules tick in background with live summaries + tick ages; Proof Center proves it with module tick rows",
-    "Sell/Sell All fixed: paper sells at Kalshi bid, stale bid labeled, model exit labeled SIMULATED; real positions still blocked",
-    "Graph pan-drag fixed on 3h-48h (translated blit), zoom-out decimation fixed, Settings tab hardening, chart perf pass",
-    "Install over v5.3, do not uninstall. Plug tablet in, tap Sync once, check Auto enters + collapsed tiles + Sell"
+    "v91 hotfix: tapping a module no longer scrolls the page (tap-vs-drag guard, scroll anchoring, content-visibility off)",
+    "Entry & Exit Teller chip fixed ([object Object] -> GO/WAIT/SKIP); all collapsed chips coerced to text",
+    "Backdrop scrim: darker gradient + near-opaque cards so module text stays readable on phone",
+    "DNA Builder visual: solid actual segments, ghost/hatched predicted with arrow+size+confidence, graded check/X, strike sparkline (shadow)",
+    "Install over v5.4, do not uninstall. Check: tap Expand (no scroll), Teller chip, backdrop readability, DNA Builder strip"
   ],
-  "web": "v90",
-  "cache": "20261224o"
+  "web": "v91",
+  "cache": "20261224p"
 }

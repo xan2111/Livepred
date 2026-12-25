@@ -31,7 +31,7 @@
    - Recorder foreground-service toggle + tick merge on resume. */
 (function () {
   "use strict";
-  var VERSION = "5.4";
+  var VERSION = "5.5";
   var BOOT_AT = Date.now();
   var WORKER_BASE = "https://livepred.gokublueslayerio.workers.dev";
   var KALSHI_BASE = "https://external-api.kalshi.com/trade-api/v2";

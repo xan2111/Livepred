@@ -175,7 +175,11 @@ function buildDock(){
   // v72: header tap-to-fold via delegation so dynamically inserted
   // modules (gfSystemCard, future cards) work without re-binding.
   if(!window.__lpQolHeaderDelegated){window.__lpQolHeaderDelegated=1;
+    let __lpDown=null;
+    document.addEventListener("pointerdown",e=>{__lpDown={x:e.clientX,y:e.clientY,t:Date.now()};},true);
     document.addEventListener("click",e=>{
+      if(__lpDown&&(Math.hypot(e.clientX-__lpDown.x,e.clientY-__lpDown.y)>10||Date.now()-__lpDown.t>700)){__lpDown=null;return;}
+      __lpDown=null;
       const head=e.target.closest&&e.target.closest("#sidePanel .card .sec-h");
       if(!head||e.target.closest("button,input,select,a,label,details"))return;
       const card=head.closest(".card");if(!card||!card.id||card.id==="settingsCard")return;
@@ -195,9 +199,13 @@ function buildDock(){
     sync();
     const toggle=()=>{P.collapsed[id]=!P.collapsed[id];save();applyFit();sync();
       try{window.dispatchEvent(new CustomEvent("lp-module-collapsed",{detail:{id,collapsed:!!P.collapsed[id]}}));}catch(e){}};
+    let __down=null;
+    head.addEventListener("pointerdown",e=>{__down={x:e.clientX,y:e.clientY,t:Date.now()};});
     head.addEventListener("click",e=>{
       if(e.target.closest("button,input,select,a,label"))return;
-      toggle();
+      if(__down&&(Math.hypot(e.clientX-__down.x,e.clientY-__down.y)>10||Date.now()-__down.t>700)){__down=null;return;}
+      __down=null;
+      if(window.__lpPreserveScroll)window.__lpPreserveScroll(toggle,el);else toggle();
     });
     head.addEventListener("keydown",e=>{
       if(e.target!==head)return;

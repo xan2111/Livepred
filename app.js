@@ -1,6 +1,6 @@
 (() => {
 "use strict";
-const LP_BUILD = {web: "v90", cache: "20261224o", android: "5.4", versionCode: 45};
+const LP_BUILD = {web: "v91", cache: "20261224p", android: "5.5", versionCode: 46};
 // v74 boot log: every init step timestamped; watchdog banner if boot stalls.
 window.__lpBootLog = [];
 window.__lpBoot = function (step, err) {
@@ -1929,6 +1929,42 @@ function lpDnaBuildGradeSeg(pred, actual) {
   return {i: pred.i, pred: pred.label, actual: lab,
     dirHit: pred.dir === actual.dir, exact: pred.label === lab,
     conf: pred.conf || 0};
+}
+// v91 Builder visual model (pure): actual solid, predicted ghost,
+// graded check/X, S/M/L height, confidence, strike-relative sparkline.
+function lpDnaBuildVisual(o) {
+  o = o || {};
+  const actual = o.actual || [], strip = o.strip || [],
+    preds = o.preds || {}, elapsed = o.elapsed || 0;
+  const sizeOf = bps => { const a = Math.abs(bps || 0);
+    return a >= 8 ? "L" : a >= 3 ? "M" : "S"; };
+  const hOf = bps => Math.max(22, Math.min(100,
+    22 + Math.abs(bps || 0) * 7));
+  const cells = [], spark = [];
+  let cum = o.strikeBps || 0;
+  for (let i = 0; i < 15; i++) {
+    const a = actual[i], p = strip.find(x => x.i === i),
+      frozen = preds[i];
+    let cell;
+    if (i < elapsed && a) {
+      const g = frozen ? lpDnaBuildGradeSeg(frozen, a) : null;
+      cell = {i, kind: g ? "graded" : "actual", dir: a.dir,
+        size: sizeOf(a.bodyBps), h: hOf(a.bodyBps), conf: null,
+        grade: g ? (g.dirHit ? "✓" : "✗") : null,
+        exact: g ? !!g.exact : null, label: lpDnaSegLabel(a),
+        vsStrikeBps: a.vsStrikeBps};
+      if (a.vsStrikeBps != null) cum = a.vsStrikeBps;
+    } else if (p && p.label !== "missing") {
+      cell = {i, kind: "pred", dir: p.dir, size: sizeOf(p.bodyBps),
+        h: hOf(p.bodyBps), conf: p.conf, grade: null,
+        label: p.label, vsStrikeBps: null};
+      cum += p.bodyBps || 0;
+    } else cell = {i, kind: "missing", dir: 0, size: "S", h: 22,
+      conf: null, grade: null, label: "missing", vsStrikeBps: null};
+    cell.sparkBps = +cum.toFixed(2);
+    cells.push(cell); spark.push(cell.sparkBps);
+  }
+  return {cells, spark};
 }
 function lpDnaBuildStats(graded) {
   const rows = (graded || []).filter(Boolean);
@@ -8224,35 +8260,6 @@ function renderCtx(now) {
     ? ctx.driver.direction : "shadow";
   if (sub) sub.textContent = "Public flow/book/quote/news context · likely-driver tags · shadow only";
   const f = ctx.flow, b = ctx.book, k = ctx.kalshi, x = ctx.cross;
-  // v90 Builder strip: predicted shapes for remaining segments.
-  try {
-    const bl = DNA.buildLive;
-    const bs = lpDnaBuildStats(DNA.buildGraded || []);
-    const segCell = (i) => {
-      const p = bl && bl.open === S.open
-        ? bl.strip.find(x => x.i === i) : null;
-      const done = i < live.elapsed;
-      const arrow = done ? "✓" : !p ? "·"
-        : p.dir > 0 ? "▲" : p.dir < 0 ? "▼" : "—";
-      const col = done ? "var(--mut)" : !p ? "var(--mut)"
-        : p.dir > 0 ? "var(--up)" : p.dir < 0 ? "var(--dn)" : "#ffd166";
-      return '<div class="tile" style="text-align:center;padding:4px 2px" title="' +
-        (p ? escapeHtml(p.label) + " · " + p.conf + "% conf" : "segment " + (i + 1)) +
-        '"><span>' + (i + 1) + '</span><b style="color:' + col + '">' +
-        arrow + '</b><small>' + (done ? "done" : p ? p.conf + "%" : "") +
-        '</small></div>';
-    };
-    h += '<div class="tiny" style="margin:8px 0 4px"><b>DNA Builder</b> ' +
-      '(predicted shapes, shadow) · graded ' +
-      (bs.n ? bs.dirPct + "% direction · " + bs.exactPct +
-        "% exact · n=" + bs.n + (bs.thin ? " (thin)" : "")
-        : "grading as candles close") + '</div>' +
-      '<div style="display:grid;grid-template-columns:repeat(15,1fr);gap:3px">' +
-      Array.from({length: 15}, (_, i) => segCell(i)).join("") + '</div>' +
-      '<div class="tiny" style="margin-top:4px">Builder = constructed ' +
-      'from matched clones + dynamic + local · Matcher/Clone Scanner = ' +
-      'past windows like this · Stability = actual vs preserved forecast</div>';
-  } catch (e) {}
   const tile = (label, val, note) => '<div class="tile"><span>' + label + '</span><b>' +
     escapeHtml(val) + '</b>' + (note ? '<small>' + escapeHtml(note) + '</small>' : "") + '</div>';
   let h = '<div class="tiles">' +
@@ -9329,6 +9336,58 @@ function dnaSandboxWire(body) {
     }
   });
 }
+function lpDnaBuilderHtml(live) {
+  // v91 visual Builder: solid actuals, ghost/hatched predictions with
+  // arrow+size+confidence, graded check/X, strike line, sparkline.
+  const bl = DNA.buildLive;
+  const strip = bl && bl.open === S.open ? bl.strip : [];
+  const snap = (DNA.buildSnaps || []).find(x => x.open === S.open);
+  const strikeBps = S.strike > 0 && S.price > 0
+    ? (S.price / S.strike - 1) * 10000 : 0;
+  const vis = lpDnaBuildVisual({actual: live.actual, strip,
+    preds: snap ? snap.preds : {}, elapsed: live.elapsed, strikeBps});
+  const bs = lpDnaBuildStats(DNA.buildGraded || []);
+  const cell = c => {
+    const col = c.dir > 0 ? "var(--up)" : c.dir < 0 ? "var(--dn)" : "#ffd166";
+    const arrow = c.dir > 0 ? "▲" : c.dir < 0 ? "▼" : "—";
+    const alpha = c.kind === "pred"
+      ? (0.25 + 0.65 * Math.min(1, (c.conf || 0) / 100)).toFixed(2) : 1;
+    return '<div class="bld-seg bld-' + c.kind + '" title="seg ' + (c.i + 1) +
+      " " + escapeHtml(c.label) +
+      (c.conf != null ? " · " + c.conf + "% conf" : "") +
+      (c.grade ? " · graded " + c.grade : "") + '">' +
+      '<span class="bld-n">' + (c.i + 1) + '</span>' +
+      '<span class="bld-barwrap"><span class="bld-bar" style="height:' +
+      c.h + '%;color:' + col + ';opacity:' + alpha + '">' + arrow +
+      '</span></span>' +
+      '<span class="bld-sz">' + c.size + '</span>' +
+      '<span class="bld-conf">' +
+      (c.grade ? '<b class="' + (c.grade === "✓" ? "bld-ok" : "bld-bad") +
+        '">' + c.grade + '</b>'
+        : c.conf != null ? c.conf + "%" : "") + '</span></div>';
+  };
+  const lo = Math.min(0, ...vis.spark), hi = Math.max(0, ...vis.spark),
+    rng = Math.max(1, hi - lo);
+  const pts = vis.spark.map((v, i) =>
+    (i / 14 * 100).toFixed(1) + "," + (26 - (v - lo) / rng * 22).toFixed(1)
+  ).join(" ");
+  const zeroY = (26 - (0 - lo) / rng * 22).toFixed(1);
+  return '<div class="bld"><div class="bld-head"><b>DNA Builder</b>' +
+    '<span class="chip">SHADOW</span><span class="tiny">solid = actual · ' +
+    'ghost = predicted · ✓/✗ graded</span>' +
+    '<span class="bld-grade">' + (bs.n
+      ? bs.dirPct + "% dir · " + bs.exactPct + "% exact · n=" + bs.n
+      : "grading…") + '</span></div>' +
+    '<div class="bld-strip" role="img" aria-label="DNA Builder predicted ' +
+    'segment strip">' + vis.cells.map(cell).join("") + '</div>' +
+    '<svg class="bld-spark" viewBox="0 0 100 30" preserveAspectRatio="none" ' +
+    'aria-label="Predicted path vs strike"><line x1="0" x2="100" y1="' +
+    zeroY + '" y2="' + zeroY + '" class="bld-strike"/>' +
+    '<polyline points="' + pts + '" class="bld-path"/></svg>' +
+    '<div class="tiny">dashed = strike · path = actual then predicted ' +
+    'segment sizes · Builder constructs shapes; Matcher finds past ' +
+    'windows like this; Stability = actual vs preserved forecast</div></div>';
+}
 function renderDna(now) {
   const body = $("#dnaBody"); if (!body) return;
   if (document.activeElement && document.activeElement.id === "sbName") return;
@@ -9388,7 +9447,8 @@ function renderDna(now) {
     '<span class="dna-dot dna-partial"></span>partial ' +
     '<span class="dna-dot dna-mismatch"></span>mismatch ' +
     '<span class="dna-dot dna-forecast"></span>forecast ' +
-    '<span class="dna-dot dna-missing"></span>missing</div></div>';
+    '<span class="dna-dot dna-missing"></span>missing</div></div>' +
+    lpDnaBuilderHtml(live);
   const tile = (label, val, note) => '<div class="tile"><span>' + label + '</span><b>' +
     escapeHtml(val) + '</b>' + (note ? '<small>' + escapeHtml(note) + '</small>' : "") + '</div>';
   h += '<div class="tiles">' +
@@ -11724,7 +11784,9 @@ function lpModuleSummaries() {
   const now = nowS();
   const age = name => { const a = lpTickAge(name, now);
     return a == null ? "not ticked yet" : a < 2 ? "just now" : a + "s ago"; };
-  const set = (id, sub, chip) => {
+  const asText = v => v == null ? "" : typeof v === "object"
+    ? String(v.v || v.title || v.text || v.label || "—") : String(v);
+  const set = (id, sub, chip) => { sub = asText(sub); chip = asText(chip);
     const card = document.getElementById(id); if (!card) return;
     if (!card.classList.contains("collapsed") &&
         !card.classList.contains("qol-collapsed")) return;
@@ -11755,7 +11817,7 @@ function lpModuleSummaries() {
     set("tellCard", TELL && TELL.close === S.close
       ? TELL.title + " · ticked " + age("teller")
       : "recovering · ticked " + age("teller"),
-      TELL && TELL.b ? TELL.b : "—");
+      TELL && TELL.b ? (TELL.b.v || TELL.title || "—") : "—");
     set("coachCard", "ticked " + age("coach"), "COACH");
     set("aiCard", PROF.aiOn ? "AI on · memory " +
         (typeof AI_MEM !== "undefined" ? AI_MEM.length : 0) : "AI off",
@@ -15724,18 +15786,39 @@ let wl = null; const wake = async () => { try { if (ST.wake && navigator.wakeLoc
 const LP_MODULE_SELECTOR = "#sidePanel > .card";
 // v84: expand/collapse/click must not shoot the page: capture window +
 // panel scroll, restore after layout (rAF), refocus without scrolling.
-function lpPreserveScroll(fn) {
+function lpPreserveScroll(fn, anchorEl) {
+  // v91: expanding a module must not scroll the page. Anchor the tapped
+  // card's viewport position and hold it across layout/content-visibility
+  // settling; any real user scroll (touchmove/wheel) cancels instantly.
   const winY = window.scrollY;
   const panel = document.getElementById("sidePanel");
   const panelY = panel ? panel.scrollTop : 0;
+  const anchorTop = anchorEl && anchorEl.getBoundingClientRect
+    ? anchorEl.getBoundingClientRect().top : null;
   const ae = document.activeElement;
   const out = fn();
+  let cancelled = false;
+  const cancel = () => { cancelled = true; };
+  addEventListener("touchmove", cancel, {passive: true, once: true});
+  addEventListener("wheel", cancel, {passive: true, once: true});
   const restore = () => {
+    if (cancelled) return;
+    if (anchorEl && anchorTop != null && document.contains(anchorEl)) {
+      const dy = anchorEl.getBoundingClientRect().top - anchorTop;
+      if (Math.abs(dy) > 1) {
+        if (panel && panel.scrollHeight > panel.clientHeight &&
+            getComputedStyle(panel).overflowY !== "visible")
+          panel.scrollTop += dy;
+        else window.scrollTo(window.scrollX, window.scrollY + dy);
+        return;
+      }
+    }
     if (panel && panel.scrollTop !== panelY) panel.scrollTop = panelY;
     if (window.scrollY !== winY) window.scrollTo(window.scrollX, winY);
   };
   restore();
   requestAnimationFrame(restore);
+  [50, 150, 350].forEach(ms => setTimeout(restore, ms));
   if (ae && ae.focus && document.contains(ae)) {
     try { ae.focus({preventScroll: true}); } catch (e) {}
   }
@@ -15789,9 +15872,15 @@ function lpRegisterModule(card) {
     : (!!ST.startCollapsed ||
        (narrow && (card.id === "coachCard" || card.id === "aiCard")));
   lpSetModuleCollapsed(card, collapsed, false);
-  btn.addEventListener("click", () => {
+  let downAt = null;
+  btn.addEventListener("pointerdown", e => {
+    downAt = {x: e.clientX, y: e.clientY, t: Date.now()}; });
+  btn.addEventListener("click", e => {
+    if (downAt && (Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 10 ||
+        Date.now() - downAt.t > 700)) { downAt = null; return; } // was a scroll-drag
+    downAt = null;
     lpPreserveScroll(() =>
-      lpSetModuleCollapsed(card, !card.classList.contains("collapsed"), true));
+      lpSetModuleCollapsed(card, !card.classList.contains("collapsed"), true), card);
   });
 }
 window.__lpRegisterModule = lpRegisterModule;
@@ -15841,9 +15930,12 @@ function applyLook() {
   if (src) {
     const u = 'url("' + src.replace(/\\/g, "%5C").replace(/"/g, "%22").replace(/[\r\n]/g, "") + '")';
     layer.style.cssText = "position:fixed;inset:-" + blur * 2 + "px;z-index:-1;pointer-events:none;overflow:hidden;filter:" + (blur ? "blur(" + blur + "px)" : "none") + ";background:" + (fit === "tile" ? u + " top left / auto repeat" : u + " center / " + fit + " no-repeat");
-    css += "#bgLayer::after{content:'';position:absolute;inset:0;background:rgba(0,0,0," + dim + ")}html{background:var(--bg)}html body{background:transparent!important}#shell{position:relative;z-index:1}#app{position:relative;z-index:1}.topbar{z-index:100}.nav-mobile{z-index:120}.modal-bg{z-index:200}#toast{z-index:300}";
-    if (mm && ca < 1) css += ".card{background-color:rgba(" + mm[0] + "," + mm[1] + "," + mm[2] + "," + ca + ")!important}";
-  } else layer.style.cssText = "display:none";
+    document.body.classList.add("lp-has-backdrop");
+    const dimEff = Math.max(dim, 0.55); // v91 scrim floor: text stays readable
+    css += "#bgLayer::after{content:'';position:absolute;inset:0;background:linear-gradient(rgba(4,8,14," + dimEff + "),rgba(4,8,14," + Math.min(0.92, dimEff + 0.18) + "))}html{background:var(--bg)}html body{background:transparent!important}#shell{position:relative;z-index:1}#app{position:relative;z-index:1}.topbar{z-index:100}.nav-mobile{z-index:120}.modal-bg{z-index:200}#toast{z-index:300}";
+    if (mm) css += ".card{background-color:rgba(" + mm[0] + "," + mm[1] + "," + mm[2] + "," + Math.max(ca, 0.9) + ")!important}";
+  } else { layer.style.cssText = "display:none";
+    document.body.classList.remove("lp-has-backdrop"); }
   ui.textContent = css;
 }
 function applyDensity() {
@@ -16884,7 +16976,7 @@ renderAI();
 
 renderLists();
 setView(curView);
-if ("serviceWorker" in navigator && location.protocol.startsWith("http") && !(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())) navigator.serviceWorker.register("sw.js?v=20261224o").catch(() => {});
+if ("serviceWorker" in navigator && location.protocol.startsWith("http") && !(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())) navigator.serviceWorker.register("sw.js?v=20261224p").catch(() => {});
 syncAutoUI(); try { renderAuto(nowS()); } catch (e) {}
 if ($("#feedRetryBtn")) $("#feedRetryBtn").onclick = () => {
   toast("Retrying Coinbase + Kalshi feeds…");

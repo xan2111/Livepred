@@ -1,6 +1,6 @@
 // Minimal offline cache for the app shell. Live market data (Coinbase / Kalshi) is cross-origin
 // and is never cached, so prices are always fresh.
-const CACHE = "livepred-shell-v90";
+const CACHE = "livepred-shell-v91";
 const SHELL = ["./", "index.html", "styles.css", "app.js","qol.js","qol.css","local-model.js","learning.js", "updater.js","help.js","local-model-data.js","hist-seed-data.js","native-bridge.js", "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-512-maskable.png"];
 
 self.addEventListener("install", (e) => {
