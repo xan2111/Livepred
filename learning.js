@@ -1091,6 +1091,16 @@
     if (typeof document === "undefined" || document.hidden) return;
     var body = document.getElementById("learnBody");
     if (!body) return;
+    // v90: tick + chip/sub stay live while collapsed; only body paint gates.
+    if (window.__lpTicks) {
+      var _t = window.__lpTicks.learning ||
+        (window.__lpTicks.learning = {count: 0, lastAt: 0, err: ""});
+      _t.count++; _t.lastAt = Math.floor(Date.now() / 1000);
+    }
+    var _chip0 = document.getElementById("learnChip");
+    if (_chip0 && state.calibration)
+      _chip0.textContent = "calibrated v" + state.calibration.version;
+    else if (_chip0) _chip0.textContent = state.report ? "learning" : "not run yet";
     if (!force && window.__lpPerf && window.__lpPerf.visible &&
         !window.__lpPerf.visible("learnCard")) return;
     var d = data() || {};

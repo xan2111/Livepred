@@ -412,6 +412,8 @@ body[data-gui-density="compact"] .sec-h{margin-bottom:4px}
 body[data-gui-density="compact"] .sec-t{font-size:14px}
 body[data-gui-density="roomy"] .card{padding:16px}
 body.lp-short-h .sec-s{display:none}
+/* v90: collapsed tiles keep their live summary even at short height */
+body.lp-short-h .collapsed .sec-s,body.lp-short-h .qol-collapsed .sec-s{display:block}
 body[data-gui-form="large"] #sidePanel{min-width:520px}
 body[data-gui-form="split"] .gf-openbets{position:sticky;bottom:0;z-index:5}
 .lp-reduced-anim *,body.lp-reduced-anim *{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}

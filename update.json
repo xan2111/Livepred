@@ -1,21 +1,23 @@
 {
   "app": "Livepred",
   "package": "app.livepred",
-  "versionName": "5.3",
-  "versionCode": 44,
-  "webCache": "20261224n",
+  "versionName": "5.4",
+  "versionCode": 45,
+  "webCache": "20261224o",
   "apkUrl": "https://livepred.gokublueslayerio.workers.dev/livepred-android-debug.apk",
-  "sha256": "0a2987aab6a98c7b73210cc05d4b7d17d950bef2ef26dc36e9aeaa34bcadb81c",
-  "sizeBytes": 4503745,
+  "sha256": "ad4958c271e5b35d6530ca0a433ad893710fa6e79744d9456c56d882445069e4",
+  "sizeBytes": 4507841,
   "minAndroidSdk": 23,
   "mandatory": false,
-  "publishedAt": "2026-12-24T18:05:37Z",
+  "publishedAt": "2026-12-25T00:39:43Z",
   "changelog": [
-    "v89 urgent: Cloud sync lpSrcRank scope crash fixed (helpers aliased into app scope) \u2014 sync actually runs",
-    "Manual Sync tablet-web button in Settings Recorder; sync state persisted for Proof Center; cloud window count shown",
-    "Cross-exchange: 8s timeouts, native transport on Android, retry in 15s on failure instead of waiting forever",
-    "Install over v5.2, do not uninstall. Same token tablet+web, tap Sync tablet-web now once, Proof Center Cloud sync success = synced"
+    "v90: Auto entry bug fixed - signals were starved when Call Maker card was collapsed/off-screen; Auto now recovers its own signals and names the exact missing one",
+    "DNA Window Builder (shadow): predicted DNA strip for remaining segments from matched clones + dynamic + local, graded per candle; best clone shown by default",
+    "Collapsed modules tick in background with live summaries + tick ages; Proof Center proves it with module tick rows",
+    "Sell/Sell All fixed: paper sells at Kalshi bid, stale bid labeled, model exit labeled SIMULATED; real positions still blocked",
+    "Graph pan-drag fixed on 3h-48h (translated blit), zoom-out decimation fixed, Settings tab hardening, chart perf pass",
+    "Install over v5.3, do not uninstall. Plug tablet in, tap Sync once, check Auto enters + collapsed tiles + Sell"
   ],
-  "web": "v89",
-  "cache": "20261224n"
+  "web": "v90",
+  "cache": "20261224o"
 }

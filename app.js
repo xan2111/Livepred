@@ -1,6 +1,6 @@
 (() => {
 "use strict";
-const LP_BUILD = {web: "v89", cache: "20261224n", android: "5.3", versionCode: 44};
+const LP_BUILD = {web: "v90", cache: "20261224o", android: "5.4", versionCode: 45};
 // v74 boot log: every init step timestamped; watchdog banner if boot stalls.
 window.__lpBootLog = [];
 window.__lpBoot = function (step, err) {
@@ -469,12 +469,17 @@ function lpDownsamplePts(pts, maxPts) {
   if (list.length <= (maxPts || 900)) return list;
   const t0 = list[0][0], t1 = list[list.length - 1][0];
   const bucket = Math.max(1, (t1 - t0) / (maxPts || 900));
+  // v90: bucket by absolute index — comparing to the last kept point
+  // collapsed zoomed-out lines to ~2 points (each replacement advanced
+  // the anchor). One point per pixel bucket, highest priority wins.
   const out = [];
+  let curBucket = -1;
   for (const q of list) {
-    const last = out[out.length - 1];
-    if (last && q[0] - last[0] < bucket && q[0] !== t1) {
+    const b = Math.floor((q[0] - t0) / bucket);
+    if (b === curBucket && q[0] !== t1) {
+      const last = out[out.length - 1];
       if ((q[2] || 0) >= (last[2] || 0)) out[out.length - 1] = q;
-    } else out.push(q);
+    } else { out.push(q); curBucket = b; }
   }
   if (out[out.length - 1][0] !== t1) out.push(list[list.length - 1]);
   return out;
@@ -1873,6 +1878,100 @@ function lpDnaStats(graded) {
     shadowAvgC: shadowN ? +(shadowSum / shadowN).toFixed(2) : null, shadowN,
     byBucket: fin(byBucket), byLeft: fin(byLeft), thin: rows.length < 100};
 }
+
+// v90 DNA Window Builder (shadow): construct predicted fingerprint for
+// remaining segments. Clones vote per segment (stability-weighted),
+// dynamic forecast segment + local-model direction + strike position
+// tilt the vote. Pure: clones=[{stability,dna}], dynSegs=[seg|null],
+// returns [{i,label,dir,bodyBps,conf,n}] for i>=elapsed.
+function lpDnaBuildStrip(o) {
+  o = o || {};
+  const elapsed = Math.max(0, Math.min(15, o.elapsed || 0));
+  const clones = (o.clones || []).filter(c => c && c.dna);
+  const out = [];
+  for (let i = elapsed; i < 15; i++) {
+    const votes = {}; let wsum = 0, bodyW = 0, dirW = 0;
+    for (const c of clones) {
+      const seg = c.dna[i]; if (!seg) continue;
+      const w = Math.max(1, (c.stability || 50) - 35);
+      const lab = lpDnaSegLabel(seg);
+      votes[lab] = (votes[lab] || 0) + w;
+      wsum += w; bodyW += w * (seg.bodyBps || 0); dirW += w * (seg.dir || 0);
+    }
+    const dyn = o.dynSegs && o.dynSegs[i];
+    if (dyn) { const lab = lpDnaSegLabel(dyn);
+      votes[lab] = (votes[lab] || 0) + Math.max(6, wsum * 0.18);
+      wsum += Math.max(6, wsum * 0.18);
+      bodyW += Math.max(6, wsum * 0.15) * (dyn.bodyBps || 0); }
+    // local model + strike tilt: nudge direction vote, never override clones
+    let tilt = 0;
+    if (o.localPUp != null) tilt += (o.localPUp - 0.5) * 0.5;
+    if (o.strikeBps != null) tilt += Math.max(-0.15, Math.min(0.15, o.strikeBps / 200));
+    if (wsum > 0 && tilt) {
+      const lab = tilt > 0 ? "up-small" : "down-small";
+      votes[lab] = (votes[lab] || 0) + Math.abs(tilt) * wsum * 0.25;
+      wsum += Math.abs(tilt) * wsum * 0.25;
+    }
+    let best = null, bestW = 0;
+    for (const lab in votes) if (votes[lab] > bestW) { bestW = votes[lab]; best = lab; }
+    if (!best) { out.push({i, label: "missing", dir: 0, bodyBps: 0, conf: 0, n: 0}); continue; }
+    const dir = best.startsWith("up") ? 1 : best.startsWith("down") ? -1 : 0;
+    out.push({i, label: best, dir,
+      bodyBps: wsum ? +(bodyW / wsum).toFixed(2) : 0,
+      conf: wsum ? Math.round(bestW / wsum * 100) : 0,
+      n: clones.length});
+  }
+  return out;
+}
+function lpDnaBuildGradeSeg(pred, actual) {
+  if (!pred || !actual || pred.label === "missing") return null;
+  const lab = lpDnaSegLabel(actual);
+  return {i: pred.i, pred: pred.label, actual: lab,
+    dirHit: pred.dir === actual.dir, exact: pred.label === lab,
+    conf: pred.conf || 0};
+}
+function lpDnaBuildStats(graded) {
+  const rows = (graded || []).filter(Boolean);
+  const hits = rows.filter(g => g.dirHit).length;
+  const exact = rows.filter(g => g.exact).length;
+  return {n: rows.length,
+    dirPct: rows.length ? Math.round(hits / rows.length * 100) : null,
+    exactPct: rows.length ? Math.round(exact / rows.length * 100) : null,
+    thin: rows.length < 100};
+}
+// v90 sell plan (pure): paper sells never silently trap. Fresh real bid
+// wins; stale real bid sells labeled stale; no bid -> model estimate
+// labeled SIMULATED exit. Live/real positions always blocked.
+function lpSellPlan(o) {
+  o = o || {};
+  if (o.live) return {allow: false, why: "Real order: sell it on Kalshi"};
+  if (!o.open) return {allow: false, why: "Position is not open"};
+  if (o.close != null && o.now != null && o.now >= o.close)
+    return {allow: false, why: "Window closed — position settles, cannot sell"};
+  if (o.bid != null && o.quoteFresh)
+    return {allow: true, bid: o.bid, src: "kalshi-bid", simulated: false};
+  if (o.bid != null)
+    return {allow: true, bid: o.bid, src: "stale-bid", simulated: false,
+      note: "last Kalshi bid" + (o.quoteAgeS != null
+        ? " (" + Math.round(o.quoteAgeS) + "s old)" : "")};
+  if (o.modelBid != null)
+    return {allow: true, bid: o.modelBid, src: "model", simulated: true,
+      note: "SIMULATED exit at model estimate — no Kalshi bid"};
+  return {allow: false,
+    why: "No bid and no model price yet — wait for live price"};
+}
+function lpAutoSignalWhy(o) {
+  o = o || {};
+  if (!o.hasModel) return "waiting for live price/strike (Coinbase)";
+  if (!o.hasCalls) return "Call Maker has not run yet — recovering signals";
+  if (o.callsClose !== o.close)
+    return "Call Maker is on the previous window — recovering signals";
+  if (!o.hasTell) return "Teller has not run yet — recovering signals";
+  if (o.tellClose !== o.close)
+    return "Teller is on the previous window — recovering signals";
+  return "";
+}
+
 // DNA Sandbox (v72): manual what-if segment editor. SANDBOX shadow only:
 // never trades, never grades as a real prediction, excluded from the DNA
 // gate/headline stats. Saved scenarios grade separately as manual-sandbox.
@@ -3097,7 +3196,7 @@ function lpPerfPlan(o) {
     blurCap: lowPower ? 0 : mode === "smooth" ? 12 : 6,
     backdropFilter: !lowPower,
     chartMaxPoints: lowPower ? 360 : mode === "smooth" ? 720 : 520,
-    chartStaticMs: lowPower ? 1000 : mode === "smooth" ? 400 : 750,
+    chartStaticMs: lowPower ? 2000 : mode === "smooth" ? 500 : 1500,
     labelBudget: lowPower ? 10 : mode === "smooth" ? 18 : 14};
 }
 function lpPerfDue(last, now, intervalMs) {
@@ -3144,6 +3243,18 @@ function lpPerfSectionAvg(name) {
   return a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length * 10) / 10 : null;
 }
 function lpPerfCount(name) { LP_PERF.counts[name] = (LP_PERF.counts[name] || 0) + 1; }
+// v90 background tick registry: Proof/summaries prove systems tick while
+// collapsed/off-screen, with real counts + ages (not fake "running").
+const LP_TICK = {};
+function lpTickStamp(name, err) {
+  const t = LP_TICK[name] || (LP_TICK[name] = {count: 0, lastAt: 0, err: ""});
+  t.count++; t.lastAt = nowS(); t.err = err ? String(err.message || err).slice(0, 80) : "";
+}
+function lpTickAge(name, now) {
+  const t = LP_TICK[name];
+  return t && t.lastAt ? Math.max(0, Math.round((now || nowS()) - t.lastAt)) : null;
+}
+window.__lpTicks = LP_TICK;
 function lpPerfMeasuredFps() {
   const a = LP_PERF.frames.slice(-45);
   if (a.length < 12) return null;
@@ -3274,10 +3385,19 @@ function setView(v) {
   try { localStorage.setItem(VKEY, v); } catch (e) {}
   document.querySelectorAll(".view").forEach(el => el.classList.toggle("active", el.id === "view-" + v));
   document.querySelectorAll("[data-view]").forEach(b => b.classList.toggle("on", b.dataset.view === v));
-  if (v === "journal") renderJournal();
-  if (v === "plugins") renderPlugins();
-  if (v === "account") renderAccount();
-  if (v === "home") renderHome();
+  // v90: never leave a modal/overlay/focus trap over the new view
+  // (Settings highlighted but unclickable report).
+  document.querySelectorAll(".modal-bg.open").forEach(el =>
+    el.classList.remove("open"));
+  if (document.activeElement && document.activeElement.blur &&
+      document.activeElement.tagName !== "INPUT")
+    document.activeElement.blur();
+  try {
+    if (v === "journal") renderJournal();
+    if (v === "plugins") renderPlugins();
+    if (v === "account") renderAccount();
+    if (v === "home") renderHome();
+  } catch (e) { logErr("setView-" + v, e); }
   window.scrollTo(0, 0);
 }
 document.addEventListener("click", (e) => {
@@ -7121,7 +7241,7 @@ function lpProofCenterData(now) {
       lastAt: S.lastTickAt || null, staleAfter: 60,
       detail: S.wsOk ? "websocket live" : (S.priceSource || "reconnecting")}),
     lpProofRow("Kalshi quote", {now, off: kalshiMode() === "off",
-      count: K.m && K.m.ya != null ? Math.round(K.m.ya) : null,
+      count: K.m && K.m.ya != null ? 1 : 0,
       lastAt: K.at || null, staleAfter: 300,
       detail: kalshiMode() === "off" ? "feed Off in Settings"
         : (K.err || (K.src ? "via " + K.src : "waiting"))}),
@@ -7173,10 +7293,10 @@ function lpProofCenterData(now) {
       lastAt: lastOf(UD_CANDS) ? lastOf(UD_CANDS).at : null,
       staleAfter: 86400, detail: ST.autoUnderdog ? "entries on" : "shadow tracking"}),
     lpProofRow("Auto trader", {now, off: !ST.auto,
-      count: A.pos.filter(q => q.auto && q.status === "open").length,
-      lastAt: lastOf(A.pos.filter(q => q.auto))
-        ? (lastOf(A.pos.filter(q => q.auto)).t || null) : null,
-      staleAfter: 86400,
+      count: LP_TICK.auto ? LP_TICK.auto.count : 0,
+      lastAt: LP_TICK.auto && LP_TICK.auto.lastAt
+        ? LP_TICK.auto.lastAt : null,
+      staleAfter: 120,
       detail: ST.auto ? (ST.autoMode || "signal") +
         (ST.alwaysPaperTrade ? " + always-paper" : "") : "off"}),
     lpProofRow("Cloud sync", {now,
@@ -7185,6 +7305,16 @@ function lpProofCenterData(now) {
       staleAfter: 3600,
       detail: LP_SYNC.err || (LP_SYNC.at ? "tablet\u2194web windows/AI/journal merged, recorded wins, keys never sync"
         : "set recorder token; auto-syncs every 15m on Auto/Worker route")}),
+    ...["call", "patterns", "board", "whales", "coach", "oracle",
+      "forecaster", "dna", "learning"].map(name =>
+      lpProofRow("Module tick: " + name, {now,
+        count: LP_TICK[name] ? LP_TICK[name].count : 0,
+        lastAt: LP_TICK[name] && LP_TICK[name].lastAt
+          ? LP_TICK[name].lastAt : null,
+        staleAfter: 180,
+        detail: LP_TICK[name] && LP_TICK[name].err
+          ? "last error: " + LP_TICK[name].err
+          : "ticks even collapsed/off-screen"})),
     lpProofRow("Windows backup", {now, count: counts.recorded || 0,
       lastAt: backupAt || null, staleAfter: 7 * 86400,
       detail: backup.text || "export JSON regularly"})];
@@ -8056,6 +8186,35 @@ function renderCtx(now) {
     ? ctx.driver.direction : "shadow";
   if (sub) sub.textContent = "Public flow/book/quote/news context · likely-driver tags · shadow only";
   const f = ctx.flow, b = ctx.book, k = ctx.kalshi, x = ctx.cross;
+  // v90 Builder strip: predicted shapes for remaining segments.
+  try {
+    const bl = DNA.buildLive;
+    const bs = lpDnaBuildStats(DNA.buildGraded || []);
+    const segCell = (i) => {
+      const p = bl && bl.open === S.open
+        ? bl.strip.find(x => x.i === i) : null;
+      const done = i < live.elapsed;
+      const arrow = done ? "✓" : !p ? "·"
+        : p.dir > 0 ? "▲" : p.dir < 0 ? "▼" : "—";
+      const col = done ? "var(--mut)" : !p ? "var(--mut)"
+        : p.dir > 0 ? "var(--up)" : p.dir < 0 ? "var(--dn)" : "#ffd166";
+      return '<div class="tile" style="text-align:center;padding:4px 2px" title="' +
+        (p ? escapeHtml(p.label) + " · " + p.conf + "% conf" : "segment " + (i + 1)) +
+        '"><span>' + (i + 1) + '</span><b style="color:' + col + '">' +
+        arrow + '</b><small>' + (done ? "done" : p ? p.conf + "%" : "") +
+        '</small></div>';
+    };
+    h += '<div class="tiny" style="margin:8px 0 4px"><b>DNA Builder</b> ' +
+      '(predicted shapes, shadow) · graded ' +
+      (bs.n ? bs.dirPct + "% direction · " + bs.exactPct +
+        "% exact · n=" + bs.n + (bs.thin ? " (thin)" : "")
+        : "grading as candles close") + '</div>' +
+      '<div style="display:grid;grid-template-columns:repeat(15,1fr);gap:3px">' +
+      Array.from({length: 15}, (_, i) => segCell(i)).join("") + '</div>' +
+      '<div class="tiny" style="margin-top:4px">Builder = constructed ' +
+      'from matched clones + dynamic + local · Matcher/Clone Scanner = ' +
+      'past windows like this · Stability = actual vs preserved forecast</div>';
+  } catch (e) {}
   const tile = (label, val, note) => '<div class="tile"><span>' + label + '</span><b>' +
     escapeHtml(val) + '</b>' + (note ? '<small>' + escapeHtml(note) + '</small>' : "") + '</div>';
   let h = '<div class="tiles">' +
@@ -8216,7 +8375,7 @@ let DNA = {snaps: [], graded: [], live: null, lastRun: 0, lastRender: 0,
   lastBucket: null, templatesAt: 0, templates: [], err: "",
   templatesCountCached: 0, templatesStale: false, restoring: false,
   sandbox: {on: false, segs: null, sel: 0, swapArm: null, name: "", topHidden: false, autoFill: false, autoFillNote: "", autoFillOpen: null},
-  scenarios: [], sbGraded: [],
+  scenarios: [], sbGraded: [], buildSnaps: [], buildGraded: [], buildLive: null,
   lab: {running: false, paused: false, done: 0, target: 500, results: [], err: ""}};
 try {
   const d = JSON.parse(localStorage.getItem(DNA_KEY) || "null");
@@ -8224,8 +8383,10 @@ try {
     DNA.graded = (d.graded || []).slice(-640);
     DNA.scenarios = (d.scenarios || []).slice(-50);
     DNA.sbGraded = (d.sbGraded || []).slice(-200);
+    DNA.buildSnaps = (d.buildSnaps || []).slice(-120);
+    DNA.buildGraded = (d.buildGraded || []).slice(-1200);
     if (d.lab && Array.isArray(d.lab.results)) DNA.lab.results = d.lab.results.slice(-1000);
-    if (d.ui) { DNA.sandbox.topHidden = !!d.ui.topHidden;
+    if (d.ui) { DNA.sandbox.topHidden = false; // v90: best clone always shown by default
       DNA.sandbox.autoFill = !!d.ui.autoFill;
       DNA.sandbox.autoFillNote = d.ui.autoFillNote || "";
       DNA.templatesCountCached = +d.ui.templatesCount || 0; } }
@@ -8235,8 +8396,10 @@ function dnaSave() {
     {snaps: DNA.snaps.slice(-320), graded: DNA.graded.slice(-640),
      scenarios: DNA.scenarios.slice(-50),
      sbGraded: DNA.sbGraded.slice(-200),
+     buildSnaps: (DNA.buildSnaps || []).slice(-120),
+     buildGraded: (DNA.buildGraded || []).slice(-1200),
      lab: {results: DNA.lab.results.slice(-1000)},
-     ui: {topHidden: !!DNA.sandbox.topHidden,
+     ui: {topHidden: false,
        autoFill: !!DNA.sandbox.autoFill,
        autoFillNote: DNA.sandbox.autoFillNote || "",
        templatesCount: Math.max(DNA.templates.length,
@@ -8383,6 +8546,53 @@ function dnaTrack(m, now) {
   try {
     DNA.live = dnaCompute(now);
     DNA.err = "";
+    // v90 DNA Window Builder (shadow): freeze first prediction per
+    // segment, grade as each candle closes. No trade influence.
+    try {
+      const live = DNA.live;
+      let localPUp = null;
+      try { const lm = window.__lpLocalModel && window.__lpLocalModel.current();
+        if (lm && lm.pUp != null) localPUp = lm.pUp; } catch (e) {}
+      const strip = lpDnaBuildStrip({elapsed: live.elapsed,
+        clones: live.match.top, dynSegs: live.dynamic, localPUp,
+        strikeBps: S.strike > 0 && S.price > 0
+          ? (S.price / S.strike - 1) * 10000 : null});
+      DNA.buildLive = {open: S.open, at: Math.round(now),
+        elapsed: live.elapsed, strip};
+      let snap = DNA.buildSnaps.find(s => s.open === S.open);
+      if (!snap) { snap = {open: S.open, preds: {}};
+        DNA.buildSnaps.push(snap);
+        DNA.buildSnaps = DNA.buildSnaps.slice(-120); }
+      for (const p of strip)
+        if (!(p.i in snap.preds) && p.label !== "missing")
+          snap.preds[p.i] = p;
+      // grade closed segments of this + previous window
+      let gradedAny = false;
+      for (const s of DNA.buildSnaps) {
+        for (const k in s.preds) {
+          const i = +k;
+          if (s.preds[k].graded) continue;
+          const segEnd = s.open + (i + 1) * 60;
+          if (now < segEnd) continue;
+          let actual = null;
+          if (s.open === S.open) actual = live.actual[i];
+          else {
+            const row = (WH2.rows || []).find(w => +w.open === +s.open);
+            if (row && row.path && row.path[i + 1] != null &&
+                row.path[i] != null)
+              actual = lpDnaSeg(i, row.path[i], row.path[i + 1],
+                null, null, row.strike || S.strike);
+          }
+          if (!actual) continue;
+          const g = lpDnaBuildGradeSeg(s.preds[k], actual);
+          if (g) { DNA.buildGraded.push(Object.assign(
+            {open: s.open, at: Math.round(now)}, g));
+            s.preds[k].graded = true; gradedAny = true; }
+        }
+      }
+      DNA.buildGraded = DNA.buildGraded.slice(-1200);
+      if (gradedAny) dnaSave();
+    } catch (e) { logErr("dna-builder", e); }
     // v83 auto-fill: new window -> refill sandbox from best clone.
     try { if (DNA.sandbox.autoFill &&
         DNA.sandbox.autoFillOpen !== S.open)
@@ -10083,6 +10293,28 @@ document.addEventListener("click", (e) => {
   b.textContent = "Force Fire (paper override)";
   forceFirePaper();
 });
+let lpAutoWaitSince = 0, lpAutoWaitLoggedAt = 0;
+function lpAutoWaitingWatch(now, why) {
+  if (!why) { lpAutoWaitSince = 0; return; }
+  if (!lpAutoWaitSince) lpAutoWaitSince = now;
+  // Watchdog: Auto waiting >2 windows while quotes are fresh is a bug,
+  // not patience. Log once per 30m so Live Check/Proof surface it.
+  if (now - lpAutoWaitSince > 1800 && kFresh(now) &&
+      now - lpAutoWaitLoggedAt > 1800) {
+    lpAutoWaitLoggedAt = now;
+    try {
+      const log = JSON.parse(localStorage.getItem("lp_watchdog_log_v1") || "[]");
+      log.push({id: "auto-waiting-signals",
+        day: Math.floor(Date.now() / 86400000),
+        at: Math.round(now), sev: "warn",
+        msg: "Auto waiting >2 windows with fresh quotes: " + why,
+        count: 1});
+      localStorage.setItem("lp_watchdog_log_v1",
+        JSON.stringify(log.slice(-200)));
+    } catch (e) {}
+    logErr("auto-waiting", new Error(why));
+  }
+}
 function autoTrade(m, now) {
   const ap0 = alwaysPaperState();
   const apPending0 = ap0.active && ap0.remaining > 0 && !ST.kDemo && !ap0.kill;
@@ -10091,15 +10323,30 @@ function autoTrade(m, now) {
       always: ST.alwaysPaperTrade, mirror: !!ST.kDemo, kill: ap0.kill,
       entered: ap0.entered, enteredSide: ap0.enteredSide, left: m.left}).status;
   }
+  lpTickStamp("auto");
   try { runExitManager(m, now); } catch (e) { logErr("exit-manager", e); }
   if (!ST.auto) { autoAlwaysStatus = ""; autoWhy = "Auto OFF — turn Auto on (Force Fire paper override still available)"; return; }
+  // v90 root-cause fix: CALLS/TELL were only refreshed when the Call
+  // Maker card was visible; collapsed/off-screen/other-view starved
+  // Auto for hours ("waiting for live signals"). Auto now recovers its
+  // own signals directly, regardless of module visibility.
+  if (!CALLS || CALLS.close !== S.close) {
+    try { runAnalysis(m, now); } catch (e) { logErr("auto-signal-recovery", e); }
+  }
   if (!TELL || TELL.close !== S.close) {
-    autoWhy = ap0.active
-      ? "Always-trade: waiting for live signals — retries every tick"
-      : "waiting for live signals for this window — retries every tick";
+    try { renderTeller(m, now); } catch (e) { logErr("auto-teller-recovery", e); }
+  }
+  if (!TELL || TELL.close !== S.close) {
+    const missing = lpAutoSignalWhy({hasModel: !!m, hasCalls: !!CALLS,
+      callsClose: CALLS ? CALLS.close : null, hasTell: !!TELL,
+      tellClose: TELL ? TELL.close : null, close: S.close});
+    autoWhy = (ap0.active ? "Always-trade: " : "") + missing +
+      " — retries every tick";
     if (ap0.active) autoAlwaysStatus = autoWhy;
+    lpAutoWaitingWatch(now, autoWhy);
     return;
   }
+  lpAutoWaitingWatch(now, "");
   // Stale tick / required-Kalshi normally fail closed. A pending guaranteed
   // PAPER entry still retries and, at the deadline, fills SIMULATED at the
   // model price (tagged, excluded) — never real money.
@@ -10691,16 +10938,25 @@ const sellPnl = (q, b) => { const x = exitPriceFor(q, b);
   return q.n * x / 100 - (feeOnFor(q) && x > 0 ? feeFor(q.n, x) : 0) - (q.cost || 0) - (q.fee || 0); };
 function sell(id) {
   const q = A.pos.find((x) => x.id === id && x.status === "open"), m = model(nowS());
-  if (q && q.live) return toast("Real order: sell it on Kalshi");
-  const b = q ? markC(q, m) : null;
-  if (b == null) return toast("Can't sell now");
+  const now = nowS();
+  const realBid = q && K.m && q.close === S.close ? (q.side === "UP" ? K.m.yb : K.m.nb) : null;
+  const plan = lpSellPlan({live: !!(q && q.live), open: !!q,
+    close: q ? q.close : null, now,
+    bid: realBid != null ? clamp(Math.round(realBid), 0, 99) : null,
+    quoteFresh: kFresh(now), quoteAgeS: K.at ? now - K.at : null,
+    modelBid: q && m ? clamp(Math.round(
+      (q.side === "UP" ? m.p : 1 - m.p) * 100 - 1), 0, 99) : null});
+  if (!plan.allow) return toast(plan.why);
+  const b = plan.bid;
+  if (plan.simulated) q.simulated = true;
+  q.exitSrc = plan.src;
   const x = exitPriceFor(q, b);
   const pnl = sellPnl(q, b), exitFee = feeOnFor(q) && x > 0 ? feeFor(q.n, x) : 0;
   A.balance += (q.cost || 0) + (q.fee || 0) + pnl; q.status = "sold"; q.sold = x; q.exitBid = b;
   q.exitSlip = b - x; q.ts = nowS(); q.pnl = pnl; q.final = null;
   q.exitFee = exitFee; q.feeTotal = (q.fee || 0) + exitFee;
   updateLossStreak(pnl);
-  save(); dirty = true; toast("Sold " + q.side + " #" + q.id + " at " + x + "¢" + (q.exitSlip ? " (bid " + b + "¢ − " + q.exitSlip + "¢ slip)" : "") + " · " + sgn$(pnl));
+  save(); dirty = true; toast("Sold " + q.side + " #" + q.id + " at " + x + "¢" + (q.exitSlip ? " (bid " + b + "¢ − " + q.exitSlip + "¢ slip)" : "") + (plan.note ? " · " + plan.note : "") + " · " + sgn$(pnl));
   sendWebhook("SOLD " + q.side + " #" + q.id + " @ " + x + "¢ · " + sgn$(pnl));
 }
 function done(q, win, final, src) {
@@ -11149,7 +11405,13 @@ function ui(now) {
     try { dynamicForecast(); } catch (e) {}
   }
 
-  if (!m) return;
+  if (!m) { // v90: collapsed summaries stay honest even pre-price
+    if (lpPerfDue(LP_PERF.last.summaries, now, 2000)) {
+      LP_PERF.last.summaries = now;
+      try { lpModuleSummaries(); } catch (e) {}
+    }
+    return;
+  }
   const diff = S.price - S.strike;
   const diffTxt = (diff >= 0 ? "+" : "-") + fmt$(Math.abs(diff)).replace("-", "") + " vs target";
   const left = Math.floor(m.left);
@@ -11207,10 +11469,12 @@ function ui(now) {
   } catch(e) { logErr("forecast", e); }
   }
   try { maybeAutoAskAI(now); } catch(e) {}
-  if (lpPerfDue(LP_PERF.last.coach, now, perfPlan.moduleMs) &&
-      (lpPerfModuleVisible("coachCard") || lpPerfModuleVisible("oracleCard"))) {
+  if (lpPerfDue(LP_PERF.last.coach, now,
+      (lpPerfModuleVisible("coachCard") || lpPerfModuleVisible("oracleCard"))
+        ? perfPlan.moduleMs : perfPlan.moduleMs * 6)) {
   LP_PERF.last.coach = now; lpPerfCount("coach");
-  try { if (ST.showOracle !== false && lpPerfModuleVisible("oracleCard")) renderOracle(m, now); } catch (e) { logErr("oracle", e); }
+  lpTickStamp("coach");
+  try { if (ST.showOracle !== false) { renderOracle(m, now); lpTickStamp("oracle"); } } catch (e) { lpTickStamp("oracle", e); logErr("oracle", e); }
   try {
     const coach = $("#tradeCoachText");
     if (coach) {
@@ -11260,15 +11524,22 @@ function ui(now) {
     ["ctx", "ctxCard", () => renderCtx(now)],
     ["dna", "dnaCard", () => renderDna(now)],
     ["proof", "proofCard", () => renderProof(now)]];
+  // v90: collapsed/off-screen/other-view modules still tick (slower),
+  // so summaries + signals stay live; only paint cost is throttled.
+  // Call Maker ticks fast while Auto is on — Auto depends on it.
   let heavyRun = 0;
-  for (let k = 0; k < heavyTasks.length &&
-       heavyRun < perfPlan.maxHeavyPerTick; k++) {
+  for (let k = 0; k < heavyTasks.length; k++) {
     const [name, cardId, fn] =
       heavyTasks[(LP_PERF.heavyIdx + k) % heavyTasks.length];
-    if (!lpPerfDue(LP_PERF.last[name], now, perfPlan.heavyMs)) continue;
-    if (!lpPerfModuleVisible(cardId)) continue;
+    const vis = lpPerfModuleVisible(cardId);
+    let dueMs = vis ? perfPlan.heavyMs : perfPlan.heavyMs * 4;
+    if (name === "call" && ST.auto) dueMs = Math.min(dueMs, 2000);
+    if (curView !== "trade" && !vis) dueMs = Math.max(dueMs, 12000);
+    if (!lpPerfDue(LP_PERF.last[name], now, dueMs)) continue;
+    if (heavyRun >= perfPlan.maxHeavyPerTick + (vis ? 0 : 1)) continue;
     LP_PERF.last[name] = now; lpPerfCount(name); heavyRun++;
-    try { fn(); } catch (e) { logErr(name, e); }
+    try { fn(); lpTickStamp(name); }
+    catch (e) { lpTickStamp(name, e); logErr(name, e); }
   }
   LP_PERF.heavyIdx = (LP_PERF.heavyIdx + 1) % heavyTasks.length;
   if (heavyRun) dirty = true;
@@ -11280,7 +11551,7 @@ try { const _fcEl = $("#predictionStatus"); if (_fcEl) _fcEl.setAttribute("aria-
   try { dynCandleTrack(now); } catch (e) { logErr("dyn-candles", e); }
   try { dnaTrack(m, now); } catch (e) { logErr("dna-track", e); }
   try { gfRender(m, now); } catch (e) { logErr("graph-focus", e); }
-  if ((ST.showTell || ST.auto || A.pos.some(q => q.status === "open" && (q.auto || ST.exitManageManual))) && now - lastTell > 1) { lastTell = now; try { renderTeller(m, now); } catch (e) { logErr("teller", e); } try { autoTrade(m, now); } catch (e) { logErr("auto-trade", e); } }
+  if ((ST.showTell || ST.auto || A.pos.some(q => q.status === "open" && (q.auto || ST.exitManageManual))) && now - lastTell > 1) { lastTell = now; try { renderTeller(m, now); lpTickStamp("teller"); } catch (e) { lpTickStamp("teller", e); logErr("teller", e); } try { autoTrade(m, now); } catch (e) { logErr("auto-trade", e); } }
   if (ST.auto && PROF.aiOn && PROF.aiEndpoint) { try { runAutoAI(now); } catch (_) {} }
   if (dirty || now - lastList > 1) {
     lpPerfCount("lists"); renderLists(); lpModuleSummaries();
@@ -11372,39 +11643,81 @@ async function lpSyncNow(manual) {
 }
 window.__lpSyncNow = lpSyncNow;
 function lpModuleSummaries() {
-  // v88: collapsed modules show live summary, not stale "Waiting".
+  // v90: every collapsed tile shows a live readout + tick age.
+  // Writes sub-line AND chip; only when text changed (cheap).
+  const now = nowS();
+  const age = name => { const a = lpTickAge(name, now);
+    return a == null ? "not ticked yet" : a < 2 ? "just now" : a + "s ago"; };
+  const set = (id, sub, chip) => {
+    const card = document.getElementById(id); if (!card) return;
+    if (!card.classList.contains("collapsed") &&
+        !card.classList.contains("qol-collapsed")) return;
+    const s = card.querySelector(".sec-s");
+    if (s && sub && s.textContent !== sub) s.textContent = sub;
+    const c = card.querySelector(".chip");
+    if (c && chip && c.textContent !== chip) c.textContent = chip;
+  };
   try {
-    const set = (id, txt) => {
-      const card = document.getElementById(id); if (!card) return;
-      if (!card.classList.contains("collapsed") &&
-          !card.classList.contains("qol-collapsed")) return;
-      const sub = card.querySelector(".sec-s");
-      if (sub && txt) sub.textContent = txt;
-    };
-    const dna = (() => { try { return dnaStatus(); } catch (e) { return null; } })();
-    set("dnaCard", dna ? "DNA " + lpPctText(dna.predUp) + " UP \u00b7 " +
-      dna.templates + " templates \u00b7 " + dna.graded + " graded (running)" : "DNA running");
+    const m = model(now);
+    const open = A.pos.filter(q => q.status === "open");
+    set("beginnerCard",
+      m ? (m.p >= 0.5 ? "UP" : "DOWN") + " " +
+        Math.round(Math.max(m.p, 1 - m.p) * 100) + "% · " +
+        Math.max(0, Math.round(m.left)) + "s left" : "waiting for price",
+      m ? Math.round(m.p * 100) + "% UP" : "—");
+    set("oracleCard", "ticked " + age("oracle") + " · shadow", "SHADOW");
+    try { const pr = lpProofCenterData(now);
+      set("proofCard", pr.ticking + "/" + pr.total + " ticking · " +
+        pr.recorded + " recorded windows", pr.ticking + "/" + pr.total);
+    } catch (e) { set("proofCard", "ticked " + age("proof"), "—"); }
+    set("callCard", CALLS && CALLS.close === S.close && CALLS.top
+      ? "best " + CALLS.top.side + " · edge " +
+        (CALLS.topEv >= 0 ? "+" : "") + CALLS.topEv.toFixed(1) +
+        "¢ · ticked " + age("call")
+      : "recovering signals · ticked " + age("call"),
+      CALLS && CALLS.top ? CALLS.top.side : "—");
+    set("tellCard", TELL && TELL.close === S.close
+      ? TELL.title + " · ticked " + age("teller")
+      : "recovering · ticked " + age("teller"),
+      TELL && TELL.b ? TELL.b : "—");
+    set("coachCard", "ticked " + age("coach"), "COACH");
+    set("aiCard", PROF.aiOn ? "AI on · memory " +
+        (typeof AI_MEM !== "undefined" ? AI_MEM.length : 0) : "AI off",
+      PROF.aiOn ? "ON" : "OFF");
+    set("autoCard", (ST.auto ? "Auto ON " + (ST.autoMode || "signal") +
+        (ST.alwaysPaperTrade ? " + always-paper" : "") : "Auto OFF") +
+      " · " + open.length + " open · " + (autoWhy || "").slice(0, 60),
+      ST.auto ? "ON · " + open.length + " open" : "OFF");
+    set("forecasterCard", "ticked " + age("forecaster") + " · " +
+      PRED_HIST.filter(f => f.res).length + " graded", "FCST");
+    try { const lm = window.__lpLocalModel;
+      const g = lm && lm.gate ? lm.gate() : null;
+      set("localCard", g ? "gate " + g.n + "/100 · shadow" : "loading",
+        g ? g.n + "/100" : "—");
+    } catch (e) {}
     const R = typeof PS !== "undefined" ? PS.res : null;
-    set("patCard", R ? R.active + " patterns active \u00b7 " +
-      Math.round(R.pUp * 100) + "% UP (running)" : candleWaitText());
-    set("ctxCard", CTX.live ? "Context: " + (CTX.live.tags || []).join(", ") +
-      " (running)" : "Context collecting (running)");
-    set("autoCard", ST.auto ? "Auto ON \u00b7 " + (autoWhy || "watching") :
-      "Auto off");
-    set("callCard", CALLS ? "Best " + CALLS.top.side + " \u00b7 edge " +
-      (CALLS.topEv >= 0 ? "+" : "") + CALLS.topEv.toFixed(1) + "\u00a2" : "Call Maker running");
-    set("proofCard", "Proof: sync " + (LP_SYNC.at ?
-      new Date(LP_SYNC.at * 1000).toLocaleTimeString() : "not yet") +
-      (LP_SYNC.err ? " \u00b7 " + LP_SYNC.err : ""));
-    set("oracleCard", "Oracle running \u00b7 expand for grade/confluence");
-    set("learnCard", "Learning running in background");
-    set("settleCard", "Settlement timing running (shadow)");
-    set("eventsCard", "Graph events running (shadow)");
-    set("boardCard", "Pattern scoreboard running");
-    set("whaleCard", "Whale watch running");
-    set("forecasterCard", "Forecaster running");
-  } catch (e) {}
+    set("patCard", R ? R.active + " patterns active · " +
+      Math.round(R.pUp * 100) + "% UP · ticked " + age("patterns")
+      : "ticked " + age("patterns"), "PAT");
+    set("eventsCard", "ticked " + age("events") + " · shadow", "EVT");
+    set("learnCard", "ticked " + age("learning") + " · shadow", "LEARN");
+    set("settleCard", "ticked " + age("settle") + " · shadow", "SETTLE");
+    set("ctxCard", (CTX.live ? "Context: " + (CTX.live.tags || []).join(", ")
+      : "collecting") + " · ticked " + age("ctx"), "CTX");
+    try { const d = dnaStatus();
+      const bs = lpDnaBuildStats(DNA.buildGraded || []);
+      set("dnaCard", "matcher " + d.templates + " templates · builder " +
+        (bs.n ? bs.dirPct + "% dir (" + bs.n + " segs)" : "grading…") +
+        " · ticked " + age("dna"),
+        bs.n ? "BLD " + bs.dirPct + "%" : "DNA");
+    } catch (e) { set("dnaCard", "ticked " + age("dna"), "DNA"); }
+    set("boardCard", "ticked " + age("board"), "BOARD");
+    set("whaleCard", "ticked " + age("whales"), "WHALE");
+    set("gfSystemCard", "ticked " + age("teller"), "SYS");
+    set("settingsCard", "tap to open settings", "⚙");
+  } catch (e) { logErr("summaries", e); }
 }
+
 function renderHome() {
   const st = getStats();
   $("#hBal").textContent = fmt$(A.balance);
@@ -11459,7 +11772,7 @@ function renderLists() {
   const mm = model(nowS());
   const rows = S.tab === "open" ? A.pos.filter((q) => q.status === "open").reverse()
                                 : A.pos.filter((q) => q.status !== "open").reverse().slice(0, 60);
-  if (S.tab === "open" && rows.some((q) => markC(q, mm) != null)) { const sa = document.createElement("button"); const cf = armed.id === "all" && nowS() - armed.t < 3; sa.className = "sellbtn sellall" + (cf ? " cf" : ""); sa.dataset.sellall = "1"; sa.textContent = cf ? "Confirm sell all" : "Sell all"; el.appendChild(sa); }
+  if (S.tab === "open" && rows.some((q) => !q.live)) { const sa = document.createElement("button"); const cf = armed.id === "all" && nowS() - armed.t < 3; sa.className = "sellbtn sellall" + (cf ? " cf" : ""); sa.dataset.sellall = "1"; sa.textContent = cf ? "Confirm sell all" : "Sell all"; el.appendChild(sa); }
   if (!rows.length) { const e = document.createElement("div"); e.className = "empty"; e.textContent = S.tab === "open" ? "No open bets. Tap BUY UP or BUY DOWN." : "No settled bets yet."; el.appendChild(e); return; }
   for (const q of rows) {
     const div = document.createElement("div"); div.className = "pos";
@@ -14275,33 +14588,57 @@ requestAnimationFrame(draw);
     ST.showForecastGrades, ST.localModelOverlay, ST.chartGrid,
     ST.chartStrike, ST.winShade, ST.cc, ST.ghostColor].join(",");
   const key = lpChartStaticKey({w, h, dpr, range: S.range,
-    zoom: Math.round(V.zoom * 100), pan: Math.round(V.pan),
+    zoom: Math.round(V.zoom * 100), pan: 0,
     yz: Math.round(V.yz * 100), open: S.open, close: S.close,
-    strike: Math.round(S.strike), minute: Math.floor(now0 / 60),
+    strike: Math.round(S.strike), minute: 0,
     candleLast: S.candles.length ? S.candles[S.candles.length - 1][0] : 0,
     predFor: typeof PRED !== "undefined" && PRED ? PRED.for : 0,
     predHist: PRED_HIST.length + ":" +
       (PRED_HIST.length && PRED_HIST[PRED_HIST.length - 1].res ? 1 : 0),
-    dynVersion: typeof DYN !== "undefined" ? DYN.version : 0,
+    dynVersion: 0,
     whVer: WH2.ver, positions: A.pos.length,
     events: typeof GE !== "undefined" && GE.live ? GE.live.length : 0,
-    yBucket: Math.round((yMin || 0) / 25) + ":" + Math.round((yMax || 0) / 25),
-    priceDir: S.disp >= S.strike ? 1 : 0, settings: settingsKey});
+    yBucket: Math.round((yMin || 0) / 50) + ":" + Math.round((yMax || 0) / 50),
+    priceDir: 0, settings: settingsKey});
   const decision = lpChartFrameDecision({
     hasStatic: !!(LP_CHART_STATIC.canvas && LP_CHART_STATIC.meta),
     keyChanged: LP_CHART_STATIC.key !== key,
     ageMs: pn - LP_CHART_STATIC.at, staticMs: perfPlan.chartStaticMs});
-  if (decision === "blit") {
+  // Pan-drag: translate the static layer instead of full redraw per
+  // move (3h+ ranges: 1px = many seconds, key churned every frame and
+  // drag felt frozen). Full redraw settles on release (V.cx null).
+  const panDrag = V.cx != null && LP_CHART_STATIC.meta &&
+    LP_CHART_STATIC.key === key &&
+    Math.abs(V.pan - (LP_CHART_STATIC.pan || 0)) > 0.5;
+  if (decision === "blit" || panDrag) {
     LP_PERF.staticHit++;
     g.clearRect(0, 0, w, h);
-    g.drawImage(LP_CHART_STATIC.canvas, 0, 0, w, h);
-    lpChartDynamicOverlay(g, w, h, LP_CHART_STATIC.meta);
+    const meta = LP_CHART_STATIC.meta;
+    const span = meta.t1 - meta.t0;
+    const offPx = span > 0
+      ? (V.pan - (LP_CHART_STATIC.pan || 0)) / span * meta.PW : 0;
+    if (panDrag && Math.abs(offPx) < meta.PW * 0.85) {
+      g.drawImage(LP_CHART_STATIC.canvas, offPx, 0, w, h);
+      const shifted = Object.assign({}, meta, {
+        t0: meta.t0 - (V.pan - (LP_CHART_STATIC.pan || 0)),
+        t1: meta.t1 - (V.pan - (LP_CHART_STATIC.pan || 0))});
+      lpChartDynamicOverlay(g, w, h, shifted);
+    } else if (!panDrag) {
+      g.drawImage(LP_CHART_STATIC.canvas, 0, 0, w, h);
+      lpChartDynamicOverlay(g, w, h, meta);
+    } else {
+      // panned past blit range: fall through to full redraw below
+      LP_PERF.staticHit--;
+      return drawFullNow();
+    }
     const ms = performance.now() - pn;
     lpPerfSection("dynamic", ms);
     LP_PERF.drawMs.push(ms); if (LP_PERF.drawMs.length > 90) LP_PERF.drawMs.shift();
     lpPerfCount("chartBlit");
     return;
   }
+  return drawFullNow();
+  function drawFullNow() {
   LP_PERF.staticMiss++;
   if (!LP_CHART_STATIC.canvas)
     LP_CHART_STATIC.canvas = document.createElement("canvas");
@@ -14316,6 +14653,7 @@ requestAnimationFrame(draw);
   try { drawChartFull(sg, w, h, perfPlan, pn, frameGap); }
   finally { LP_CHART_RENDER_STATIC = false; }
   LP_CHART_STATIC.key = key; LP_CHART_STATIC.at = pn;
+  LP_CHART_STATIC.pan = V.pan;
   LP_CHART_STATIC.meta = {t0: V.t0, t1: V.t1, yMin, yMax,
     L: V.L, PW: V.PW, T: V.T, PH: V.PH, R: 66};
   g.clearRect(0, 0, w, h);
@@ -14327,6 +14665,7 @@ requestAnimationFrame(draw);
   LP_PERF.drawMs.push(totalMs);
   if (LP_PERF.drawMs.length > 90) LP_PERF.drawMs.shift();
   lpPerfCount("chart");
+  }
 }
 function drawChartFull(g, w, h, perfPlan, pn, frameGap) {
   const now = nowS();
@@ -14371,7 +14710,7 @@ function drawChartFull(g, w, h, perfPlan, pn, frameGap) {
   pts.push([now, S.price, 4]); // endpoint IS live price (label asserts equal)
   const ptsIn = pts.filter(q => q[0] >= t0 - 120 && q[0] <= t1);
   const SEG = lpChartSegments(
-    lpDownsamplePts(ptsIn, LONG ? 900 : perfPlan.chartMaxPoints),
+    lpDownsamplePts(ptsIn, LONG ? Math.min(900, Math.max(360, w - 72)) : perfPlan.chartMaxPoints),
     LONG ? {gapSec: Math.max(300, (t1 - t0) / 240), jumpLim: 0.015} : null);
   const ptsD = SEG.points;
   const lastPt = SEG.points.length ? SEG.points[SEG.points.length - 1] : null;
@@ -14485,7 +14824,7 @@ function drawChartFull(g, w, h, perfPlan, pn, frameGap) {
     (chartMode === "candle" ||
      (ST.showRangeCandles !== false && (S.range > 15 || t1 < S.close)));
   if (drawActualCandles) {
-    const visible = lpAggregateCandles(S.candles, t0, t1, 240);
+    const visible = lpAggregateCandles(S.candles, t0, t1, Math.min(240, Math.max(80, Math.round(PW / 3))));
     const cw = clamp(PW / Math.max(visible.length, 1) * .58, 2, 9);
     g.save();
     g.globalAlpha = chartMode === "candle" ? 1 : 0.55;
@@ -15214,7 +15553,7 @@ $("#fee").checked = A.fee !== false; $("#fee").onchange = () => { A.fee = $("#fe
 
 $("#list").addEventListener("pointerdown", (e) => {
   const all = e.target.closest("[data-sellall]");
-  if (all) { const now = nowS(); if (!ST.confirmSell || (armed.id === "all" && now - armed.t < 3)) { armed.id = null; const m = model(now); let c = 0; for (const q of A.pos.filter((x) => x.status === "open")) if (markC(q, m) != null) { sell(q.id); c++; } toast("Sold " + c + " position" + (c === 1 ? "" : "s")); } else { armed.id = "all"; armed.t = now; renderLists(); } return; }
+  if (all) { const now = nowS(); if (!ST.confirmSell || (armed.id === "all" && now - armed.t < 3)) { armed.id = null; let c = 0, blocked = 0; for (const q of A.pos.filter((x) => x.status === "open")) { const before = q.status; sell(q.id); if (q.status !== before) c++; else blocked++; } toast("Sold " + c + " position" + (c === 1 ? "" : "s") + (blocked ? " · " + blocked + " blocked (real/closed — see toast)" : "")); } else { armed.id = "all"; armed.t = now; renderLists(); } return; }
   const b = e.target.closest("[data-sell]"); if (!b) return;
   const id = +b.dataset.sell, now = nowS();
   if (!ST.confirmSell || (armed.id === id && now - armed.t < 3)) { armed.id = null; sell(id); } else { armed.id = id; armed.t = now; renderLists(); }
@@ -15305,6 +15644,10 @@ function lpPreserveScroll(fn) {
 window.__lpPreserveScroll = lpPreserveScroll;
 function lpSetModuleCollapsed(card, collapsed, dispatch) {
   card.classList.toggle("collapsed", collapsed);
+  if (!collapsed) { // v90: expanding forces immediate repaint
+    for (const k in LP_PERF.last) LP_PERF.last[k] = 0;
+    try { lpModuleSummaries(); } catch (e) {}
+  }
   ST.collapsed[card.id] = collapsed;
   const b = card.querySelector(".module-toggle");
   if (b) { b.textContent = collapsed ? "Expand" : "Collapse";
@@ -16441,7 +16784,7 @@ renderAI();
 
 renderLists();
 setView(curView);
-if ("serviceWorker" in navigator && location.protocol.startsWith("http") && !(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())) navigator.serviceWorker.register("sw.js?v=20261224n").catch(() => {});
+if ("serviceWorker" in navigator && location.protocol.startsWith("http") && !(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())) navigator.serviceWorker.register("sw.js?v=20261224o").catch(() => {});
 syncAutoUI(); try { renderAuto(nowS()); } catch (e) {}
 if ($("#feedRetryBtn")) $("#feedRetryBtn").onclick = () => {
   toast("Retrying Coinbase + Kalshi feeds…");
