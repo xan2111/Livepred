@@ -562,12 +562,76 @@ async function liveCheckRoute(req, env, u) {
   return j({error: "Not found"}, 404);
 }
 
+// ---- Optional web password gate (off unless WEB_GATE_PASSWORD_HASH secret set) ----
+// Server-side check before static app files are served. Does not hide client JS
+// from anyone who has the password/APK/repo; see GATE-SETUP.md. /api/* keeps its
+// existing auth rules; update.json + APK stay reachable for the app updater.
+async function gateSha256Hex(s) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+function gateEq(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
+  let d = 0; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+}
+async function gateCookieValue(env) { return gateSha256Hex("lp-gate:" + env.WEB_GATE_PASSWORD_HASH); }
+async function gateAuthed(req, env) {
+  if (!env.WEB_GATE_PASSWORD_HASH) return true;
+  const m = /(?:^|;\s*)lp_gate=([0-9a-f]{64})/.exec(req.headers.get("Cookie") || "");
+  return !!m && gateEq(m[1], await gateCookieValue(env));
+}
+function gateLoginPage() {
+  const html = "<!doctype html><html><head><meta charset='utf-8'>" +
+    "<meta name='viewport' content='width=device-width,initial-scale=1'>" +
+    "<title>Livepred</title><style>body{background:#050508;color:#fff;font-family:system-ui,sans-serif;" +
+    "display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0}" +
+    ".box{text-align:center;padding:24px}h1{letter-spacing:4px;margin:0}" +
+    ".sub{color:#ff2d37;letter-spacing:6px;font-size:13px;margin:6px 0 28px}" +
+    "input{background:#111;border:1px solid #333;color:#fff;padding:12px 16px;border-radius:10px;" +
+    "font-size:16px;width:240px;text-align:center}button{display:block;margin:14px auto 0;" +
+    "background:#dc1e28;color:#fff;border:0;padding:12px 32px;border-radius:10px;font-size:16px;cursor:pointer}" +
+    "#err{color:#ff2d37;min-height:20px;font-size:14px}</style></head><body><div class='box'>" +
+    "<h1>LIVEPRED</h1><div class='sub'>LIVE PREDATOR</div>" +
+    "<form id='f'><input id='p' type='password' placeholder='Password' autocomplete='current-password' autofocus>" +
+    "<button type='submit'>Enter</button><div id='err'></div></form></div>" +
+    "<script>document.getElementById('f').addEventListener('submit',async(e)=>{e.preventDefault();" +
+    "const r=await fetch('/api/gate/login',{method:'POST',headers:{'Content-Type':'application/json'}," +
+    "body:JSON.stringify({password:document.getElementById('p').value})});" +
+    "if(r.ok)location.reload();else document.getElementById('err').textContent='Wrong password';});</script>" +
+    "</body></html>";
+  return new Response(html, {status: 401, headers: {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"}});
+}
+
 export default {
   scheduled(event, env, ctx) { ctx.waitUntil((async () => { const rec = await record(env); await aiLoop(env); await bgLoop(env, !!rec); })()); },
   async fetch(req, env) {
     const j = (o, status = 200) => new Response(JSON.stringify(o), {status, headers: {"Content-Type": "application/json"}});
     const u = new URL(req.url);
-    if (!u.pathname.startsWith("/api/")) return new Response("Not found", {status: 404});
+    if (u.pathname === "/api/gate/status")
+      return j({enabled: !!env.WEB_GATE_PASSWORD_HASH, authed: await gateAuthed(req, env)});
+    if (u.pathname === "/api/gate/login" && req.method === "POST") {
+      if (!env.WEB_GATE_PASSWORD_HASH) return j({ok: true, enabled: false});
+      const b = await req.json().catch(() => ({}));
+      const hash = await gateSha256Hex(String(b.password || ""));
+      if (!gateEq(hash, String(env.WEB_GATE_PASSWORD_HASH).toLowerCase()))
+        return j({error: "Wrong password"}, 401);
+      return new Response(JSON.stringify({ok: true}), {headers: {
+        "Content-Type": "application/json", "Cache-Control": "no-store",
+        "Set-Cookie": "lp_gate=" + (await gateCookieValue(env)) +
+          "; Path=/; Max-Age=2592000; HttpOnly; Secure; SameSite=Lax"}});
+    }
+    if (!u.pathname.startsWith("/api/")) {
+      // Static assets. Gate (when enabled) covers app files; updater files stay
+      // reachable so the Android app keeps updating. Gate off = pass through.
+      const open = u.pathname === "/update.json" || u.pathname.endsWith(".apk");
+      if (!open && env.WEB_GATE_PASSWORD_HASH && !(await gateAuthed(req, env))) {
+        if (u.pathname === "/" || u.pathname.endsWith(".html")) return gateLoginPage();
+        return new Response("Locked", {status: 401, headers: {"Cache-Control": "no-store"}});
+      }
+      if (env.ASSETS) return env.ASSETS.fetch(req);
+      return new Response("Not found", {status: 404});
+    }
     if (u.pathname === "/api/live-check" || u.pathname.startsWith("/api/live-check/"))
       return liveCheckRoute(req, env, u);
     if (u.pathname.startsWith("/api/kalshi/")) return kalshiProxy(req, u);
