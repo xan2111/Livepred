@@ -1943,3 +1943,9 @@ input.field,select,input[type="number"],input[type="text"],input[type="url"]{bor
 .betrow,.buyrow{display:flex;flex-wrap:wrap;gap:8px;min-width:0}
 .betrow>* ,.buyrow>*{flex:1 1 140px;min-width:0}
 @media (max-width:1100px){#view-trade #app{grid-template-columns:minmax(0,1fr) clamp(260px,38vw,360px)}}
+
+/* v6.1.1 sticky trade actions: BUY/SELL always reachable, no scroll hunting */
+#view-trade .trade-actions{position:sticky;bottom:8px;z-index:60;background:var(--card,#10172b);box-shadow:0 -6px 24px rgba(0,0,0,.45),0 0 0 1px rgba(255,42,42,.25)}
+#view-trade .trade-actions .two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#view-trade .trade-actions .bet{min-height:56px;touch-action:manipulation}
+#list [data-sellall]{position:sticky;bottom:96px;z-index:55;min-height:44px;touch-action:manipulation}
