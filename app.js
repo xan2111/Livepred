@@ -1,6 +1,6 @@
 (() => {
 "use strict";
-const LP_BUILD = {web: "v91", cache: "20261224p", android: "5.5", versionCode: 46};
+const LP_BUILD = {web: "v92", cache: "20261224q", android: "5.6", versionCode: 47};
 // v74 boot log: every init step timestamped; watchdog banner if boot stalls.
 window.__lpBootLog = [];
 window.__lpBoot = function (step, err) {
@@ -3282,12 +3282,34 @@ function lpPerfVisibleState(o) {
   return o.rect.bottom > -pad && o.rect.top < o.viewportH + pad &&
     o.rect.width > 0 && o.rect.height > 0;
 }
+function lpHeavyPlan(o) {
+  // v92 frame-budget scheduler plan (pure). Collapsed/off-screen modules
+  // tick CHEAP: tick stamp + summary from cached state, no full render /
+  // scan. Visible expanded modules render full, staggered by the caller.
+  // Call Maker stays full while Auto is on (Auto depends on its signals;
+  // autoTrade also self-recovers). Heavy work pauses during chart pan.
+  o = o || {};
+  const heavyMs = o.heavyMs || 3000;
+  if (o.pan && o.name !== "call")
+    return {mode: "skip", dueMs: heavyMs, priority: 9};
+  if (o.name === "call" && o.auto)
+    return {mode: "full", dueMs: Math.min(heavyMs, 2000), priority: 0};
+  if (o.visible && !o.collapsed && o.view === "trade")
+    return {mode: "full", dueMs: heavyMs, priority: 1};
+  return {mode: "cheap", dueMs: Math.max(heavyMs * 4, 12000), priority: 2};
+}
+function lpFrameBudget(o) {
+  o = o || {};
+  return {budgetMs: o.budgetMs || 4, maxFullPerTick: o.maxFullPerTick || 1};
+}
+function lpStaggerMs(idx) { return (idx % 10) * 700 + (idx % 5) * 137; }
 /* lp-perf-pure:end */
 const LP_PERF = {counts: {}, htmlSet: 0, htmlSkip: 0, frames: [], drawMs: [],
   fullDrawMs: [], drawSections: {prep: [], candles: [], bandsCurves: [],
     labels: [], dynamic: []}, staticHit: 0, staticMiss: 0,
   longTasks: 0, longMs: 0, plan: null, planAt: 0, last: {}, heavyIdx: 0,
-  visible: new Set(), observer: null, hudAt: 0, cacheHit: 0, cacheMiss: 0};
+  visible: new Set(), observed: new Set(), observer: null, hudAt: 0,
+  cacheHit: 0, cacheMiss: 0, heavyCost: {}, budgetSkips: 0, cheapTicks: 0};
 function lpPerfSection(name, ms) {
   const a = LP_PERF.drawSections[name]; if (!a || !isFinite(ms)) return;
   a.push(Math.max(0, ms)); if (a.length > 60) a.shift();
@@ -3361,6 +3383,7 @@ function lpPerfObserveModules() {
   if (LP_PERF.observer || typeof IntersectionObserver !== "function") return;
   LP_PERF.observer = new IntersectionObserver(entries => {
     for (const e of entries) {
+      LP_PERF.observed.add(e.target.id);
       if (e.isIntersecting) LP_PERF.visible.add(e.target.id);
       else LP_PERF.visible.delete(e.target.id);
     }
@@ -3368,19 +3391,26 @@ function lpPerfObserveModules() {
   document.querySelectorAll("#sidePanel .card[id]").forEach(el =>
     LP_PERF.observer.observe(el));
 }
+function lpPerfModuleCollapsed(id) {
+  const el = document.getElementById(id);
+  return !el || el.classList.contains("collapsed") ||
+    el.classList.contains("qol-collapsed");
+}
 function lpPerfModuleVisible(id) {
+  // v92: NO getBoundingClientRect/getComputedStyle here — called ~12x per
+  // 250ms ui tick after DOM writes, it forced synchronous layout every
+  // time (major FPS cost). IntersectionObserver set is the truth; a card
+  // the observer has never reported (boot/jsdom/other panel) counts as
+  // visible when expanded so nothing starves.
   if (typeof curView !== "undefined" && curView !== "trade") return false;
+  if (document.hidden) return false;
   const el = document.getElementById(id);
   if (!el) return false;
+  if (el.classList.contains("collapsed") ||
+      el.classList.contains("qol-collapsed")) return false;
   lpPerfObserveModules();
-  const collapsed = el.classList.contains("collapsed") ||
-    el.classList.contains("qol-collapsed");
-  let rect = null;
-  try { rect = el.getBoundingClientRect(); } catch (e) {}
-  if (rect && !rect.width && !rect.height) rect = null; // unknown (jsdom)
-  return lpPerfVisibleState({hidden: document.hidden, collapsed,
-    displayNone: getComputedStyle(el).display === "none",
-    rect, viewportH: window.innerHeight || 0});
+  if (LP_PERF.observed.has(id)) return LP_PERF.visible.has(id);
+  return true;
 }
 function lpPerfStats() {
   const fps = lpPerfMeasuredFps();
@@ -3406,6 +3436,8 @@ function lpPerfStats() {
       bandsCurves: lpPerfSectionAvg("bandsCurves"),
       labels: lpPerfSectionAvg("labels"),
       dynamic: lpPerfSectionAvg("dynamic")},
+    heavyCost: Object.assign({}, LP_PERF.heavyCost),
+    budgetSkips: LP_PERF.budgetSkips, cheapTicks: LP_PERF.cheapTicks,
     plan};
 }
 function lpPerfHudPaint() {
@@ -4421,7 +4453,9 @@ window.__lpAiMemoryImport = (calls) => {
 
 function buildWindowPrediction(start, anchor) {
   const normPath = (w) => { let path = w.path; if (typeof path === "string") { try { path = JSON.parse(path); } catch(e) { return null; } } return Array.isArray(path) ? path : null; };
-  const rows = WH2.rows.map(w => Object.assign({}, w, {path: normPath(w)})).filter(w => w.path && w.path.length >= 12 && w.path.filter(v => v != null && isFinite(v) && v > 0).length >= 12).slice(-2000);
+  // v92: slice BEFORE map/filter — was copying+parsing all 35k rows
+  // to keep the last 2000 usable, on a 1s cadence.
+  const rows = WH2.rows.slice(-4000).map(w => Object.assign({}, w, {path: normPath(w)})).filter(w => w.path && w.path.length >= 12 && w.path.filter(v => v != null && isFinite(v) && v > 0).length >= 12).slice(-2000);
   if (rows.length < 8 || !(anchor > 0)) return null;
   const usable = rows.map(w => {
     const path = w.path.slice(0,16), base = path.find(v => v != null && v > 0);
@@ -5887,7 +5921,10 @@ function runPatterns(now) {
   // Pattern backtest series: saved-window minute paths stitched with live candles
   // (candles win on overlap), so patterns learn from recorded history too.
   const byT = new Map();
-  for (const w of (WH2.rows || [])) {
+  // v92: series is sliced to last 1200 minutes below; scanning all
+  // 35k saved windows (525k points + JSON parses) every call was a
+  // main-thread monster. Last 200 windows = 3000 min, same result.
+  for (const w of (WH2.rows || []).slice(-200)) {
     let path = w.path;
     if (typeof path === "string") { try { path = JSON.parse(path); } catch(e) { path = null; } }
     if (!Array.isArray(path)) continue;
@@ -11650,7 +11687,8 @@ function ui(now) {
   }
   const heavyTasks = [
     ["call", "callCard", () => runAnalysis(m, now)],
-    ["patterns", "patCard", () => { if (ST.showPat) renderPatterns(now); }],
+    ["patterns", "patCard", () => { if (ST.showPat) renderPatterns(now); },
+      () => { if (ST.showPat) runPatterns(now); }],
     ["board", "boardCard", () => { if (ST.showBoard) renderBoard(now); }],
     ["whales", "whaleCard", () => renderWhales(now)],
     ["forecaster", "forecasterCard", () => {
@@ -11660,22 +11698,49 @@ function ui(now) {
     ["ctx", "ctxCard", () => renderCtx(now)],
     ["dna", "dnaCard", () => renderDna(now)],
     ["proof", "proofCard", () => renderProof(now)]];
-  // v90: collapsed/off-screen/other-view modules still tick (slower),
-  // so summaries + signals stay live; only paint cost is throttled.
-  // Call Maker ticks fast while Auto is on — Auto depends on it.
-  let heavyRun = 0;
+  // v92 frame-budget scheduler (fixes v5.4 10fps regression): collapsed/
+  // off-screen modules tick CHEAP (stamp + summary from cached state, no
+  // full render/scan); visible expanded render full but max 1 per 250ms
+  // tick inside a ~4ms budget, staggered so due times never align;
+  // heavy work pauses during chart pan/zoom. Call Maker stays full
+  // while Auto is on. Proof tick stamps preserved for every module.
+  const budget = lpFrameBudget({});
+  const panActive = typeof V !== "undefined" && V && V.cx != null;
+  const due = [];
   for (let k = 0; k < heavyTasks.length; k++) {
-    const [name, cardId, fn] =
-      heavyTasks[(LP_PERF.heavyIdx + k) % heavyTasks.length];
-    const vis = lpPerfModuleVisible(cardId);
-    let dueMs = vis ? perfPlan.heavyMs : perfPlan.heavyMs * 4;
-    if (name === "call" && ST.auto) dueMs = Math.min(dueMs, 2000);
-    if (curView !== "trade" && !vis) dueMs = Math.max(dueMs, 12000);
-    if (!lpPerfDue(LP_PERF.last[name], now, dueMs)) continue;
-    if (heavyRun >= perfPlan.maxHeavyPerTick + (vis ? 0 : 1)) continue;
-    LP_PERF.last[name] = now; lpPerfCount(name); heavyRun++;
-    try { fn(); lpTickStamp(name); }
-    catch (e) { lpTickStamp(name, e); logErr(name, e); }
+    const [name, cardId, fn, cheapFn] = heavyTasks[k];
+    const plan = lpHeavyPlan({name, auto: !!ST.auto, pan: panActive,
+      visible: lpPerfModuleVisible(cardId),
+      collapsed: lpPerfModuleCollapsed(cardId), view: curView,
+      heavyMs: perfPlan.heavyMs});
+    if (plan.mode === "skip") continue;
+    if (LP_PERF.last[name] == null) // stagger first due times apart
+      LP_PERF.last[name] = now - plan.dueMs / 1000 + lpStaggerMs(k) / 1000;
+    if (!lpPerfDue(LP_PERF.last[name], now, plan.dueMs)) continue;
+    due.push({name, fn, cheapFn, plan, rot: (k - LP_PERF.heavyIdx + heavyTasks.length) % heavyTasks.length});
+  }
+  due.sort((a, b) => a.plan.priority - b.plan.priority || a.rot - b.rot);
+  let heavyRun = 0, fullRun = 0;
+  const heavyStart = performance.now();
+  for (const t of due) {
+    if (t.plan.mode === "full" &&
+        (fullRun >= budget.maxFullPerTick ||
+         performance.now() - heavyStart > budget.budgetMs)) {
+      LP_PERF.budgetSkips++; continue; // stays due; next tick, staggered
+    }
+    LP_PERF.last[t.name] = now; lpPerfCount(t.name); heavyRun++;
+    if (t.plan.mode === "cheap") {
+      // Cheap tick: optional compute-only refresh (no DOM/scan render),
+      // then stamp. Summary reads cached state; tick age stays honest.
+      try { if (t.cheapFn) t.cheapFn(); lpTickStamp(t.name); }
+      catch (e) { lpTickStamp(t.name, e); }
+      LP_PERF.cheapTicks++; continue;
+    }
+    fullRun++;
+    const t0 = performance.now();
+    try { t.fn(); lpTickStamp(t.name); }
+    catch (e) { lpTickStamp(t.name, e); logErr(t.name, e); }
+    LP_PERF.heavyCost[t.name] = Math.round((performance.now() - t0) * 10) / 10;
   }
   LP_PERF.heavyIdx = (LP_PERF.heavyIdx + 1) % heavyTasks.length;
   if (heavyRun) dirty = true;
@@ -11690,7 +11755,10 @@ try { const _fcEl = $("#predictionStatus"); if (_fcEl) _fcEl.setAttribute("aria-
   if ((ST.showTell || ST.auto || A.pos.some(q => q.status === "open" && (q.auto || ST.exitManageManual))) && now - lastTell > 1) { lastTell = now; try { renderTeller(m, now); lpTickStamp("teller"); } catch (e) { lpTickStamp("teller", e); logErr("teller", e); } try { autoTrade(m, now); } catch (e) { logErr("auto-trade", e); } }
   if (ST.auto && PROF.aiOn && PROF.aiEndpoint) { try { runAutoAI(now); } catch (_) {} }
   if (dirty || now - lastList > 1) {
-    lpPerfCount("lists"); renderLists(); lpModuleSummaries();
+    lpPerfCount("lists"); renderLists();
+    if (lpPerfDue(LP_PERF.last.summaries, now, 2000)) {
+      LP_PERF.last.summaries = now; lpModuleSummaries();
+    }
     if (Date.now() - (+localStorage.getItem("lp_last_sync") || 0) > 900000 &&
         (localStorage.getItem("btc15_rec_token") || "").trim()) lpSyncNow(false);
     if (curView === "home") renderHome();
@@ -16976,7 +17044,7 @@ renderAI();
 
 renderLists();
 setView(curView);
-if ("serviceWorker" in navigator && location.protocol.startsWith("http") && !(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())) navigator.serviceWorker.register("sw.js?v=20261224p").catch(() => {});
+if ("serviceWorker" in navigator && location.protocol.startsWith("http") && !(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())) navigator.serviceWorker.register("sw.js?v=20261224q").catch(() => {});
 syncAutoUI(); try { renderAuto(nowS()); } catch (e) {}
 if ($("#feedRetryBtn")) $("#feedRetryBtn").onclick = () => {
   toast("Retrying Coinbase + Kalshi feeds…");

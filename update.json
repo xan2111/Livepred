@@ -1,22 +1,21 @@
 {
   "app": "Livepred",
   "package": "app.livepred",
-  "versionName": "5.5",
-  "versionCode": 46,
-  "webCache": "20261224p",
+  "versionName": "5.6",
+  "versionCode": 47,
+  "webCache": "20261224q",
   "apkUrl": "https://livepred.gokublueslayerio.workers.dev/livepred-android-debug.apk",
-  "sha256": "30f337de1caee8da82eaf2b205fe39d9039c57e29089b915ca60f0ba87329a1d",
+  "sha256": "7b6b0c27ef57cee7087794f7f2032f2fab66510944c6d4319dd3fe3b2b0ad491",
   "sizeBytes": 4511937,
   "minAndroidSdk": 23,
   "mandatory": false,
-  "publishedAt": "2026-12-25T04:10:19Z",
+  "publishedAt": "2026-12-25T04:40:50Z",
   "changelog": [
-    "v91 hotfix: tapping a module no longer scrolls the page (tap-vs-drag guard, scroll anchoring, content-visibility off)",
-    "Entry & Exit Teller chip fixed ([object Object] -> GO/WAIT/SKIP); all collapsed chips coerced to text",
-    "Backdrop scrim: darker gradient + near-opaque cards so module text stays readable on phone",
-    "DNA Builder visual: solid actual segments, ghost/hatched predicted with arrow+size+confidence, graded check/X, strike sparkline (shadow)",
-    "Install over v5.4, do not uninstall. Check: tap Expand (no scroll), Teller chip, backdrop readability, DNA Builder strip"
+    "v92 perf fix: frame-budget scheduler \u2014 collapsed modules tick cheap (summary only), max 1 full module render per tick, staggered, heavy work pauses during chart pan",
+    "Pattern scan + forecast no longer scan all 35k saved windows every tick (sliced to recent)",
+    "Visibility checks no longer force layout 12x per tick",
+    "Install over v5.5/v5.4, do not uninstall. Check: PERF fps tile, collapsed summaries still live, Auto still enters"
   ],
-  "web": "v91",
-  "cache": "20261224p"
+  "web": "v92",
+  "cache": "20261224q"
 }
