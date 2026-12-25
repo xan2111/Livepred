@@ -1924,3 +1924,22 @@ input.field,select,input[type="number"],input[type="text"],input[type="url"]{bor
 @media (min-width:700px) and (max-width:1099px){
   #view-trade #app{grid-template-columns:minmax(0,1fr) clamp(300px,38vw,400px)}
 }
+
+/* v6.1.1 predator branding: black/red pulse + logo accents (cheap opacity only) */
+.brand-logo{box-shadow:0 4px 14px rgba(255,42,42,.35);border:1px solid rgba(255,42,42,.55);background:#000}
+.brand .tag{background:rgba(255,42,42,.16)!important;color:#ff6b6b!important;border:1px solid rgba(255,42,42,.45)}
+.topbar #status{color:#ff6b6b;font-weight:800}
+.topbar #status::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#ff2a2a;box-shadow:0 0 0 2px #000,0 0 8px rgba(255,42,42,.8);margin-right:6px;vertical-align:1px;animation:lpPulse 1.6s ease-in-out infinite}
+@keyframes lpPulse{0%,100%{opacity:1}50%{opacity:.35}}
+@media (prefers-reduced-motion:reduce){.topbar #status::before{animation:none}}
+
+/* v6.1.1 layout recovery guards: no clipped tiles/buttons at tablet landscape */
+#view-trade #app{grid-template-columns:minmax(0,1fr) clamp(280px,34vw,390px)}
+#view-trade .col{min-width:0;max-width:100%}
+.card.top{flex-wrap:wrap;min-width:0}
+.header-tiles{flex:1 1 260px;min-width:min(260px,100%)}
+.htile{min-width:0}
+#perfChip{color:#ff6b6b;border:1px solid rgba(255,42,42,.5);background:#000;border-radius:999px;padding:3px 8px;font-weight:800;font-size:11px;white-space:nowrap}
+.betrow,.buyrow{display:flex;flex-wrap:wrap;gap:8px;min-width:0}
+.betrow>* ,.buyrow>*{flex:1 1 140px;min-width:0}
+@media (max-width:1100px){#view-trade #app{grid-template-columns:minmax(0,1fr) clamp(260px,38vw,360px)}}

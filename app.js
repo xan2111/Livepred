@@ -13736,7 +13736,7 @@ function lpHeaderTiles() {
       ? lpPerfMeasuredFps() : null,
     runtimeKind});
   set("hsQuote", v.quote); set("hsAuto", v.auto); set("hsDna", v.dna);
-  set("hsLocal", v.local); set("hsPerf", v.perf);
+  set("hsLocal", v.local); set("hsPerf", v.perf); set("perfChip", "PERF " + v.perf);
   set("hsRuntime", v.runtime);
 }
 function lpRuntime() {
@@ -14883,8 +14883,9 @@ function lpChartDynamicOverlay(g, w, h, meta) {
   const ex = X(now), ey = Y(S.disp);
   const pulse = 4 + 3 * (0.5 + 0.5 * Math.sin(now * 4));
   g.beginPath(); g.arc(ex, ey, pulse + 3, 0, 7);
-  g.fillStyle = col; g.globalAlpha = 0.25; g.fill(); g.globalAlpha = 1;
-  g.beginPath(); g.arc(ex, ey, 4, 0, 7); g.fillStyle = col; g.fill();
+  g.fillStyle = "#ff2a2a"; g.globalAlpha = 0.28; g.fill(); g.globalAlpha = 1;
+  g.beginPath(); g.arc(ex, ey, 5, 0, 7); g.fillStyle = "#000"; g.fill();
+  g.beginPath(); g.arc(ex, ey, 3.5, 0, 7); g.fillStyle = "#ff2a2a"; g.fill(); // predator pulse; direction stays in price label
   g.restore();
   if (!pannedBack) {
     const label = "$" + Math.round(S.disp).toLocaleString();

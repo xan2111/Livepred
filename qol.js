@@ -393,7 +393,7 @@ function buildPresetsColors(){
   <label class="srow"><span>Module layout</span><select id="qolLayout"><option value="">Choose…</option>${Object.keys(LAYOUTS).map(n=>`<option>${n}</option>`).join("")}</select></label>
   <label class="srow"><span>Module</span><select id="qolModSel">${MODULES.filter(([id])=>SHOW_ID[id]).map(([id,label])=>`<option value="${id}">${label}</option>`).join("")}</select></label>
   <label class="srow"><span>Module action</span><select id="qolModAct"><option value="show">Show</option><option value="hide">Hide</option><option value="expand">Expand</option><option value="collapse">Collapse</option><option value="solo">Solo</option></select></label>
-  <div class="qol-bar"><button type="button" id="qolModApply">Apply module action</button></div>
+  <div class="qol-bar"><button type="button" id="qolModApply">Apply module action</button><button type="button" id="qolResetLayout">Reset layout recovery</button></div>
   <label class="srow"><span>Color theme</span><select id="qolColorSel"><option value="">Choose…</option>${Object.keys(COLOR_PRESETS).map(n=>`<option>${n}</option>`).join("")}</select></label>
   <label class="srow"><span>Accent</span><input type="color" id="qolAccent"></label>
   <label class="srow"><span>UP / DOWN</span><span><input type="color" id="qolUp"> <input type="color" id="qolDn"></span></label>
@@ -403,6 +403,7 @@ function buildPresetsColors(){
   </details>`;
   anchor.after(box);
   $("#qolLayout",box).onchange=e=>{if(e.target.value)applyLayout(e.target.value);};
+  $("#qolResetLayout",box).onclick=()=>{P.collapsed={};P.fit=false;save();applyFit();applyLayout("All modules");P.fit=false;save();applyFit();try{window.dispatchEvent(new CustomEvent("lp-modules-collapsed",{detail:{collapsed:false}}));window.dispatchEvent(new Event("resize"));}catch(e){}};
   $("#qolModApply",box).onclick=()=>{const id=$("#qolModSel",box).value,act=$("#qolModAct",box).value;
     if(act==="solo"){MODULES.forEach(([mid])=>{if(SHOW_ID[mid])setCheck(SHOW_ID[mid],mid===id);P.collapsed[mid]=mid!==id;});}
     if(act==="show")setCheck(SHOW_ID[id],true);
