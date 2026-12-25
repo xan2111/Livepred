@@ -5,7 +5,7 @@
   "versionCode": 45,
   "webCache": "20261224o",
   "apkUrl": "https://livepred.gokublueslayerio.workers.dev/livepred-android-debug.apk",
-  "sha256": "fdf473124e4fbcffe49510a78b4f3d3b7782d9feb0ee62a69071d143da85392b",
+  "sha256": "0a81ac7906b9e91bbf1b0514c3e0000605ddd86239ead11658e7762cd354f80a",
   "sizeBytes": 4507841,
   "minAndroidSdk": 23,
   "mandatory": false,
@@ -13,6 +13,7 @@
   "changelog": [
     "v90: Auto entry bug fixed - signals were starved when Call Maker card was collapsed/off-screen; Auto now recovers its own signals and names the exact missing one",
     "Paper entry-threshold presets Strict/Balanced/Paper-learning + live threshold-distance tile + near-miss log; mirror threshold never affected",
+    "GUI declutter + refresh tiers + chart viewport loading/decimated cache; Sell button always shown, graph dead-drag fixed, Settings layout perf",
     "DNA Window Builder (shadow): predicted DNA strip for remaining segments from matched clones + dynamic + local, graded per candle; best clone shown by default",
     "Collapsed modules tick in background with live summaries + tick ages; Proof Center proves it with module tick rows",
     "Sell/Sell All fixed: paper sells at Kalshi bid, stale bid labeled, model exit labeled SIMULATED; real positions still blocked",

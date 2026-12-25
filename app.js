@@ -390,7 +390,7 @@ function lpChartWindow(range, open, close, now, ghost, zoom, pan) {
   let panEff = pan || 0;
   // v82: pan BACK through previous windows (Window 12h, 5m 3h, long
   // ranges one extra range) — never into the future. Now returns.
-  const panLo = range > 15 ? 0 : -60;
+  const panLo = -60; // v90: slack all ranges, no dead drag direction
   const panBack = range === 15 ? 43200 : range === 5 ? 10800 : range * 60;
   panEff = Math.max(panLo, Math.min(base - span + panBack, panEff));
   const t1 = b1 - panEff, t0 = t1 - span;
@@ -3260,6 +3260,19 @@ function lpPerfSectionAvg(name) {
   const a = LP_PERF.drawSections[name] || [];
   return a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length * 10) / 10 : null;
 }
+// v90 refresh tiers: fast price/chart 250ms · modules 1s · heavy 3s
+// (collapsed 12s) · static/settings/help never on tick. DOM writes are
+// dirty-checked: unchanged text is never rewritten.
+const LP_TIERS = {fastMs: 250, moduleMs: 1000, heavyMs: 3000,
+  collapsedMs: 12000, staticMs: 0};
+let LP_DOM_WRITES = 0, LP_DOM_SKIPS = 0;
+function lpSetText(el, txt) {
+  if (!el) return;
+  if (el.textContent === txt) { LP_DOM_SKIPS++; return; }
+  el.textContent = txt; LP_DOM_WRITES++;
+}
+window.__lpDomWrites = () => ({writes: LP_DOM_WRITES, skips: LP_DOM_SKIPS,
+  tiers: LP_TIERS});
 function lpPerfCount(name) { LP_PERF.counts[name] = (LP_PERF.counts[name] || 0) + 1; }
 // v90 background tick registry: Proof/summaries prove systems tick while
 // collapsed/off-screen, with real counts + ages (not fake "running").
@@ -3320,6 +3333,7 @@ function lpPerfObserveModules() {
     LP_PERF.observer.observe(el));
 }
 function lpPerfModuleVisible(id) {
+  if (typeof curView !== "undefined" && curView !== "trade") return false;
   const el = document.getElementById(id);
   if (!el) return false;
   lpPerfObserveModules();
@@ -3738,7 +3752,11 @@ async function loadHistCandle(close) {
     try {
       const start = new Date((close - 120) * 1000).toISOString();
       const end = new Date(close * 1000).toISOString();
-      const r = await fetch("https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=60&start=" + encodeURIComponent(start) + "&end=" + encodeURIComponent(end));
+      const ac = new AbortController();
+      const acT = setTimeout(() => ac.abort(), 10000);
+      let r;
+      try { r = await fetch("https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=60&start=" + encodeURIComponent(start) + "&end=" + encodeURIComponent(end), {signal: ac.signal}); }
+      finally { clearTimeout(acT); }
       const d = await r.json();
       if (!Array.isArray(d)) return false;
       const map = new Map(S.candles.map((c) => [c[0], c]));
@@ -3754,6 +3772,7 @@ async function loadHistCandle(close) {
   return run;
 }
 async function loadCandles() {
+  if (DBG.candleBusy && nowS() - DBG.candleTry > 30) DBG.candleBusy = false;
   if (DBG.candleBusy) return;
   DBG.candleBusy = true; DBG.candleTry = nowS(); lastCandleFetch = DBG.candleTry;
   try {
@@ -11477,9 +11496,9 @@ function ui(now) {
   const closeTxt = "closes " + fmtT(S.close);
   const sNote = S.strikeSrc === "kalshi" ? "Kalshi target" : S.strikeSrc === "live" ? "est. (opened mid-window)" : "";
 
-  $("#price").textContent = fmt$(S.price); $("#delta").textContent = diffTxt; $("#delta").style.color = diff >= 0 ? "var(--up)" : "var(--dn)";
-  $("#strike").textContent = fmt$(S.strike); $("#strikeNote").textContent = sNote;
-  $("#cd").textContent = cdTxt; $("#ring").style.setProperty("--deg", deg); $("#closeAt").textContent = closeTxt;
+  lpSetText($("#price"), fmt$(S.price)); lpSetText($("#delta"), diffTxt); $("#delta").style.color = diff >= 0 ? "var(--up)" : "var(--dn)";
+  lpSetText($("#strike"), fmt$(S.strike)); lpSetText($("#strikeNote"), sNote);
+  lpSetText($("#cd"), cdTxt); $("#ring").style.setProperty("--deg", deg); lpSetText($("#closeAt"), closeTxt);
 
   // Home Hero mirrors
   $("#hPrice").textContent = fmt$(S.price); $("#hDelta").textContent = diffTxt; $("#hDelta").style.color = diff >= 0 ? "var(--up)" : "var(--dn)";
@@ -11829,7 +11848,7 @@ function renderLists() {
   const mm = model(nowS());
   const rows = S.tab === "open" ? A.pos.filter((q) => q.status === "open").reverse()
                                 : A.pos.filter((q) => q.status !== "open").reverse().slice(0, 60);
-  if (S.tab === "open" && rows.some((q) => !q.live)) { const sa = document.createElement("button"); const cf = armed.id === "all" && nowS() - armed.t < 3; sa.className = "sellbtn sellall" + (cf ? " cf" : ""); sa.dataset.sellall = "1"; sa.textContent = cf ? "Confirm sell all" : "Sell all"; el.appendChild(sa); }
+  if (S.tab === "open" && rows.some((q) => !q.live)) { const sa = document.createElement("button"); const cf = armed.id === "all" && nowS() - armed.t < 6; sa.className = "sellbtn sellall" + (cf ? " cf" : ""); sa.dataset.sellall = "1"; sa.textContent = cf ? "Confirm sell all" : "Sell all"; el.appendChild(sa); }
   if (!rows.length) { const e = document.createElement("div"); e.className = "empty"; e.textContent = S.tab === "open" ? "No open bets. Tap BUY UP or BUY DOWN." : "No settled bets yet."; el.appendChild(e); return; }
   for (const q of rows) {
     const div = document.createElement("div"); div.className = "pos";
@@ -11865,9 +11884,10 @@ function renderLists() {
         : nowS() >= q.close
           ? (q.settleLabel || "awaiting settlement") +
             " · grading from Kalshi/recorded close"
-          : "Awaiting result") + (q.goal != null ? " · scalp goal " + q.goal + "¢ = " + sgn$(q.sp) : "");
+          : q.live ? "Real order — sell on Kalshi"
+          : "Sell available (stale/model exit labeled)") + (q.goal != null ? " · scalp goal " + q.goal + "¢ = " + sgn$(q.sp) : "");
       x.appendChild(t);
-      if (b != null) { const bt = document.createElement("button"); const cf = armed.id === q.id && nowS() - armed.t < 3; bt.className = "sellbtn" + (cf ? " cf" : ""); bt.dataset.sell = q.id; bt.textContent = cf ? "Confirm sell" : "Sell"; x.appendChild(bt); }
+      if (!q.live && nowS() < q.close) { const bt = document.createElement("button"); const cf = armed.id === q.id && nowS() - armed.t < 6; bt.className = "sellbtn" + (cf ? " cf" : ""); bt.dataset.sell = q.id; bt.textContent = cf ? "Confirm sell" : "Sell"; x.appendChild(bt); }
       div.appendChild(x);
     }
     const sk = sparkBlock(q, "t", false);
@@ -11959,7 +11979,10 @@ function renderJournal() {
 
   const box = $("#jList");
   if (!list.length) { box.innerHTML = '<div class="empty">No trades match this filter.</div>'; return; }
-  box.innerHTML = list.map(jCard).join("");
+  // v90 declutter: cap journal DOM (latest 50) — full history stays in data/export
+  box.innerHTML = list.slice(0, 50).map(jCard).join("") +
+    (list.length > 50 ? '<div class="tiny">Showing latest 50 of ' +
+      list.length + ' — filter/search to narrow</div>' : "");
 }
 
 // ---------- mini graphs ----------
@@ -14555,6 +14578,7 @@ var lastDrawAt = 0;
  // Device HUD was FPS 7.2 / draw 114ms painting everything every frame.
 let LP_GRAD_CACHE = null;
 const LP_CHART_STATIC = {canvas: null, key: "", at: 0, meta: null};
+const LP_CHART_SERIES = {key: "", pts: [], hits: 0, misses: 0};
 let LP_CHART_RENDER_STATIC = false, LP_CHART_DOM_AT = 0;
 let LP_DRAW_MARKS = null;
 function lpDrawMark(name) {
@@ -14765,9 +14789,28 @@ function drawChartFull(g, w, h, perfPlan, pn, frameGap) {
   if (S.ticks.length) { const p = S.ticks[S.ticks.length - 1];
     if (p[0] >= t0 - 120 && p[0] <= t1) pts.push([p[0], p[1], 3]); }
   pts.push([now, S.price, 4]); // endpoint IS live price (label asserts equal)
+  // v90 viewport loading: only windows intersecting [t0-120, t1]
+  // (prefetch margin) are stitched — lpRowsSliceByClose binary-searches
+  // WH2 by close, candles/ticks are culled to the viewport above.
+  // Decimated series cached per range/pan-bucket so pan/zoom/range
+  // switches reuse it instead of re-decimating 35k windows.
   const ptsIn = pts.filter(q => q[0] >= t0 - 120 && q[0] <= t1);
-  const SEG = lpChartSegments(
-    lpDownsamplePts(ptsIn, LONG ? Math.min(900, Math.max(360, w - 72)) : perfPlan.chartMaxPoints),
+  const seriesKey = [S.range, Math.round(V.zoom * 100),
+    Math.floor(t0 / Math.max(60, (t1 - t0) / 10)), WH2.ver,
+    S.candles.length ? S.candles[S.candles.length - 1][0] : 0, w].join("|");
+  let decimated;
+  if (LONG && LP_CHART_SERIES.key === seriesKey) {
+    LP_CHART_SERIES.hits++;
+    decimated = LP_CHART_SERIES.pts.concat([[now, S.price, 4]]);
+  } else {
+    LP_CHART_SERIES.misses++;
+    decimated = lpDownsamplePts(ptsIn,
+      LONG ? Math.min(900, Math.max(360, w - 72)) : perfPlan.chartMaxPoints);
+    if (LONG) { LP_CHART_SERIES.key = seriesKey;
+      LP_CHART_SERIES.pts = decimated.slice(0, -1); }
+  }
+  window.__lpChartSeries = LP_CHART_SERIES;
+  const SEG = lpChartSegments(decimated,
     LONG ? {gapSec: Math.max(300, (t1 - t0) / 240), jumpLim: 0.015} : null);
   const ptsD = SEG.points;
   const lastPt = SEG.points.length ? SEG.points[SEG.points.length - 1] : null;
@@ -15610,10 +15653,10 @@ $("#fee").checked = A.fee !== false; $("#fee").onchange = () => { A.fee = $("#fe
 
 $("#list").addEventListener("pointerdown", (e) => {
   const all = e.target.closest("[data-sellall]");
-  if (all) { const now = nowS(); if (!ST.confirmSell || (armed.id === "all" && now - armed.t < 3)) { armed.id = null; let c = 0, blocked = 0; for (const q of A.pos.filter((x) => x.status === "open")) { const before = q.status; sell(q.id); if (q.status !== before) c++; else blocked++; } toast("Sold " + c + " position" + (c === 1 ? "" : "s") + (blocked ? " · " + blocked + " blocked (real/closed — see toast)" : "")); } else { armed.id = "all"; armed.t = now; renderLists(); } return; }
+  if (all) { const now = nowS(); if (!ST.confirmSell || (armed.id === "all" && now - armed.t < 6)) { armed.id = null; let c = 0, blocked = 0; for (const q of A.pos.filter((x) => x.status === "open")) { const before = q.status; sell(q.id); if (q.status !== before) c++; else blocked++; } toast("Sold " + c + " position" + (c === 1 ? "" : "s") + (blocked ? " · " + blocked + " blocked (real/closed — see toast)" : "")); } else { armed.id = "all"; armed.t = now; renderLists(); toast("Tap Confirm sell all within 6s"); } return; }
   const b = e.target.closest("[data-sell]"); if (!b) return;
   const id = +b.dataset.sell, now = nowS();
-  if (!ST.confirmSell || (armed.id === id && now - armed.t < 3)) { armed.id = null; sell(id); } else { armed.id = id; armed.t = now; renderLists(); }
+  if (!ST.confirmSell || (armed.id === id && now - armed.t < 6)) { armed.id = null; sell(id); } else { armed.id = id; armed.t = now; renderLists(); toast("Tap Confirm sell within 6s"); }
 });
 let deferred = null;
 window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); deferred = e; $("#install").hidden = false; });
@@ -16868,12 +16911,15 @@ setTimeout(() => {
   window.__lpBoot("boot watchdog check", problems.length ? problems.join(", ") : null);
   if (!problems.length || document.querySelector("#lpBootBanner")) return;
   const b = document.createElement("div"); b.id = "lpBootBanner";
-  b.style.cssText = "position:fixed;left:12px;right:12px;bottom:12px;z-index:9999;background:#7c2d12;color:#fff;padding:14px;border-radius:14px;font-size:15px";
+  b.style.cssText = "position:fixed;left:12px;right:12px;bottom:calc(var(--mobile-nav-h,76px) + 12px);z-index:9999;background:#7c2d12;color:#fff;padding:14px;border-radius:14px;font-size:15px";
   b.innerHTML = "<b>Livepred boot problem:</b> " + problems.join(", ") +
     ". Your saved windows/ticks on device are not deleted. " +
     '<button id="lpBootRetry" type="button">Retry feeds</button> ' +
-    '<button id="lpBootCopy" type="button">Copy boot report</button>';
+    '<button id="lpBootCopy" type="button">Copy boot report</button> ' +
+    '<button id="lpBootDismiss" type="button">Dismiss</button>';
   document.body.appendChild(b);
+  const db2 = document.querySelector("#lpBootDismiss");
+  if (db2) db2.onclick = () => b.remove();
   const rb = document.querySelector("#lpBootRetry");
   if (rb) rb.onclick = () => { try { connect(); poll(); loadKalshi(true); } catch (e) {} };
   const cb = document.querySelector("#lpBootCopy");
