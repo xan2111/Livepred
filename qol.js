@@ -113,7 +113,7 @@ window.__lpGuiTextPass=lpGuiTextPass;
 
 
 /* ---------- Modules: fit all on screen ---------- */
-const MODULES=[["beginnerCard","Beginner"],["oracleCard","Oracle"],["proofCard","Proof"],["callCard","Call"],["tellCard","Teller"],["coachCard","Coach"],["aiCard","AI"],["autoCard","Auto"],["forecasterCard","Forecast"],["localCard","Local"],["patCard","Patterns"],["eventsCard","Events"],["learnCard","Learning"],["settleCard","Settlement"],["ctxCard","Context"],["dnaCard","DNA"],["boardCard","Board"],["whaleCard","Whales"],["gfSystemCard","System"],["settingsCard","Settings"]];
+const MODULES=[["knowCard","Knowledge"],["oracleCard","Oracle"],["proofCard","Proof"],["callCard","Call"],["tellCard","Teller"],["coachCard","Coach"],["aiCard","AI"],["autoCard","Auto"],["forecasterCard","Forecast"],["localCard","Local"],["patCard","Patterns"],["eventsCard","Events"],["learnCard","Learning"],["settleCard","Settlement"],["ctxCard","Context"],["dnaCard","DNA"],["boardCard","Board"],["whaleCard","Whales"],["gfSystemCard","System"],["settingsCard","Settings"]];
 window.__lpQolModuleIds=MODULES.map(m=>m[0]); // v75: was __lpModuleIds — clobbered app.js function, healthData threw, readiness blanked
 function lpSplitViewport(w,h){return (w!=null?w:window.innerWidth)<640||(h!=null?h:window.innerHeight)<640;}
 function applyFit(){
@@ -356,7 +356,7 @@ function buildSettingsQoL(){
 const SHOW_ID={oracleCard:"s_showOracle",proofCard:"s_showProof",callCard:"s_calls",tellCard:"s_tell",coachCard:"s_showCoach",aiCard:"s_showAI",autoCard:"s_showAuto",forecasterCard:"s_showForecaster",patCard:"s_pat",boardCard:"s_board",whaleCard:"s_wcard"};
 const LAYOUTS={
  "All modules":MODULES.map(m=>m[0]),
- "Trading focus":["beginnerCard","oracleCard","proofCard","callCard","tellCard","autoCard","forecasterCard","whaleCard"],
+ "Trading focus":["knowCard","oracleCard","proofCard","callCard","tellCard","autoCard","forecasterCard","whaleCard"],
  "Forecast focus":["forecasterCard","localCard","callCard","patCard","boardCard"],
  "Auto watch":["autoCard","callCard","tellCard","whaleCard"],
  "Patterns":["patCard","boardCard","callCard","forecasterCard"],

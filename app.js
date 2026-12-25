@@ -1,6 +1,6 @@
 (() => {
 "use strict";
-const LP_BUILD = {web: "v93", cache: "20261224r", android: "6.0", versionCode: 48, split: (window.LP_SPLIT && window.LP_SPLIT.runtime) || "web-lite"};
+const LP_BUILD = {web: "v94", cache: "20261225a", android: "6.1", versionCode: 49, split: (window.LP_SPLIT && window.LP_SPLIT.runtime) || "web-lite"};
 // v74 boot log: every init step timestamped; watchdog banner if boot stalls.
 window.__lpBootLog = [];
 window.__lpBoot = function (step, err) {
@@ -7396,6 +7396,11 @@ function lpProofCenterData(now) {
         ? (lastOf(DNA.snaps).open || 0) + 900 : null,
       staleAfter: 2700,
       detail: dnaSt ? dnaSt.templates + " templates · shadow" : "loading"}),
+    lpProofRow("Market Knowledge v6.1", {now,
+      count: window.LP_KNOW && LP_KNOW.shadowStats ? LP_KNOW.shadowStats().n : 0,
+      lastAt: window.__lpKnowLive ? __lpKnowLive.at / 1000 : null,
+      staleAfter: 300,
+      detail: "anatomy/phase/chaos/structure/Flip Risk shadow · feeds DNA-context/veto/exit/Oracle-shadow · Level2 no-data stub · " + JSON.stringify(window.LP_KNOW && LP_KNOW.shadowStats ? LP_KNOW.shadowStats().by : {})}),
     lpProofRow("Graph events", {now,
       count: geSt ? geSt.saved : 0,
       lastAt: geSt && geSt.live && geSt.live.length
@@ -8502,6 +8507,41 @@ function dnaSave() {
        templatesCount: Math.max(DNA.templates.length,
          DNA.templatesCountCached || 0)}})); } catch (e) {}
 }
+function lpKnowLiveTags(segIndex) {
+  const tags = (typeof CTX !== "undefined" && CTX.live && CTX.live.tags)
+    ? CTX.live.tags.slice() : [];
+  if (window.LP_KNOW) {
+    const kt = LP_KNOW.contextTags({ts: S.open + 450,
+      regime: LP_KNOW.regimeOf((S.candles || []).map(c => c[2])),
+      whaleDir: (typeof WL !== "undefined" && WL && WL.dir) || null,
+      strikeBps: S.strike > 0 && S.price > 0 ? (S.price / S.strike - 1) * 10000 : null,
+      segIndex});
+    for (const t of kt) if (!tags.includes(t)) tags.push(t);
+  }
+  return tags.slice(0, 6);
+}
+window.__lpKnowState = () => {
+  try {
+    const winCandles = (S.candles || []).filter(c => c[0] >= S.open && c[0] < S.close);
+    const elapsed = Math.max(0, Math.min(15, Math.floor((nowS() - S.open) / 60)));
+    let forming = null;
+    const fc = winCandles.find(c => Math.floor((c[0] - S.open) / 60) === elapsed);
+    if (fc && S.price > 0) forming = [fc[0], fc[1], S.price,
+      Math.max(fc[3], S.price), Math.min(fc[4], S.price)];
+    return {candles: (S.candles || []).slice(-60), forming,
+      sigmaBps: S.sigma ? S.sigma * 10000 * Math.sqrt(60) : null,
+      flowDir: (typeof WL !== "undefined" && WL && WL.dir)
+        ? (WL.dir === "UP" ? 1 : -1) : 0,
+      elapsedFrac: ((nowS() - S.open) % 60) / 60,
+      contextTags: lpKnowLiveTags(elapsed),
+      buildStrip: (typeof DNA !== "undefined" && DNA.buildLive)
+        ? DNA.buildLive.strip : null,
+      vetoState: (typeof autoWhy !== "undefined" && /stand-down|late-window gate/.test(autoWhy))
+        ? autoWhy.slice(0, 60) : "armed (whale+DNA+strength)",
+      exitState: (() => { const q = A.pos.find(x => x.status === "open" && x.exitScore61);
+        return q ? q.side + " " + q.exitScore61.score + " " + q.exitScore61.action : null; })()};
+  } catch (e) { return null; }
+};
 function dnaTemplates(now) {
   if (now - DNA.templatesAt < 120 && DNA.templates.length) return DNA.templates;
   // v83: windows still loading/restoring after app switch/reload: keep
@@ -8523,7 +8563,17 @@ function dnaTemplates(now) {
     const tags = [];
     if (w.ctx && w.ctx.snaps) for (const sn of w.ctx.snaps)
       for (const t of (sn.tags || [])) if (!tags.includes(t)) tags.push(t);
-    return {close: +w.close, dna: lpDnaFromPath(w.path, +w.strike, tags),
+    // v6.1: deterministic context (session/regime/strike/seg) so the
+    // context layer is never 0% for history rows; whale omitted when
+    // unknown — never invented.
+    if (window.LP_KNOW) {
+      const kt = LP_KNOW.contextTags({ts: +w.close - 450,
+        regime: LP_KNOW.regimeOf(w.path),
+        strikeBps: end > 0 ? (end / +w.strike - 1) * 10000 : null,
+        segIndex: 7});
+      for (const t of kt) if (!tags.includes(t)) tags.push(t);
+    }
+    return {close: +w.close, dna: lpDnaFromPath(w.path, +w.strike, tags.slice(0,6)),
       up: end >= +w.strike,
       endVsStrikeBps: end > 0 ? +((end / +w.strike - 1) * 10000).toFixed(1) : null,
       quoteUp: lpQuoteUpFrac(w.quote_up),
@@ -8546,7 +8596,7 @@ function dnaLiveDna(now) {
   for (const c of (S.candles || [])) {
     const i = Math.floor((c[0] - S.open) / 60);
     if (i >= 0 && i < 15) actual[i] = lpDnaSeg(i, c[1], c[2], c[3], c[4], S.strike,
-      CTX.live ? CTX.live.tags : []);
+      lpKnowLiveTags(i));
   }
   // Live partial minute from ticks when candle not closed yet.
   if (elapsed < 15 && S.price > 0 && !actual[elapsed]) {
@@ -8558,7 +8608,7 @@ function dnaLiveDna(now) {
     })();
     if (openPx > 0) actual[elapsed] = lpDnaSeg(elapsed, openPx, S.price,
       Math.max(openPx, S.price), Math.min(openPx, S.price), S.strike,
-      CTX.live ? CTX.live.tags : []);
+      lpKnowLiveTags(i));
   }
   const pf = PRED_HIST.find(f => +f.for === +S.open) ||
     (PRED && +PRED.for === +S.open ? PRED : null);
@@ -9654,7 +9704,7 @@ function renderDna(now) {
 /* lp-layout-pure:start — Graph Focus layout option (v70) */
 const LP_LAYOUT_MODES = ["balanced", "auto", "modules", "graph"];
 const LP_GF_SLIDES = {
-  trade: ["beginnerCard", "oracleCard", "callCard", "tellCard", "coachCard", "whaleCard"],
+  trade: ["knowCard", "oracleCard", "callCard", "tellCard", "coachCard", "whaleCard"],
   prediction: ["forecasterCard", "localCard", "aiCard"],
   auto: ["autoCard"],
   learning: ["learnCard", "eventsCard", "settleCard", "ctxCard", "dnaCard", "patCard", "boardCard"],
@@ -10096,6 +10146,33 @@ function runExitManager(m, now) {
       continue;
     }
     let why = d.exit ? d.reason : null, label = d.label;
+    // v6.1 predictive exit score: shadow-graded, influence toggle OFF
+    // by default so exits cannot get worse by default.
+    if (window.LP_KNOW) {
+      try {
+        const kseq2 = LP_KNOW.strengthSeq((S.candles || []).slice(-15));
+        const kch = LP_KNOW.chaos((S.candles || []).slice(-15),
+          S.sigma ? S.sigma * 10000 * Math.sqrt(60) : null);
+        const kfr = (window.__lpKnowLive && __lpKnowLive.flipRisk)
+          ? __lpKnowLive.flipRisk.risk : null;
+        const xs = LP_KNOW.exitScore({side: q.side, phase: kseq2.phase,
+          strengthDir: kseq2.dir, flipRisk: kfr, chaos: kch.score,
+          whaleDir: (typeof WL !== "undefined" && WL) ? WL.dir : null,
+          net, peakNet: q.peakNet, leftSec: leftS,
+          cushionBps: S.strike > 0 && S.price > 0
+            ? (S.price / S.strike - 1) * 10000 : null});
+        q.exitScore61 = xs;
+        if (!q._xsLogged || now - q._xsLogged > 60) { q._xsLogged = now;
+          LP_KNOW.shadowLog({kind: "exit-score", side: q.side,
+            window: S.close, score: xs.score, action: xs.action,
+            net: +net.toFixed(2)}); }
+        const kcfg2 = LP_KNOW.cfg ? LP_KNOW.cfg() : {};
+        if (!why && kcfg2.exitInfluence && xs.action === "out-now" && net > 0) {
+          why = "knowledge-exit"; label = "pulled: exit score " + xs.score +
+            " (" + xs.why.join(", ") + ")";
+        }
+      } catch (e) {}
+    }
     if (!why && +ST.autoRev > 0 && S.price != null && q.btc != null &&
         (q.side === "UP" ? S.price <= q.btc - ST.autoRev : S.price >= q.btc + ST.autoRev)) {
       why = "reversal"; label = "pulled: BTC reversal exit";
@@ -10620,6 +10697,40 @@ function autoTrade(m, now) {
   if (!free && !probe && ST.autoUnderdog && !isUnderdog && ask != null && ask >= (+ST.udLo || 30) && ask <= (+ST.udHi || 45) && UD) {
     autoWhy = UD.why; return; } // caps/late/guard block cheap entries too
   if (ask == null) { autoWhy = "waiting for a " + side + " price"; return; }
+  // v6.1 stand-down guards (paper Auto only; Force Fire/manual untouched,
+  // caps/mirror/kill unchanged). Veto/late default ON with toggles in
+  // Market Knowledge card; entry-confirm shadow unless toggled on.
+  if (!probe && window.LP_KNOW) {
+    const kcfg = LP_KNOW.cfg ? LP_KNOW.cfg() : {};
+    const kseq = LP_KNOW.strengthSeq((S.candles || []).slice(-15));
+    const cushionBps = S.strike > 0 && S.price > 0
+      ? (S.price / S.strike - 1) * 10000 : null;
+    const veto = LP_KNOW.confluenceVeto({side,
+      whaleDir: (typeof WL !== "undefined" && WL) ? WL.dir : null,
+      dnaPredUp: (typeof DNA !== "undefined" && DNA.live && DNA.live.match)
+        ? DNA.live.match.predUp : null,
+      strengthSum: kseq.sum, strengthDir: kseq.dir, phase: kseq.phase});
+    if (veto.veto) {
+      try { LP_KNOW.shadowLog({kind: "veto", side, window: S.close, why: veto.why}); } catch (e) {}
+      if (kcfg.veto !== false) { autoWhy = veto.reason;
+        if (apPending0) autoAlwaysStatus = autoWhy; return; }
+    }
+    const lateGate = LP_KNOW.lateWindowGate({leftSec: m.left, side, ask,
+      cushionBps, sigmaBpsPerMin: S.sigma ? S.sigma * 10000 * Math.sqrt(60) : null,
+      pw: side === "UP" ? m.p : 1 - m.p});
+    if (lateGate.block) {
+      try { LP_KNOW.shadowLog({kind: "late-gate", side, window: S.close,
+        needBps: lateGate.needBps, reachBps: lateGate.reachBps}); } catch (e) {}
+      if (kcfg.late !== false) { autoWhy = lateGate.reason;
+        if (apPending0) autoAlwaysStatus = autoWhy; return; }
+    }
+    const ec = LP_KNOW.entryConfirm({side, price: S.price,
+      candles: (S.candles || []).slice(-4), shadowOnly: !kcfg.entryConfirm});
+    if (ec.state === "chasing") {
+      try { LP_KNOW.shadowLog({kind: "entry-chase", side, window: S.close}); } catch (e) {}
+      if (kcfg.entryConfirm && !free) { autoWhy = ec.reason; return; }
+    }
+  }
   // AI gate runs only after model edge/filters approved this side; it can
   // block or allow, never create/override. Caps/cooldown/stake checks below
   // still apply after an AI allow.
@@ -11895,7 +12006,7 @@ function lpModuleSummaries() {
   try {
     const m = model(now);
     const open = A.pos.filter(q => q.status === "open");
-    set("beginnerCard",
+    set("knowCard",
       m ? (m.p >= 0.5 ? "UP" : "DOWN") + " " +
         Math.round(Math.max(m.p, 1 - m.p) * 100) + "% · " +
         Math.max(0, Math.round(m.left)) + "s left" : "waiting for price",
@@ -15088,7 +15199,8 @@ function drawChartFull(g, w, h, perfPlan, pn, frameGap) {
     (chartMode === "candle" ||
      (ST.showRangeCandles !== false && (S.range > 15 || t1 < S.close)));
   if (drawActualCandles) {
-    const visible = lpAggregateCandles(S.candles, t0, t1, Math.min(240, Math.max(80, Math.round(PW / 3))));
+    const lod61 = window.LP_KNOW ? LP_KNOW.lodPlan(t1 - t0, PW) : null;
+    const visible = lpAggregateCandles(S.candles, t0, t1, lod61 ? lod61.maxBuckets : Math.min(240, Math.max(80, Math.round(PW / 3))));
     const cw = clamp(PW / Math.max(visible.length, 1) * .58, 2, 9);
     g.save();
     g.globalAlpha = chartMode === "candle" ? 1 : 0.55;
@@ -16107,7 +16219,7 @@ function applySettings() {
   const oc = $("#oracleCard"); if (oc) oc.hidden = ST.showOracle === false;
   const pc = $("#proofCard"); if (pc) pc.hidden = ST.showProof === false;
   document.body.classList.toggle("beginner-mode", !!ST.beginnerMode);
-  const bc = $("#beginnerCard"); if (bc) bc.hidden = !(ST.beginnerMode || !ST.beginnerSeen);
+  const bc = $("#beginnerCard"); if (bc) bc.hidden = true; // v6.1 Beginner Guide removed
   const aic = $("#aiCard"); if (aic) aic.hidden = ST.showAI === false;
   const fcc = $("#forecasterCard"); if (fcc) fcc.hidden = ST.showForecaster === false;
   if (ST.showPat || ST.showBoard) PS.key = "";

@@ -1,21 +1,20 @@
 {
   "app": "Livepred",
   "package": "app.livepred",
-  "versionName": "6.0",
-  "versionCode": 48,
-  "webCache": "20261224r",
+  "versionName": "6.1",
+  "versionCode": 49,
+  "webCache": "20261225a",
   "apkUrl": "https://livepred.gokublueslayerio.workers.dev/livepred-android-debug.apk",
-  "sha256": "d5ceb70d9e04fc055c757675e225dd91ba9744160e45454a0834eea1d92258d5",
-  "sizeBytes": 4516182,
+  "sha256": "61326f03bf7d035e5d57606572743e27fb15150b880880731f92dfc23e615fbd",
+  "sizeBytes": 4635178,
   "minAndroidSdk": 23,
   "mandatory": false,
-  "publishedAt": "2026-12-25T05:00:51Z",
+  "publishedAt": "2026-12-25T10:05:00Z",
   "changelog": [
-    "v6.0 SPLIT: web-lite independent (app-only stripped, same prediction core), app optimized (worker DNA precompute, render scale, two-layer chart, FPS-adaptive shedding)",
-    "Media plugins removed entirely from both builds",
-    "Render scale setting Performance/Balanced/Sharp; DOM text always sharp, chart static layer scaled",
-    "Install over v5.6, do not uninstall. Check: PERF fps, DNA builder, Auto entries, collapsed summaries"
+    "v6.1 Market Knowledge: candle anatomy/strength/phase/chaos/structure, DNA context tags, Flip Risk shadow, whale+DNA veto + late-window gate, exit score shadow, graph LOD, Beginner Guide removed, predator icon",
+    "Shadow-first: new predictive influence off by default; stand-down guards have toggles",
+    "Install over v6.0, do not uninstall. Check Knowledge card, Proof Center, Auto why, PERF fps"
   ],
-  "web": "v93",
-  "cache": "20261224r"
+  "web": "v94",
+  "cache": "20261225a"
 }
