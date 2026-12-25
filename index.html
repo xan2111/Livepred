@@ -9,8 +9,8 @@
 <link rel="icon" href="icon-192.png" type="image/png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="styles.css?v=20261224q">
-<link rel="stylesheet" href="qol.css?v=20261224q">
+<link rel="stylesheet" href="styles.css?v=20261224r">
+<link rel="stylesheet" href="qol.css?v=20261224r">
 </head>
 <body>
 <div id="shell">
@@ -587,6 +587,7 @@
             <label class="srow"><span>Blur backdrop (px)<small>0 = sharp; capped for FPS, off in low-power</small></span><input type="number" id="s_bgblur" min="0" max="20" step="1"></label>
             <label class="srow"><span>Card opacity (%)<small>Lower lets the backdrop show through</small></span><input type="number" id="s_calpha" min="30" max="100" step="1"></label>
             <label class="srow"><span>Performance mode<small>Auto caps chart/modules and backs off on heat/low battery</small></span><select id="s_perfMode"><option value="auto">Auto (recommended)</option><option value="smooth">Smooth</option><option value="battery">Battery / low FPS</option></select></label>
+            <label class="srow"><span>Render scale<small>Chart internal resolution. Performance = fastest, Sharp = crispest. Auto: Balanced in app, Sharp on web. Drops automatically if FPS falls</small></span><select id="s_renderScale"><option value="auto">Auto</option><option value="performance">Performance</option><option value="balanced">Balanced</option><option value="sharp">Sharp</option></select></label>
             <label class="srow"><span>Chart frame rate<small>Auto uses 30, low-power uses 15</small></span><select id="s_fps"><option value="60">60</option><option value="30">30</option><option value="15">15</option></select></label>
             <label class="srow"><span>Performance HUD<small>FPS, frame time, long tasks and render counts</small></span><input type="checkbox" class="sw" id="s_perfHud"></label>
             <label class="srow"><span>Auto low-power<small>Thermal, power-save, low battery or sustained low FPS</small></span><input type="checkbox" class="sw" id="s_perfLowPowerAuto"></label>
@@ -945,14 +946,15 @@
 
 <div id="toast"></div>
 
-<script src="native-bridge.js?v=20261224q"></script>
-<script src="local-model-data.js?v=20261224q"></script>
-<script src="app.js?v=20261224q"></script>
-<script src="qol.js?v=20261224q"></script>
-<script src="local-model.js?v=20261224q"></script>
-<script src="learning.js?v=20261224q"></script>
-<script src="updater.js?v=20261224q"></script>
-<script src="help.js?v=20261224q"></script>
+<script src="split.js?v=20261224r"></script>
+<script src="native-bridge.js?v=20261224r"></script>
+<script src="local-model-data.js?v=20261224r"></script>
+<script src="app.js?v=20261224r"></script>
+<script src="qol.js?v=20261224r"></script>
+<script src="local-model.js?v=20261224r"></script>
+<script src="learning.js?v=20261224r"></script>
+<script src="updater.js?v=20261224r"></script>
+<script src="help.js?v=20261224r"></script>
 <script>
 /* Modules panel show/hide (tablet and up) */
 (function () {

@@ -1,4 +1,4 @@
-/* Livepred QoL layer: fit-all modules, settings search/presets, media plugins.
+/* Livepred QoL layer: fit-all modules, settings search/presets, 
    Independent of app.js state; prefs in localStorage livepred_qol_v1. */
 (function(){
 "use strict";
@@ -350,65 +350,7 @@ function buildSettingsQoL(){
   $("#qolClear").onclick=()=>{search.value="";filter();search.focus();};
 }
 
-/* ---------- Media plugins: SoundCloud / Spotify / YouTube ---------- */
-function embedUrl(kind,url){
-  try{
-    const u=new URL(url.trim());
-    if(kind==="soundcloud"&&/(^|\.)(soundcloud\.com|snd\.sc)$/.test(u.hostname))
-      return "https://w.soundcloud.com/player/?url="+encodeURIComponent(u.href)+"&color=%230052ff&auto_play=false&hide_related=true&show_comments=false&show_user=true&show_reposts=false&show_teaser=true&visual=false";
-    if(kind==="spotify"&&u.hostname==="open.spotify.com"){
-      const parts=u.pathname.split("/").filter(Boolean);
-      if(parts.length>=2)return "https://open.spotify.com/embed/"+parts[0]+"/"+parts[1]+"?utm_source=generator";
-    }
-    if(kind==="youtube"&&/(^|\.)(youtube\.com|youtu\.be)$/.test(u.hostname)){
-      let id=u.searchParams.get("v")||u.pathname.split("/").filter(Boolean).pop();
-      const list=u.searchParams.get("list");
-      if(list)return "https://www.youtube-nocookie.com/embed/videoseries?list="+encodeURIComponent(list);
-      if(id)return "https://www.youtube-nocookie.com/embed/"+encodeURIComponent(id);
-    }
-  }catch(e){}
-  return "";
-}
-const MEDIA=[
- ["soundcloud","🎧","SoundCloud","Paste a SoundCloud track, set, or playlist link. Plays inside Livepred, no account needed for public tracks.","https://soundcloud.com/…"],
- ["spotify","🟢","Spotify","Paste a Spotify track, album, or playlist link. Preview/embed player; full playback depends on your Spotify login.","https://open.spotify.com/playlist/…"],
- ["youtube","▶️","YouTube","Paste a YouTube video or playlist link to watch/listen while trading.","https://youtube.com/watch?v=…"]
-];
-function buildMedia(){
-  const view=$("#view-plugins"); if(!view||$("#mediaPlugins"))return;
-  const card=document.createElement("div");card.className="card";card.id="mediaPlugins";
-  card.innerHTML=`<div class="sec-h"><div><div class="sec-t">Media Plugins</div><div class="sec-s">Music/video while you trade. Links are saved only on this device; players load only when you tap Load.</div></div></div>
-  <div class="pg-grid">`+MEDIA.map(([kind,ico,name,desc,ph])=>`
-    <div class="pg-card media-plugin" data-kind="${kind}">
-      <div class="pg-head"><div style="display:flex;gap:10px;align-items:center"><div class="pg-ico">${ico}</div><div><b>${name}</b><div class="tiny" data-state>${P.media[kind]?"Saved link ready":"Not loaded"}</div></div></div><span class="chip a">embed</span></div>
-      <div class="pg-desc">${desc}</div>
-      <input type="url" inputmode="url" placeholder="${ph}" value="${esc(P.media[kind]||"")}" aria-label="${name} link">
-      <div class="qol-bar"><button type="button" data-load>Load player</button><button type="button" data-open>Open link</button><button type="button" data-copy>Copy link</button><button type="button" data-clear>Clear</button></div>
-      <div data-slot></div>
-    </div>`).join("")+"</div>";
-  view.appendChild(card);
-  $$(".media-plugin",card).forEach(box=>{
-    const kind=box.dataset.kind,input=$("input",box),slot=$("[data-slot]",box),state=$("[data-state]",box);
-    $("[data-load]",box).onclick=async()=>{
-      let src=embedUrl(kind,input.value);
-      if(kind==="soundcloud"&&src){state.textContent="Resolving SoundCloud link…";
-        try{const ck="lp_oembed_"+input.value.trim();let cached=null;
-          try{cached=JSON.parse(localStorage.getItem(ck)||"null");}catch(e){}
-          if(cached&&cached.src&&Date.now()-cached.at<7*86400000)src=cached.src;
-          else{let r=await fetch("/api/oembed?url="+encodeURIComponent(input.value.trim())); if(!r.ok) r=await fetch("https://soundcloud.com/oembed?format=json&url="+encodeURIComponent(input.value.trim()));
-          if(r.ok){const j=await r.json();const m=/src="([^"]+)"/.exec(j.html||"");
-            if(m){src=m[1].replace(/&amp;/g,"&");try{localStorage.setItem(ck,JSON.stringify({src,at:Date.now()}));}catch(e){}}}}}catch(e){}}
-      if(!src){state.textContent="That link doesn't look like a "+kind+" link";return;}
-      P.media[kind]=input.value.trim();save();
-      slot.innerHTML=`<iframe title="${kind} player" loading="lazy" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen class="${kind==="spotify"?"tall":""}" src="${esc(src)}"></iframe>`;
-      state.textContent="Loaded";
-    };
-    $("[data-open]",box).onclick=()=>{const v=input.value.trim(); if(v)window.open(v,"_blank","noopener");};
-    $("[data-copy]",box).onclick=async()=>{try{await navigator.clipboard.writeText(input.value.trim());state.textContent="Link copied";}catch(e){state.textContent="Copy failed";}};
-    $("[data-clear]",box).onclick=()=>{input.value="";slot.innerHTML="";delete P.media[kind];save();state.textContent="Not loaded";};
-  });
-}
-
+/* Media plugins removed in v6.0 (user decision, both builds). Old saved media keys in settings imports are ignored. */
 
 /* ---------- Module presets + color customization ---------- */
 const SHOW_ID={oracleCard:"s_showOracle",proofCard:"s_showProof",callCard:"s_calls",tellCard:"s_tell",coachCard:"s_showCoach",aiCard:"s_showAI",autoCard:"s_showAuto",forecasterCard:"s_showForecaster",patCard:"s_pat",boardCard:"s_board",whaleCard:"s_wcard"};
@@ -753,7 +695,7 @@ function init(){
     ["buildSettingsQoL",buildSettingsQoL],
     ["buildSettingsOverhaul",()=>window.buildSettingsOverhaul&&window.buildSettingsOverhaul()],
     ["buildAdmin",buildAdmin],["buildPresetsColors",buildPresetsColors],
-    ["buildMedia",buildMedia],["applyFit",applyFit],["lpGuiTextPass",lpGuiTextPass],
+    ["applyFit",applyFit],["lpGuiTextPass",lpGuiTextPass],
     ["lpSettingsCollapse",lpSettingsCollapse]];
   window.__lpQolInitErrors=window.__lpQolInitErrors||[];
   for(const [name,fn] of builders){

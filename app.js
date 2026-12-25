@@ -1,6 +1,6 @@
 (() => {
 "use strict";
-const LP_BUILD = {web: "v92", cache: "20261224q", android: "5.6", versionCode: 47};
+const LP_BUILD = {web: "v93", cache: "20261224r", android: "6.0", versionCode: 48, split: (window.LP_SPLIT && window.LP_SPLIT.runtime) || "web-lite"};
 // v74 boot log: every init step timestamped; watchdog banner if boot stalls.
 window.__lpBootLog = [];
 window.__lpBoot = function (step, err) {
@@ -3134,7 +3134,7 @@ let PROF = loadProfile();
 const saveProf = () => { try { localStorage.setItem(PKEY, JSON.stringify(PROF)); } catch (e) { warnStorage(e); } };
 
 const SKEY = "btc15_settings_v1";
-const ST = Object.assign({dataRoute: "", kalshiMode: "optional", quoteProxyUrl: "", quoteProxyMode: "", quoteProxyUrlSupabase: "", quoteProxyUrlHome: "", showCalls: true, showPat: true, look: "auto", minN: 8, confirmSell: true, vibrate: true, wake: true, startBal: 1000, pats: {}, showBoard: true, showTell: true, minEdge: 3, auto: false, autoMax: 6, autoDip: 0, autoCooldown: 12, autoMinLeft: 45, autoMode: "signal", autoSL: 0, autoTrail: 0, autoTrailSteps: 0, autoRev: 0, autoTP: 0, autoTrendMin: 3, autoLateSec: 150, autoLateProb: 80, autoGuard: true, autoGuardZ: 0.5, autoStopWait: true, useHist: true, autoMinPw: 0, autoStakePct: 0, stakeUsd: 10, autoAiMode: "off", autoTiming: "balanced", autoMinLeftGuard: 45, autoAiConf: 60, autoAiAccGate: true, autoAiAccMin: 45, autoAiAccN: 5, useCalib: true, memFrom: 0, fps: 30, perfMode: "auto", perfHud: false, perfLowPowerAuto: true, bgUrl: "", bgDim: 45, bgBlur: 0, bgFit: "cover", cardAlpha: 100, cc: false, arrowUp: "#2ee59d", arrowDn: "#ff5a5f", arrowFontColor: "#ffffff", lineColor: "#ffffff", strikeColor: "#f7931a", gridColor: "#1c2733", axisColor: "#8593a3", tagText: "#081018", arrowSize: 100, arrowFont: 11, fillAlpha: 24, axisSize: 11, strikeWidth: 1.5, strikeStyle: "dash", arrowLabel: false, showMom: true, momZ: 1.5, autoMomBlock: false, ghost: true, ghostMin: 15, ghostColor: "#b388ff", ghostFit: false, showWrongCandles: true, showForecastGrades: true, showGraphEvents: true, chartCurves: true, learnEventSignal: false, learnTimingCorrection: false, dynForecast: true, dynSensitivity: "balanced", dynShowPreserved: true, dynShowRemainder: false, forecastCandleLayer: "both", dynTradeSignal: false, autoUnderdog: false, udLo: 30, udHi: 45, udMinEdge: 6, udStakeFrac: 40, udMaxWin: 1, udMaxDay: 6, udAlert: false, showForecaster: true, wcThreshold: 0.03, learnCandles: true, learnHalf: 8, chartLabels: "simple", showNextWindowLabel: false, showLearningLabel: false, showRangeCandles: true,
+const ST = Object.assign({dataRoute: "", kalshiMode: "optional", quoteProxyUrl: "", quoteProxyMode: "", quoteProxyUrlSupabase: "", quoteProxyUrlHome: "", showCalls: true, showPat: true, look: "auto", minN: 8, confirmSell: true, vibrate: true, wake: true, startBal: 1000, pats: {}, showBoard: true, showTell: true, minEdge: 3, auto: false, autoMax: 6, autoDip: 0, autoCooldown: 12, autoMinLeft: 45, autoMode: "signal", autoSL: 0, autoTrail: 0, autoTrailSteps: 0, autoRev: 0, autoTP: 0, autoTrendMin: 3, autoLateSec: 150, autoLateProb: 80, autoGuard: true, autoGuardZ: 0.5, autoStopWait: true, useHist: true, autoMinPw: 0, autoStakePct: 0, stakeUsd: 10, autoAiMode: "off", autoTiming: "balanced", autoMinLeftGuard: 45, autoAiConf: 60, autoAiAccGate: true, autoAiAccMin: 45, autoAiAccN: 5, useCalib: true, memFrom: 0, fps: 30, perfMode: "auto", renderScale: "auto", perfHud: false, perfLowPowerAuto: true, bgUrl: "", bgDim: 45, bgBlur: 0, bgFit: "cover", cardAlpha: 100, cc: false, arrowUp: "#2ee59d", arrowDn: "#ff5a5f", arrowFontColor: "#ffffff", lineColor: "#ffffff", strikeColor: "#f7931a", gridColor: "#1c2733", axisColor: "#8593a3", tagText: "#081018", arrowSize: 100, arrowFont: 11, fillAlpha: 24, axisSize: 11, strikeWidth: 1.5, strikeStyle: "dash", arrowLabel: false, showMom: true, momZ: 1.5, autoMomBlock: false, ghost: true, ghostMin: 15, ghostColor: "#b388ff", ghostFit: false, showWrongCandles: true, showForecastGrades: true, showGraphEvents: true, chartCurves: true, learnEventSignal: false, learnTimingCorrection: false, dynForecast: true, dynSensitivity: "balanced", dynShowPreserved: true, dynShowRemainder: false, forecastCandleLayer: "both", dynTradeSignal: false, autoUnderdog: false, udLo: 30, udHi: 45, udMinEdge: 6, udStakeFrac: 40, udMaxWin: 1, udMaxDay: 6, udAlert: false, showForecaster: true, wcThreshold: 0.03, learnCandles: true, learnHalf: 8, chartLabels: "simple", showNextWindowLabel: false, showLearningLabel: false, showRangeCandles: true,
   aiBlendPath: true, aiBlendPathExplicit: false,
   showWhale: true, whale: 500000, collapsed: {},
   theme: "midnight", upColor: "#2ee59d", dnColor: "#ff5a5f", accentColor: "#f7931a",
@@ -3236,6 +3236,16 @@ function lpPerfPlan(o) {
   if (o.refresh != null && o.refresh > 0 && o.refresh < 50) reasons.push("low refresh");
   if (o.measuredFps != null && o.measuredFps > 0 && o.measuredFps < 20)
     reasons.push("low FPS " + Math.round(o.measuredFps));
+  // v6.0 split: FPS-adaptive detail shedding (app + web). Shed labels/
+  // points before data; prediction inputs untouched.
+  const adapt = (typeof window !== "undefined" && window.LP_SPLIT)
+    ? window.LP_SPLIT.lpAdaptiveDetail(o.measuredFps, o.prevDetail || 0) : 0;
+  const adaptPlan = (typeof window !== "undefined" && window.LP_SPLIT)
+    ? window.LP_SPLIT.lpAdaptivePlan(adapt) : null;
+  const renderScale = (typeof window !== "undefined" && window.LP_SPLIT)
+    ? window.LP_SPLIT.lpRenderScale({setting: o.renderScale,
+        runtime: o.runtime, fps: o.measuredFps, deviceDpr: o.deviceDpr})
+    : {dpr: Math.min(o.deviceDpr || 1, 1.25), scale: 1, setting: "balanced"};
   const autoLow = o.autoLowPower !== false && reasons.length > 0;
   const lowPower = mode === "battery" || (mode === "auto" && autoLow);
   const wantFps = [15, 30, 60].includes(+o.fps) ? +o.fps : 30;
@@ -3246,12 +3256,15 @@ function lpPerfPlan(o) {
     moduleMs: lowPower ? 2000 : mode === "smooth" ? 500 : 1000,
     heavyMs: lowPower ? 6000 : mode === "smooth" ? 2000 : 3000,
     maxHeavyPerTick: lowPower ? 1 : 2,
-    dprCap: lowPower ? 1 : mode === "smooth" ? 2 : 1.25,
+    dprCap: lowPower ? 1 : mode === "smooth" ? 2 : 1.25, renderScale,
     blurCap: lowPower ? 0 : mode === "smooth" ? 12 : 6,
     backdropFilter: !lowPower,
-    chartMaxPoints: lowPower ? 360 : mode === "smooth" ? 720 : 520,
+    chartMaxPoints: Math.min(lowPower ? 360 : mode === "smooth" ? 720 : 520,
+      adaptPlan ? adaptPlan.chartMaxPoints : 9999),
     chartStaticMs: lowPower ? 2000 : mode === "smooth" ? 500 : 1500,
-    labelBudget: lowPower ? 10 : mode === "smooth" ? 18 : 14};
+    detailLevel: adapt, bandSteps: adaptPlan ? adaptPlan.bandSteps : 48,
+    labelBudget: Math.min(lowPower ? 10 : mode === "smooth" ? 18 : 14,
+      adaptPlan ? adaptPlan.labelBudget : 99)};
 }
 function lpPerfDue(last, now, intervalMs) {
   return !last || (now - last) * 1000 >= intervalMs;
@@ -3360,7 +3373,9 @@ function lpPerfNowPlan(force) {
     battery: dev.battery != null ? dev.battery : dev.batteryLevel,
     charging: dev.charging, powerSave: dev.powerSave,
     thermal: dev.thermalStatus, refresh: dev.refreshRate,
-    measuredFps: lpPerfMeasuredFps()});
+    measuredFps: lpPerfMeasuredFps(), renderScale: ST.renderScale,
+    runtime: (window.LP_SPLIT && LP_SPLIT.runtime) || "web-lite",
+    deviceDpr: window.devicePixelRatio || 1});
   const changed = !LP_PERF.plan || LP_PERF.plan.lowPower !== plan.lowPower ||
     LP_PERF.plan.chartFps !== plan.chartFps || LP_PERF.plan.mode !== plan.mode;
   LP_PERF.plan = plan; LP_PERF.planAt = now;
@@ -8561,10 +8576,24 @@ function dnaLiveDna(now) {
   } catch (e) {}
   return {actual, forecast, dynamic, elapsed};
 }
+let LP_DNA_WORKER_CACHE = {key: "", match: null, pending: ""};
 function dnaCompute(now) {
   const {actual, forecast, dynamic, elapsed} = dnaLiveDna(now);
   const templates = dnaTemplates(now);
-  const match = lpDnaMatch(actual, templates, Math.max(1, elapsed), 25, S.open);
+  // v6.0 app: worker precompute (identical scoring), sync parity fallback.
+  const dnaKey = S.open + "|" + Math.max(1, elapsed) + "|" + templates.length;
+  let match = (LP_DNA_WORKER_CACHE.key === dnaKey && LP_DNA_WORKER_CACHE.match)
+    ? LP_DNA_WORKER_CACHE.match
+    : lpDnaMatch(actual, templates, Math.max(1, elapsed), 25, S.open);
+  if (window.LP_SPLIT && LP_SPLIT.features && LP_SPLIT.features.workerCompute &&
+      LP_DNA_WORKER_CACHE.pending !== dnaKey) {
+    LP_DNA_WORKER_CACHE.pending = dnaKey;
+    LP_SPLIT.lpWorkerDnaMatch({live: actual, templates,
+      elapsed: Math.max(1, elapsed), topN: 25, beforeOpen: S.open})
+      .then(r => { if (r) LP_DNA_WORKER_CACHE = {key: dnaKey, match: r, pending: ""};
+        else LP_DNA_WORKER_CACHE.pending = ""; })
+      .catch(() => { LP_DNA_WORKER_CACHE.pending = ""; });
+  }
   const vsForecast = lpDnaPrefix(actual, forecast, elapsed);
   const vsDynamic = lpDnaPrefix(actual, dynamic, elapsed);
   const swap = lpDnaSwap(actual, forecast, match.top.length ? match.top : templates, elapsed);
@@ -14781,7 +14810,12 @@ requestAnimationFrame(draw);
   LP_PERF.frames.push(pn); if (LP_PERF.frames.length > 90) LP_PERF.frames.shift();
   const cv = $("#chart"), w = cv.clientWidth, h = cv.clientHeight;
   if (!w || !h) return;
-  const dpr = Math.min(window.devicePixelRatio || 1, perfPlan.dprCap);
+  // v6.0 two-layer chart: DOM/UI text always native resolution (never
+  // scaled). Main canvas (dynamic price line + labels overlay) stays
+  // sharp at min(deviceDPR,2); static layer (background/bands/candles)
+  // renders at render-scale resolution and is upscaled on blit.
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const staticDpr = Math.min(dpr, (perfPlan.renderScale && perfPlan.renderScale.dpr) || dpr);
   if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
   const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0);
   if (S.price == null || S.strike == null) {
@@ -14854,11 +14888,11 @@ requestAnimationFrame(draw);
   if (!LP_CHART_STATIC.canvas)
     LP_CHART_STATIC.canvas = document.createElement("canvas");
   const sc = LP_CHART_STATIC.canvas;
-  if (sc.width !== Math.round(w * dpr) || sc.height !== Math.round(h * dpr)) {
-    sc.width = Math.round(w * dpr); sc.height = Math.round(h * dpr);
+  if (sc.width !== Math.round(w * staticDpr) || sc.height !== Math.round(h * staticDpr)) {
+    sc.width = Math.round(w * staticDpr); sc.height = Math.round(h * staticDpr);
   }
   const sg = sc.getContext("2d");
-  sg.setTransform(dpr, 0, 0, dpr, 0, 0); sg.clearRect(0, 0, w, h);
+  sg.setTransform(staticDpr, 0, 0, staticDpr, 0, 0); sg.clearRect(0, 0, w, h);
   LP_DRAW_MARKS = {start: pn};
   LP_CHART_RENDER_STATIC = true;
   try { drawChartFull(sg, w, h, perfPlan, pn, frameGap); }
@@ -16126,10 +16160,12 @@ window.__lpBoot("buildSettings start");
     el.addEventListener("change", () => { ST[key] = parse(el); saveST();
       lpPerfNowPlan(true); applyLook(); lpPerfHudPaint(); }); };
   perfBind("#s_perfMode", "perfMode", el => el.value);
+  perfBind("#s_renderScale", "renderScale", el => el.value);
   perfBind("#s_perfHud", "perfHud", el => !!el.checked);
   perfBind("#s_perfLowPowerAuto", "perfLowPowerAuto", el => !!el.checked);
   $("#s_bgurl").value = ST.bgUrl || ""; $("#s_bgdim").value = ST.bgDim; $("#s_bgblur").value = ST.bgBlur; $("#s_bgfit").value = ST.bgFit || "cover"; $("#s_calpha").value = ST.cardAlpha; $("#s_fps").value = String(ST.fps || 30);
   if ($("#s_perfMode")) $("#s_perfMode").value = ST.perfMode || "auto";
+  if ($("#s_renderScale")) $("#s_renderScale").value = ST.renderScale || "auto";
   if ($("#s_perfHud")) $("#s_perfHud").checked = !!ST.perfHud;
   if ($("#s_perfLowPowerAuto"))
     $("#s_perfLowPowerAuto").checked = ST.perfLowPowerAuto !== false;
@@ -17044,7 +17080,7 @@ renderAI();
 
 renderLists();
 setView(curView);
-if ("serviceWorker" in navigator && location.protocol.startsWith("http") && !(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())) navigator.serviceWorker.register("sw.js?v=20261224q").catch(() => {});
+if ("serviceWorker" in navigator && location.protocol.startsWith("http") && !(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())) navigator.serviceWorker.register("sw.js?v=20261224r").catch(() => {});
 syncAutoUI(); try { renderAuto(nowS()); } catch (e) {}
 if ($("#feedRetryBtn")) $("#feedRetryBtn").onclick = () => {
   toast("Retrying Coinbase + Kalshi feeds…");
