@@ -12073,7 +12073,7 @@ function lpModuleSummaries() {
       PROF.aiOn ? "ON" : "OFF");
     set("autoCard", (ST.auto ? "Auto ON " + (ST.autoMode || "signal") +
         (ST.alwaysPaperTrade ? " + always-paper" : "") : "Auto OFF") +
-      " · " + open.length + " open · " + (autoWhy || "").slice(0, 60),
+      " · " + open.length + " open · " + (autoWhy || "").slice(0, 42), // v6.1.4 stable collapsed height
       ST.auto ? "ON · " + open.length + " open" : "OFF");
     set("forecasterCard", "ticked " + age("forecaster") + " · " +
       PRED_HIST.filter(f => f.res).length + " graded", "FCST");

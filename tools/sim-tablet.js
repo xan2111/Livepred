@@ -181,6 +181,13 @@ setTimeout(async () => {
       const knowTog = d.querySelector("#knowCard .module-toggle");
       if (knowTog) { knowTog.click(); knowTog.click(); }
     } catch (e) { expErr = e.message; }
+    // v6.1.4 collapsed summary stable height (CSS reserve + dirty-check)
+    const _auto = d.querySelector("#autoCard");
+    if (_auto) _auto.classList.add("collapsed");
+    const _secS = _auto && _auto.querySelector(".sec-s");
+    ok("collapsed summary reserves lines (no flicker resize)",
+       !!_secS && /2.5em|27.5px/.test(w.getComputedStyle(_secS).minHeight || ""),
+       "minHeight=" + (_secS && w.getComputedStyle(_secS).minHeight));
     ok("expand DNA/module/details instant no throw", !expErr, expErr || "toggles clicked");
     ok("touch tap/scroll/pan/zoom no throw", !touchErr, touchErr || "gestures dispatched");
     // bug report SELF-CHECK via native export path (user's actual button path)

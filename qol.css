@@ -806,3 +806,10 @@ body.lp-has-backdrop .sec-t{text-shadow:0 1px 3px rgba(0,0,0,.7)}
 #sidePanel .card,#sidePanel .module-body,#sidePanel details,#sidePanel summary,
 .card details,.card summary{transition:none!important;animation:none!important;content-visibility:visible!important}
 html{scroll-behavior:auto!important}
+
+/* v6.1.4 collapsed summary stable height: reserve 2 lines, ellipsis,
+   chip fixed width — tick text updates never resize module (no flicker) */
+#sidePanel .card.collapsed .sec-h,#sidePanel .card.qol-collapsed .sec-h{min-height:52px;align-items:center}
+#sidePanel .card.collapsed .sec-s,#sidePanel .card.qol-collapsed .sec-s{display:block;min-height:2.5em;max-height:2.5em;line-height:1.25;overflow:hidden;text-overflow:ellipsis}
+#sidePanel .card.collapsed .chip,#sidePanel .card.qol-collapsed .chip{min-width:64px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:0 0 auto}
+#sidePanel .card.collapsed,#sidePanel .card.qol-collapsed{transition:none!important;animation:none!important}

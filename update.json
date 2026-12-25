@@ -5,11 +5,11 @@
   "versionCode": 53,
   "webCache": "20261225e",
   "apkUrl": "https://livepred.gokublueslayerio.workers.dev/livepred-android-debug.apk",
-  "sha256": "94ac717f306431aa3fef307e5ca3e406c3894d834a403deeb264340d5a64038a",
+  "sha256": "f1e2a095d12926a642dbe592904f56ad9334d53911d255f462e80379b5ddc4a5",
   "sizeBytes": 4647631,
   "minAndroidSdk": 23,
   "mandatory": false,
-  "publishedAt": "2026-12-25T12:31:03Z",
+  "publishedAt": "2026-12-25T12:36:02Z",
   "changelog": [
     "v6.1.4 self-check hidden-by-view vs broken, BUY static, PERF sticky, module tabs fixed (Graph Focus), app zoom 70-110%, header overlap, fast resume, stable expand, quote rounding, sync tolerance",
     "Install over v6.1.3, do not uninstall"
