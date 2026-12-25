@@ -1949,3 +1949,21 @@ input.field,select,input[type="number"],input[type="text"],input[type="url"]{bor
 #view-trade .trade-actions .two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 #view-trade .trade-actions .bet{min-height:56px;touch-action:manipulation}
 #list [data-sellall]{position:sticky;bottom:96px;z-index:55;min-height:44px;touch-action:manipulation}
+
+/* v6.1.2 device-truth fixes: sticky failed inside scroll/overflow ancestors
+   on tablet — BUY bar is FIXED in Trade view, PERF chip cannot be squeezed out */
+#perfChip{display:inline-block!important;flex:0 0 auto!important;visibility:visible!important}
+.topbar .hr{display:flex;align-items:center;gap:8px;flex:0 0 auto;min-width:0}
+#view-trade.active .trade-actions{position:fixed;left:8px;right:8px;bottom:8px;z-index:90;margin:0}
+@media(min-width:1100px){#view-trade.active .trade-actions{right:auto;width:min(620px,58vw)}}
+#view-trade{padding-bottom:170px}
+#view-trade .col,#view-trade .card{max-width:100%;box-sizing:border-box;overflow-wrap:anywhere}
+html,body{overflow-x:hidden!important}
+
+/* v6.1.2 predator identity regardless of persisted theme (Ocean etc):
+   logo/pulse/tag/PERF always black/red; user theme still controls rest */
+.brand{color:#fff!important}.brand-logo{background:#000!important;border:1px solid rgba(255,42,42,.65)!important;border-radius:10px;box-shadow:0 0 12px rgba(255,42,42,.45)}
+.brand .tag{background:#1a0505!important;color:#ff6b6b!important;border:1px solid rgba(255,42,42,.6)!important}
+.topbar #status{color:#ff6b6b!important}
+.topbar #dot,.topbar #status::before{background:#ff2a2a!important;box-shadow:0 0 0 2px #000,0 0 10px rgba(255,42,42,.9)!important}
+#perfChip{color:#ff6b6b!important;background:#000!important;border-color:rgba(255,42,42,.65)!important}

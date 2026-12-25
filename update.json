@@ -1,20 +1,19 @@
 {
   "app": "Livepred",
   "package": "app.livepred",
-  "versionName": "6.1.1",
-  "versionCode": 50,
-  "webCache": "20261225b",
+  "versionName": "6.1.2",
+  "versionCode": 51,
+  "webCache": "20261225c",
   "apkUrl": "https://livepred.gokublueslayerio.workers.dev/livepred-android-debug.apk",
-  "sha256": "4a025ae48722aedcdc1ec75bbc2c6bdf6d5ad31918dea074d379e32765bf3ccf",
-  "sizeBytes": 4639439,
+  "sha256": "da22da866d6876eaf5bbda8e9252e4d8b2032c4774a8aa424d4f1a6d0265eda2",
+  "sizeBytes": 4643535,
   "minAndroidSdk": 23,
   "mandatory": false,
-  "publishedAt": "2026-12-25T11:45:00Z",
+  "publishedAt": "2026-12-25T12:02:04Z",
   "changelog": [
-    "v6.1.1 graph/touch/zoom hotfix: anchored pinch/wheel zoom, pan settle redraw, viewport preload, band axis cap + declutter, actual candles live window",
-    "DNA i undefined fixed, devLink detector fixed, sync 1-window tolerance, snapshot-at-close additive (ticks kept)",
-    "Install over v6.1, do not uninstall"
+    "v6.1.2 device-truth hotfix: self-check diagnostics in bug report/Live Check, fixed BUY bar, PERF guaranteed, predator black/red any theme, graph static-layer pan/minute key, tighter band axis",
+    "Install over v6.1.1, do not uninstall. Export bug report: SELF-CHECK section shows PASS/WARN/FAIL per system"
   ],
-  "web": "v95",
-  "cache": "20261225b"
+  "web": "v96",
+  "cache": "20261225c"
 }

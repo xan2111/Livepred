@@ -1,6 +1,6 @@
 (() => {
 "use strict";
-const LP_BUILD = {web: "v95", cache: "20261225b", android: "6.1.1", versionCode: 50, split: (window.LP_SPLIT && window.LP_SPLIT.runtime) || "web-lite"};
+const LP_BUILD = {web: "v96", cache: "20261225c", android: "6.1.2", versionCode: 51, split: (window.LP_SPLIT && window.LP_SPLIT.runtime) || "web-lite"};
 // v74 boot log: every init step timestamped; watchdog banner if boot stalls.
 window.__lpBootLog = [];
 window.__lpBoot = function (step, err) {
@@ -12472,6 +12472,68 @@ function renderDebug() {
 }
 
 function bugText(id, max) { const el = $(id); return el ? String(el.textContent || "").replace(/\s+/g, " ").trim().slice(0, max || 300) : "(missing)"; }
+
+// v6.1.2 self-check: device-truth diagnostics (DOM hit-test, viewport,
+// overflow, tick ages). Runs on boot, bug report, Live Check.
+function lpSelfCheck() {
+  const checks = [];
+  const add = (name, status, detail) => checks.push({name, status, detail: String(detail||"")});
+  const vis = (el) => { if (!el) return {ok:false,why:"missing"};
+    const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
+    if (cs.display==="none"||cs.visibility==="hidden"||el.hidden) return {ok:false,why:"hidden",r};
+    if (r.width<4||r.height<4) return {ok:false,why:"zero-size "+Math.round(r.width)+"x"+Math.round(r.height),r};
+    const inVp = r.bottom>0 && r.top<innerHeight && r.right>0 && r.left<innerWidth;
+    if (!inVp) return {ok:false,why:"off-screen top="+Math.round(r.top)+" bottom="+Math.round(r.bottom)+" vh="+innerHeight,r};
+    const cx=Math.min(innerWidth-2,Math.max(2,r.left+r.width/2)), cy=Math.min(innerHeight-2,Math.max(2,r.top+r.height/2));
+    const hit=document.elementFromPoint(cx,cy);
+    const hitOk = hit && (hit===el || el.contains(hit) || hit.contains(el));
+    return {ok:!!hitOk, why: hitOk?"visible+hittable":"blocked by "+(hit?(hit.id||hit.className||hit.tagName):"nothing"), r}; };
+  try {
+    add("build", LP_BUILD.android==="6.1.2"?"PASS":"WARN", "Android "+LP_BUILD.android+" web "+LP_BUILD.web+" cache "+LP_BUILD.cache+" origin "+location.origin);
+    const scripts=[...document.scripts].map(s=>s.src).filter(Boolean);
+    add("asset-versions", scripts.every(s=>s.includes("20261225c")||!s.includes("?v="))?"PASS":"FAIL", scripts.map(s=>s.split("/").pop()).join(" "));
+    add("service-worker", ("serviceWorker" in navigator && window.Capacitor)?"WARN":"PASS", window.Capacitor?"native: SW must be unregistered (killServiceWorker)":"web SW ok");
+    const cv=$("#chart"); const cvv=vis(cv);
+    add("graph-canvas", cvv.ok?"PASS":"FAIL", cvv.why+" "+(cv?Math.round(cv.clientWidth)+"x"+Math.round(cv.clientHeight):""));
+    add("graph-viewport", (V.t1>V.t0 && V.zoom>=0.2)?"PASS":"FAIL", "range="+S.range+" zoom="+V.zoom.toFixed(2)+" pan="+Math.round(V.pan)+"s span="+Math.round(V.t1-V.t0)+"s t0="+fmtT(V.t0)+" t1="+fmtT(V.t1));
+    const lg=window.__lpLastGesture;
+    add("last-gesture", lg?"PASS":"WARN", lg?JSON.stringify(lg):"no zoom/pan gesture yet this session — pinch graph then re-export");
+    const ys=(yMax&&yMin&&S.price)?((yMax-yMin)/S.price*100):null;
+    add("band-axis", ys==null?"WARN":(ys<1.2?"PASS":"FAIL"), ys==null?"axis not drawn yet":"y-span "+ys.toFixed(3)+"% of price (purple band flattening if >1.2%)");
+    for (const [id,label] of [["#up","BUY UP"],["#down","BUY DOWN"],["#perfChip","PERF chip"],["#hsPerf","Perf tile"]]) {
+      const v=vis($(id)); add(label, v.ok?"PASS":"FAIL", v.why+(v.r?" rect="+Math.round(v.r.left)+","+Math.round(v.r.top)+" "+Math.round(v.r.width)+"x"+Math.round(v.r.height):""));
+    }
+    const sell=document.querySelector("[data-sellall],[data-sell]");
+    add("SELL", sell?(vis(sell).ok?"PASS":"WARN"):"WARN", sell?vis(sell).why:"no open position sell button to test");
+    // overflow / clipping
+    const over=[];
+    document.querySelectorAll("#view-trade .card, .topbar, #app").forEach(el=>{
+      const r=el.getBoundingClientRect();
+      if (r.width>0 && (r.right>innerWidth+8 || r.left<-8)) over.push((el.id||el.className)+" right="+Math.round(r.right)+" vw="+innerWidth);
+    });
+    add("layout-overflow", over.length?"FAIL":"PASS", over.length?over.slice(0,5).join("; "):"no card past viewport edge ("+innerWidth+"x"+innerHeight+" dpr="+(devicePixelRatio||1)+")");
+    const _st=$("#status"),_tag=document.querySelector(".brand .tag"),_pc=$("#perfChip");
+    const _col=el=>el?getComputedStyle(el).color+" bg="+getComputedStyle(el).backgroundColor:"missing";
+    add("predator-colors", (_st&&/255, 107, 107|255, 42, 42/.test(_col(_st)))?"PASS":"FAIL", "status="+_col(_st)+" tag="+_col(_tag)+" perf="+_col(_pc)+" (must be red/black any theme)");
+    add("persisted-layout", "WARN", "layoutMode="+ST.layoutMode+" guiScale="+ST.guiScale+" theme="+(document.documentElement.dataset.theme||"?")+" bodyLayout="+(document.body.dataset.layout||"?")+" modsOff="+document.body.classList.contains("mods-off"));
+    const dnaErr=(typeof DNA!=="undefined"&&DNA.err)||bugText("#dnaBody",200).match(/error[^<]*/i)?.[0]||"";
+    add("DNA", /not defined|error/i.test(String(dnaErr))?"FAIL":"PASS", dnaErr||"no DNA error text; templates="+(typeof DNA!=="undefined"?(DNA.templates||[]).length:"?"));
+    const know=bugText("#knowBody",160), proof=bugText("#proofCard",160);
+    add("Knowledge", /Waiting|error/i.test(know)?"WARN":"PASS", know.slice(0,140));
+    add("Proof", /ticking/.test(proof)?"PASS":"WARN", proof.slice(0,140));
+    add("Auto-signals", ST.auto?"PASS":"WARN", "auto="+!!ST.auto+" why="+(autoWhy||autoAlwaysStatus||"—")+" entries="+(typeof autoEntries!=="undefined"?autoEntries:"?"));
+    add("windows", WH2.rows.length>1000?"PASS":"WARN", WH2.rows.length+" saved windows");
+    const errs=(DBG.errors||[]).slice(-3);
+    add("recent-errors", errs.length?"WARN":"PASS", errs.map(e=>e.where+": "+e.msg).join("; ")||"none");
+  } catch(e){ add("self-check-crash","FAIL",String(e&&e.message||e)); }
+  const fails=checks.filter(c=>c.status==="FAIL").length, warns=checks.filter(c=>c.status==="WARN").length;
+  const out={at:new Date().toISOString(), summary:(fails?"FAIL "+fails+" · ":"")+"WARN "+warns+" · PASS "+checks.filter(c=>c.status==="PASS").length+"/"+checks.length, checks};
+  window.__lpSelfCheck=out; return out;
+}
+function lpSelfCheckText(){ const s=lpSelfCheck();
+  return "SELF-CHECK v6.1.2 — "+s.summary+"\n"+s.checks.map(c=>"["+c.status+"] "+c.name+": "+c.detail).join("\n"); }
+window.__lpSelfCheckRun=lpSelfCheck;
+setTimeout(()=>{ try{ const s=lpSelfCheck(); console.log("[lp-self-check]",s.summary,s.checks.filter(c=>c.status!=="PASS")); }catch(e){} }, 6000);
 function bugReportText() {
   const now = nowS(), candleN = S.candles.filter((c) => c[0] + 60 <= now).length;
   const curF = PRED_HIST.find((f) => f.for === S.open), nextF = PRED && PRED.for === S.close ? PRED : PRED_HIST.find((f) => f.for === S.close);
@@ -12484,6 +12546,8 @@ function bugReportText() {
     "URL: " + (location && location.href ? location.href : ""),
     "User agent: " + (navigator && navigator.userAgent ? navigator.userAgent : ""),
     "View: " + curView,
+    "",
+    (()=>{try{return lpSelfCheckText()}catch(e){return "SELF-CHECK crashed: "+e.message}})(),
     "",
     "Window / price",
     "- BTC price: " + (S.price == null ? "none" : fmt$(S.price)),
@@ -13964,6 +14028,7 @@ window.__lpLiveCheckPayload = function () {
       stakePct: +ST.autoStakePct || 0}); } catch (e) { return []; } })(),
     proofCenter: (() => { try { return lpProofSummaries(nowS()); }
       catch (e) { return {err: String(e && e.message || e)}; } })(),
+    selfCheck: (()=>{try{return lpSelfCheck()}catch(e){return {err:String(e&&e.message||e)}}})(),
     report: bugReportText(),
     privacy: "Scrubbed diagnostic only. No API keys, tokens, private keys, wallet backup, or settings secrets."
   };
@@ -14962,14 +15027,14 @@ requestAnimationFrame(draw);
     ST.showForecastGrades, ST.localModelOverlay, ST.chartGrid,
     ST.chartStrike, ST.winShade, ST.cc, ST.ghostColor].join(",");
   const key = lpChartStaticKey({w, h, dpr, range: S.range,
-    zoom: Math.round(V.zoom * 1000), pan: 0,
+    zoom: Math.round(V.zoom * 1000), pan: Math.round(V.pan),
     yz: Math.round(V.yz * 100), open: S.open, close: S.close,
-    strike: Math.round(S.strike), minute: 0,
+    strike: Math.round(S.strike), minute: Math.floor(now0/60),
     candleLast: S.candles.length ? S.candles[S.candles.length - 1][0] : 0,
     predFor: typeof PRED !== "undefined" && PRED ? PRED.for : 0,
     predHist: PRED_HIST.length + ":" +
       (PRED_HIST.length && PRED_HIST[PRED_HIST.length - 1].res ? 1 : 0),
-    dynVersion: 0,
+    dynVersion: Math.floor(now0/10),
     whVer: WH2.ver, positions: A.pos.length,
     events: typeof GE !== "undefined" && GE.live ? GE.live.length : 0,
     yBucket: Math.round((yMin || 0) / 50) + ":" + Math.round((yMax || 0) / 50),
@@ -15146,7 +15211,7 @@ function drawChartFull(g, w, h, perfPlan, pn, frameGap) {
   const GH = ghostForecast(now);
   // Forecast wicks only stretch the axis when near live price (stale
   // preserved forecasts far away must not blow out the scale).
-  const axisCap = Math.max((hi-lo)*1.6, S.price*0.0022); const nearPx = (v) => isFinite(v) && Math.abs(v - (lo+hi)/2) <= axisCap; // v6.1.1 visual only: bands clipped, width disclosed in tiles, forecast unchanged
+  const axisCap = Math.max((hi-lo)*0.9, S.price*0.0012); // v6.1.2 tighter: band must not flatten price const nearPx = (v) => isFinite(v) && Math.abs(v - (lo+hi)/2) <= axisCap; // v6.1.1 visual only: bands clipped, width disclosed in tiles, forecast unchanged
   if (OVERLAY && ST.showPred !== false && PRED && PRED.candles) for (const c of PRED.candles) if (c.t >= t0 && c.t <= t1) { if (nearPx(c.l)) lo=Math.min(lo,c.l); if (nearPx(c.h)) hi=Math.max(hi,c.h); }
   if (ST.showPred !== false && ST.predHist !== false && S.range <= 15) for (const f of PRED_HIST) if ((!PRED || f.for !== PRED.for) && f.for >= S.open - 900 && !lpForecastStale(f, S.open, S.price)) for (const c of f.candles) if (c.t >= t0 && c.t <= t1) { if (nearPx(c.l)) lo = Math.min(lo, c.l); if (nearPx(c.h)) hi = Math.max(hi, c.h); }
   if (OVERLAY && ST.showPred !== false && REM && Array.isArray(REM.candles))
@@ -15835,7 +15900,8 @@ function zoomAt(f, x) {
   const r = lpZoomAnchor(S.range, S.open, S.close, nowS(), ghostSec(),
     V.zoom, V.pan, f, (x - V.L) / V.PW);
   V.zoom = r.zoom; V.pan = r.pan; V.t0 = r.t0; V.t1 = r.t1;
-  yMin = yMax = null; syncCzNow(); dirty = true;
+  window.__lpLastGesture={kind:"zoom",factor:+f.toFixed(3),zoom:+V.zoom.toFixed(3),pan:Math.round(V.pan),span:Math.round(r.t1-r.t0),at:Date.now()};
+  LP_CHART_STATIC.key=null; yMin = yMax = null; syncCzNow(); dirty = true;
 }
 // +/- buttons anchor at "now", not the right edge: in Window view the right edge is
 // the future ghost-forecast area, so anchoring there zoomed into empty future and
@@ -15866,7 +15932,7 @@ function nowAnchorX() {
         if (V.PW > 10) {
           V.pan = clamp(V.pan + a.dx / V.PW * (V.t1 - V.t0),
             -60, Math.max(86400, V.s0 || 0));
-          syncCzNow();
+          syncCzNow(); window.__lpLastGesture={kind:"pan",dx:Math.round(a.dx),pan:Math.round(V.pan),at:Date.now()}; LP_CHART_STATIC.key=null;
         }
       } else if (a.kind === "pinch") {
         if (a.centerDx && V.PW > 10)
