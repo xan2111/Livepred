@@ -1,19 +1,19 @@
 {
   "app": "Livepred",
   "package": "app.livepred",
-  "versionName": "6.1.3",
-  "versionCode": 52,
-  "webCache": "20261225d",
+  "versionName": "6.1.4",
+  "versionCode": 53,
+  "webCache": "20261225e",
   "apkUrl": "https://livepred.gokublueslayerio.workers.dev/livepred-android-debug.apk",
-  "sha256": "72064ef4f934ec7b068cf15ad67b9014ee0f9a1073212dcd55f9c92939271cd0",
-  "sizeBytes": 4643535,
+  "sha256": "94ac717f306431aa3fef307e5ca3e406c3894d834a403deeb264340d5a64038a",
+  "sizeBytes": 4647631,
   "minAndroidSdk": 23,
   "mandatory": false,
-  "publishedAt": "2026-12-25T12:10:12Z",
+  "publishedAt": "2026-12-25T12:31:03Z",
   "changelog": [
-    "v6.1.3 blank-graph root cause (nearPx comment-swallowed), SELF-CHECK in native Copy bug report + graph pixel/draw FAIL, exact version label, stable layout: BUY in-flow, left static, right modules scroll, tabs reverted",
-    "Install over v6.1.2, do not uninstall"
+    "v6.1.4 self-check hidden-by-view vs broken, BUY static, PERF sticky, module tabs fixed (Graph Focus), app zoom 70-110%, header overlap, fast resume, stable expand, quote rounding, sync tolerance",
+    "Install over v6.1.3, do not uninstall"
   ],
-  "web": "v97",
-  "cache": "20261225d"
+  "web": "v98",
+  "cache": "20261225e"
 }

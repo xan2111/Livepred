@@ -84,8 +84,8 @@ for (const f of ["split.js", "knowledge.js", "native-bridge.js", "app.js", "qol.
   catch (e) { scriptErrs.push(f + ": " + e.message); }
 }
 ok("boot: all scripts load", scriptErrs.length === 0, scriptErrs.join("; ") || "9 scripts");
-ok("boot: build is 6.1.3", !!(w.__lpBuild && w.__lpBuild.android === "6.1.3"), JSON.stringify(w.__lpBuild || {}));
-ok("boot: native bridge version exact", !!(w.__lpNative && w.__lpNative.version === "6.1.3"),
+ok("boot: build is 6.1.4", !!(w.__lpBuild && w.__lpBuild.android === "6.1.4"), JSON.stringify(w.__lpBuild || {}));
+ok("boot: native bridge version exact", !!(w.__lpNative && w.__lpNative.version === "6.1.4"),
    "bridge=" + (w.__lpNative && w.__lpNative.version));
 // 35k windows stub through app state if exposed, else count check is WARN-equivalent FAIL detail
 const st = w.__lpAppState || {};
@@ -95,16 +95,60 @@ ok("seed: Ocean/Minimal/graph state read", !!(st.ST && st.ST.layoutMode === "gra
 
 setTimeout(async () => {
   try {
+    // v6.1.4 regression: export SELF-CHECK from Settings view (Live Check
+    // ground truth view=settings) — Trade checks must WARN hidden-by-view,
+    // not FAIL zero-size; BUY position static in every view.
+    const setBtn = d.querySelector('[data-view="settings"]');
+    if (setBtn) setBtn.click();
+    await new Promise(r => setTimeout(r, 300));
+    const scSet = typeof w.__lpSelfCheckRun === "function" ? w.__lpSelfCheckRun() : null;
+    const byName = n => scSet && scSet.checks.find(c => c.name === n);
+    ok("settings-view self-check context", !!scSet && scSet.view === "settings",
+       scSet && ("view=" + scSet.view + " scrollY=" + scSet.scrollY + " " + scSet.summary));
+    ok("settings-view graph/BUY/header WARN hidden-by-view not FAIL",
+       ["graph-canvas","BUY UP","BUY DOWN","header-tiles","Perf tile"].every(n => {
+         const c = byName(n); return c && c.status === "WARN" && /hidden-by-view/.test(c.detail); }),
+       ["graph-canvas","BUY UP","header-tiles"].map(n => n + "=" + (byName(n) || {}).status).join(" "));
+    ok("settings-view BUY position static (scroll-containers)",
+       !!(byName("scroll-containers") && /buy position=static/.test(byName("scroll-containers").detail)),
+       byName("scroll-containers") && byName("scroll-containers").detail);
+    ok("settings-view no graph/BUY FAILs",
+       !!scSet && !scSet.checks.some(c => c.status === "FAIL" &&
+         /graph|BUY|header|Perf tile/.test(c.name)),
+       scSet && scSet.checks.filter(c => c.status === "FAIL").map(c => c.name).join(","));
     // switch to Trade view like user
     const tradeBtn = d.querySelector('[data-view="trade"]');
     if (tradeBtn) tradeBtn.click();
     await new Promise(r => setTimeout(r, 1200)); // let rAF draw frames run
     ok("layout: trade view active", d.querySelector("#view-trade").classList.contains("active"));
-    ok("layout: tabs reverted/hidden", !d.querySelector("#gfTabs") ||
-       w.getComputedStyle(d.querySelector("#gfTabs")).display === "none",
+    // v6.1.4 module tabs work in Graph Focus (seeded layoutMode=graph):
+    // tabs visible, non-slide cards hidden, clicking a tab switches slide.
+    ok("layout: module tabs visible in Graph Focus", !!d.querySelector("#gfTabs") &&
+       w.getComputedStyle(d.querySelector("#gfTabs")).display !== "none",
        "gfTabs=" + (d.querySelector("#gfTabs") ? w.getComputedStyle(d.querySelector("#gfTabs")).display : "absent"));
     const hiddenCards = d.querySelectorAll("#sidePanel > .card.gf-hidden").length;
-    ok("layout: no modules hidden by tab slide", hiddenCards === 0, hiddenCards + " hidden");
+    ok("layout: tab slide hides other modules", hiddenCards > 0, hiddenCards + " hidden");
+    const predTab = d.querySelector('[data-gf-slide="prediction"]');
+    if (predTab) predTab.click();
+    await new Promise(r => setTimeout(r, 200));
+    ok("layout: tab click switches slide", !!d.querySelector("#forecasterCard") &&
+       !d.querySelector("#forecasterCard").classList.contains("gf-hidden") &&
+       d.querySelector("#knowCard").classList.contains("gf-hidden"),
+       "slide=prediction forecaster visible, know hidden");
+    const tradeTab = d.querySelector('[data-gf-slide="trade"]');
+    if (tradeTab) tradeTab.click();
+    await new Promise(r => setTimeout(r, 200));
+    // v6.1.4 app zoom preset: 80% whole-app zoom, persisted setting
+    const gs = d.querySelector("#s_guiScale");
+    ok("zoom: preset options present", !!gs && !!gs.querySelector('option[value="z70"]') && !!gs.querySelector('option[value="z80"]'));
+    if (gs) { gs.value = "z80"; gs.dispatchEvent(new w.Event("change", { bubbles: true })); }
+    await new Promise(r => setTimeout(r, 300));
+    ok("zoom: 80% applied to shell", w.__lpGuiZoom === 0.8 &&
+       String(d.querySelector("#shell").style.zoom) === "0.8",
+       "zoom=" + w.__lpGuiZoom + " shellZoom=" + d.querySelector("#shell").style.zoom);
+    if (gs) { gs.value = "auto"; gs.dispatchEvent(new w.Event("change", { bubbles: true })); }
+    await new Promise(r => setTimeout(r, 200));
+    ok("zoom: back to auto default", w.__lpGuiZoom === 1, "zoom=" + w.__lpGuiZoom);
     const ta = d.querySelector(".trade-actions");
     ok("BUY in-flow (not fixed overlay)", !!ta && w.getComputedStyle(ta).position === "static",
        "position=" + (ta && w.getComputedStyle(ta).position));
@@ -126,13 +170,25 @@ setTimeout(async () => {
                 cv.dispatchEvent(new w.MouseEvent("pointerup", { bubbles: true, clientX: 260, clientY: 300 }));
                 cv.dispatchEvent(new w.WheelEvent("wheel", { bubbles: true, deltaY: -240, clientX: 380, clientY: 300 })); }
     } catch (e) { touchErr = e.message; }
+    // v6.1.4 expand stability: DNA/module toggle + details instant, no throw
+    let expErr = "";
+    try {
+      const dna = d.querySelector("#dnaCard");
+      const tog = dna && dna.querySelector(".module-toggle");
+      if (tog) { tog.click(); tog.click(); }
+      const det = d.querySelector("#sidePanel details");
+      if (det) { det.open = true; det.open = false; }
+      const knowTog = d.querySelector("#knowCard .module-toggle");
+      if (knowTog) { knowTog.click(); knowTog.click(); }
+    } catch (e) { expErr = e.message; }
+    ok("expand DNA/module/details instant no throw", !expErr, expErr || "toggles clicked");
     ok("touch tap/scroll/pan/zoom no throw", !touchErr, touchErr || "gestures dispatched");
     // bug report SELF-CHECK via native export path (user's actual button path)
     let report = "";
     try { report = (w.__lpNative && w.__lpNative.bugReportText && w.__lpNative.bugReportText()) || ""; }
     catch (e) { report = "ERR " + e.message; }
-    ok("bug report header exact v6.1.3", report.includes("App v6.1.3"), report.split("\n")[0]);
-    ok("bug report contains SELF-CHECK", report.includes("SELF-CHECK v6.1.3"),
+    ok("bug report header exact v6.1.4", report.includes("App v6.1.4"), report.split("\n")[0]);
+    ok("bug report contains SELF-CHECK", report.includes("SELF-CHECK v6.1.4"),
        report.includes("SELF-CHECK") ? report.match(/SELF-CHECK[^\n]*/)[0] : "missing");
     ok("self-check graph checks present", /graph-pixels/.test(report) && /graph-draw/.test(report) && /scroll-containers/.test(report));
     const sc = typeof w.__lpSelfCheckRun === "function" ? w.__lpSelfCheckRun() : null;

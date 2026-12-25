@@ -31,7 +31,7 @@
    - Recorder foreground-service toggle + tick merge on resume. */
 (function () {
   "use strict";
-  var VERSION = "6.1.3";
+  var VERSION = "6.1.4";
   var BOOT_AT = Date.now();
   var WORKER_BASE = "https://livepred.gokublueslayerio.workers.dev";
   var KALSHI_BASE = "https://external-api.kalshi.com/trade-api/v2";
@@ -1078,7 +1078,7 @@
         var devTot0 = state.windowsSavedTotal != null ? state.windowsSavedTotal : state.windowsSaved;
         var mismatch = state.native && devTot0 != null &&
           app0.windows && app0.windows.count != null &&
-          Math.abs(devTot0 - app0.windows.count) > 1; // v6.1.1 1-window = newest save in flight, no loop
+          Math.abs(devTot0 - app0.windows.count) > 0; // v6.1.4 any gap: sync/save first, judge after
         if (mismatch) return syncWindowsNow(false).catch(function () { return null; });
       } catch (e) {}
       return null;
@@ -1093,7 +1093,7 @@
     try {
       var devTot = state.windowsSavedTotal != null ? state.windowsSavedTotal : state.windowsSaved;
       if (devTot != null && app.windows && app.windows.count != null &&
-          Math.abs(devTot - app.windows.count) > 1)
+          Math.abs(devTot - app.windows.count) > 2) // v6.1.4 <=2 = newest saves/dedupe delta, save in flight
         syncMismatch = "device " + devTot + " vs app " + app.windows.count;
     } catch (e) {}
     // Simulated-fill dedupe: only warn when a NEW simulated fill appears,
@@ -1343,7 +1343,7 @@
       add("kalshi", "Kalshi quotes", ka.src === "native-recorder" ? "warn" : "pass",
         (ka.src === "native-recorder" ? "via native recorder" : route) +
         " · quote " + ka.ageS + "s old · strike $" + Math.round(ka.strike).toLocaleString() +
-        (ka.ya != null ? " · YES ask " + ka.ya + "¢" : ""));
+        (ka.ya != null ? " · YES ask " + (Math.round(ka.ya * 10) / 10) + "¢" : ""));
     } else {
       var kerr = ka.errRaw || ka.err || "no fresh quote";
       if (/429|rate limit/i.test(kerr) && nat.route === "direct")

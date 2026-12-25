@@ -9,8 +9,8 @@
 <link rel="icon" href="icon-192.png" type="image/png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="styles.css?v=20261225d">
-<link rel="stylesheet" href="qol.css?v=20261225d">
+<link rel="stylesheet" href="styles.css?v=20261225e">
+<link rel="stylesheet" href="qol.css?v=20261225e">
 </head>
 <body>
 <div id="shell">
@@ -451,10 +451,10 @@
             <label class="srow"><span>Show whale direction chips<small>BUY / SELL tags on each print</small></span><input type="checkbox" class="sw" id="s_whaleChips"></label>
 
             <div class="set-g">Layout</div>
-            <label class="srow"><span>Layout mode<small>Balanced = current layout (default). Modules = module wall. Graph Focus = sticky graph + Trade/Prediction/Auto/Learning/System slides, open bets always visible.</small></span>
+            <label class="srow"><span>Layout mode<small>Balanced = current layout (default). Modules = module wall. Graph Focus = module tabs (Trade/Prediction/Auto/Learning/System) in right column, graph/BUY static left, open bets always visible.</small></span>
               <select id="s_layoutMode"><option value="balanced">Balanced (default)</option><option value="auto">Auto (device-aware)</option><option value="modules">Modules</option><option value="graph">Graph Focus</option></select></label>
-            <label class="srow"><span>GUI scale<small>Auto scales the whole GUI to fit split-screen/ultrawide/portrait. Compact/Comfortable/Large pin a size.</small></span>
-              <select id="s_guiScale"><option value="auto">Auto (fit screen)</option><option value="compact">Compact</option><option value="comfortable">Comfortable</option><option value="large">Large</option></select></label>
+            <label class="srow"><span>GUI scale<small>Auto scales GUI to fit screen. Zoom out 70–90% shrinks whole app to see everything. Default unchanged.</small></span>
+              <select id="s_guiScale"><option value="auto">Auto (fit screen)</option><option value="z70">Zoom out 70% (see everything)</option><option value="z80">Zoom out 80%</option><option value="z90">Zoom out 90%</option><option value="z100">100%</option><option value="z110">110%</option><option value="compact">Compact</option><option value="comfortable">Comfortable</option><option value="large">Large</option></select></label>
             <label class="srow"><span>Fit to screen<small>Scale modules/scanner down in narrow or short windows so nothing clips; touch targets stay at least 40px.</small></span><input type="checkbox" class="sw" id="s_guiFit" checked></label>
             <div class="tiny" id="lpDeviceTile">Device/screen: checking…</div>
             <label class="srow"><span>Saved-window retention<small>Keep all is default and nothing auto-deletes. Payload estimate shows in System Readiness; export a backup before any manual cleanup.</small></span>
@@ -947,16 +947,16 @@
 
 <div id="toast"></div>
 
-<script src="split.js?v=20261225d"></script>
-<script src="knowledge.js?v=20261225d"></script>
-<script src="native-bridge.js?v=20261225d"></script>
-<script src="local-model-data.js?v=20261225d"></script>
-<script src="app.js?v=20261225d"></script>
-<script src="qol.js?v=20261225d"></script>
-<script src="local-model.js?v=20261225d"></script>
-<script src="learning.js?v=20261225d"></script>
-<script src="updater.js?v=20261225d"></script>
-<script src="help.js?v=20261225d"></script>
+<script src="split.js?v=20261225e"></script>
+<script src="knowledge.js?v=20261225e"></script>
+<script src="native-bridge.js?v=20261225e"></script>
+<script src="local-model-data.js?v=20261225e"></script>
+<script src="app.js?v=20261225e"></script>
+<script src="qol.js?v=20261225e"></script>
+<script src="local-model.js?v=20261225e"></script>
+<script src="learning.js?v=20261225e"></script>
+<script src="updater.js?v=20261225e"></script>
+<script src="help.js?v=20261225e"></script>
 <script>
 /* Modules panel show/hide (tablet and up) */
 (function () {

@@ -1581,7 +1581,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 }
 
 /* ===== GUI fixes: styles that the markup used but the stylesheet was missing ===== */
-html { overflow-x: hidden; }
+html { overflow-x: clip; }
 .card, .module, .chartcard { max-width: 100%; }
 .module input, .module select, .module .field { max-width: 100%; box-sizing: border-box; }
 .module p, .module .tiny, .module .sec-s { overflow-wrap: anywhere; }
@@ -1958,7 +1958,7 @@ input.field,select,input[type="number"],input[type="text"],input[type="url"]{bor
 @media(min-width:1100px){#view-trade.active .trade-actions{right:auto;width:min(620px,58vw)}}
 #view-trade{padding-bottom:170px}
 #view-trade .col,#view-trade .card{max-width:100%;box-sizing:border-box;overflow-wrap:anywhere}
-html,body{overflow-x:hidden!important}
+html,body{overflow-x:clip!important}
 
 /* v6.1.2 predator identity regardless of persisted theme (Ocean etc):
    logo/pulse/tag/PERF always black/red; user theme still controls rest */
@@ -1978,8 +1978,8 @@ html,body{overflow-x:hidden!important}
 .topbar{position:sticky!important;top:0;z-index:80}
 #view-trade.active .trade-actions{position:static!important;left:auto;right:auto;bottom:auto;width:auto;margin:8px 0}
 #view-trade{padding-bottom:8px}
-#gfTabs{display:none!important}
-body[data-layout="graph"] #sidePanel>.card.gf-hidden{display:block!important}
+/* v6.1.4 module tabs restored safely: qol.css shows #gfTabs + hides
+   .gf-hidden ONLY in Graph Focus; other layouts show all modules. */
 @media(min-width:700px){
   #view-trade #app{align-items:start!important}
   body[data-layout] #view-trade .col:first-child{position:static!important;max-height:none!important;overflow:visible!important}

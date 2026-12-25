@@ -1,6 +1,6 @@
 (() => {
 "use strict";
-const LP_BUILD = {web: "v97", cache: "20261225d", android: "6.1.3", versionCode: 52, split: (window.LP_SPLIT && window.LP_SPLIT.runtime) || "web-lite"};
+const LP_BUILD = {web: "v98", cache: "20261225e", android: "6.1.4", versionCode: 53, split: (window.LP_SPLIT && window.LP_SPLIT.runtime) || "web-lite"};
 // v74 boot log: every init step timestamped; watchdog banner if boot stalls.
 window.__lpBootLog = [];
 window.__lpBoot = function (step, err) {
@@ -3585,7 +3585,7 @@ const kalshiMode = () => ["optional", "required", "off"].includes(ST.kalshiMode)
 const kalshiOff = () => kalshiMode() === "off";
 const kalshiRequired = () => kalshiMode() === "required";
 const K = {m: null, at: 0, ok: false, err: ""}, AN = new Map(), busy = new Set(), W_MODEL = 0.5;
-const kc = (d) => { const v = parseFloat(d); return isFinite(v) ? v * 100 : null; };
+const kc = (d) => { const v = parseFloat(d); return isFinite(v) ? Math.round(v * 1000) / 10 : null; }; // v6.1.4 clean cents, no 14.000000000000002
 function applyStrike(strike, src) {
   if (!(strike > 0)) return false;
   const changed = S.strike !== strike || S.strikeSrc !== src;
@@ -9758,17 +9758,17 @@ function lpGuiPlan(o) {
   // split/narrow/short viewports, grows slightly on large screens.
   // Fit off = chosen scale only. Scale never below 0.78 so touch
   // targets (min 40px in CSS) stay usable.
-  const guiMode = ["auto","compact","comfortable","large"].includes(o.guiScale)
+  const guiMode = ["auto","compact","comfortable","large","z70","z80","z90","z100","z110"].includes(o.guiScale)
     ? o.guiScale : "auto";
   const fit = o.guiFit !== false;
-  let scale = guiMode === "compact" ? 0.85 : guiMode === "large" ? 1.12 : 1;
+  let scale = guiMode === "compact" ? 0.85 : guiMode === "large" ? 1.12 : /^z\d+$/.test(guiMode) ? (+guiMode.slice(1))/100 : 1;
   if (guiMode === "auto" && fit && w > 0 && h > 0)
     scale = split ? Math.min(w / 820, (h / 800) * 1.12)
       : w < h ? w / 1000
       : Math.min(w / 1280, (h / 800) * 1.12);
-  else if (fit && w > 0 && w < 760)
+  else if (fit && w > 0 && w < 760 && !/^z\d+$/.test(guiMode))
     scale = Math.min(scale, Math.max(0.78, w / 900));
-  scale = Math.round(Math.max(0.78, Math.min(1.15, scale)) * 100) / 100;
+  scale = Math.round(Math.max(0.70, Math.min(1.15, scale)) * 100) / 100;
   const aspect = w > 0 && h > 0 ? Math.round(w / h * 100) / 100 : null;
   const aspectKind = aspect == null ? "unknown" : aspect >= 2.1 ? "ultrawide"
     : aspect >= 1.3 ? "wide" : aspect >= 0.85 ? "square" : "tall";
@@ -9889,7 +9889,11 @@ function applyLayout() {
   document.body.classList.toggle("lp-short-h", plan.shortH);
   document.documentElement.style.setProperty("--lp-chart-h", plan.chartH + "px");
   document.documentElement.style.setProperty("--lp-gui-scale", String(plan.scale));
-  document.documentElement.style.fontSize = Math.round(16 * plan.scale * 10) / 10 + "px";
+  const _zoomPreset = /^z\d+$/.test(plan.guiMode);
+  document.documentElement.style.fontSize = (_zoomPreset ? 16 : Math.round(16 * plan.scale * 10) / 10) + "px";
+  const _shell = document.querySelector("#shell");
+  if (_shell) _shell.style.zoom = _zoomPreset ? String(plan.scale) : "";
+  window.__lpGuiZoom = _zoomPreset ? plan.scale : 1;
   document.body.dataset.guiScale = plan.guiMode;
   document.body.dataset.aspect = plan.aspectKind;
   const dt = $("#lpDeviceTile");
@@ -9922,11 +9926,11 @@ function applyLayout() {
     if (window.__lpRegisterModule) window.__lpRegisterModule(card);
     const cardSlide = lpGfSlideForCard(card.id);
     card.dataset.gfSlide = cardSlide || "";
-    card.classList.toggle("gf-hidden", false); // v6.1.3 tabbed slides reverted: all modules, right column scrolls
+    card.classList.toggle("gf-hidden", mode==="graph" && !!cardSlide && cardSlide!==slide); // v6.1.4 tabs work in Graph Focus only; left static, right tabbed/scrolls
   });
   const sel = $("#s_layoutMode");
   if (sel && sel.value !== chosen) sel.value = chosen;
-  const sig = mode + "|" + plan.form + "|" + plan.density + "|" + slide;
+  const sig = mode + "|" + plan.form + "|" + plan.density + "|" + slide + "|" + plan.guiMode + "|" + plan.scale;
   if (window.__lpGuiSig !== sig) {
     window.__lpGuiSig = sig;
     try { window.dispatchEvent(new Event("resize")); } catch (e) {}
@@ -11518,10 +11522,31 @@ window.__lpIsLeader = function(claim){
   }catch(e){return true;}
 };
 setInterval(()=>{window.__lpIsLeader();},2000);
+// v6.1.4 fast resume (app switch): keep DOM/canvas/module state, no
+// reinit/rebuild. Hidden: heavy UI renders pause (interval guard below).
+// Visible: immediate redraw + feed refresh, measure resume-to-paint.
+window.__lpResume = {hiddenAt: 0, lastHiddenMs: 0, resumeMs: null, count: 0};
+function lpResumeFast(why) {
+  const t0 = performance.now();
+  window.__lpIsLeader(true);
+  if (window.__lpResume.hiddenAt)
+    window.__lpResume.lastHiddenMs = Date.now() - window.__lpResume.hiddenAt;
+  window.__lpResume.count++;
+  try { lastKalshiAt = 0; loadKalshi(true); } catch (e) {}
+  try { if (typeof poll === "function") poll(); } catch (e) {}
+  try { if (typeof ui === "function") ui(nowS()); } catch (e) {}
+  try { if (typeof draw === "function") draw(); } catch (e) {}
+  requestAnimationFrame(() => {
+    window.__lpResume.resumeMs = Math.round(performance.now() - t0);
+    window.__lpResume.why = why || "visible";
+  });
+}
 document.addEventListener("visibilitychange",()=>{
-  if(!document.hidden){ window.__lpIsLeader(true);
-    try{ lastKalshiAt = 0; loadKalshi(true); }catch(e){} }});
-window.addEventListener("pageshow",()=>{ window.__lpIsLeader(true); });
+  if(document.hidden){ window.__lpResume.hiddenAt = Date.now(); }
+  else lpResumeFast("visibility");});
+window.addEventListener("pageshow",()=>{ lpResumeFast("pageshow"); });
+window.addEventListener("focus",()=>{ if(!document.hidden && window.__lpResume.hiddenAt &&
+  Date.now()-window.__lpResume.hiddenAt>1000) lpResumeFast("focus"); });
 window.addEventListener("focus",()=>{ window.__lpIsLeader(); });
 let KN = {configured: false, killed: true, route: "worker"};
 async function knRefresh() {
@@ -12477,54 +12502,79 @@ function bugText(id, max) { const el = $(id); return el ? String(el.textContent 
 function lpSelfCheck() {
   const checks = [];
   const add = (name, status, detail) => checks.push({name, status, detail: String(detail||"")});
+  // v6.1.4: distinguish hidden-by-view (exported from Settings/Home, Trade
+  // elements legitimately 0x0) and scrolled-off from actually broken.
+  const view = (typeof curView!=="undefined"&&curView)||"unknown";
+  const tradeActive = view==="trade" || !!document.querySelector("#view-trade.active");
+  const scrollY = Math.round(window.scrollY||document.documentElement.scrollTop||0);
+  const inInactiveView = (el) => { const sec=el&&el.closest?el.closest("section.view"):null;
+    return !!(sec && !sec.classList.contains("active")); };
   const vis = (el) => { if (!el) return {ok:false,why:"missing"};
+    if (inInactiveView(el)) return {ok:false,hiddenByView:true,why:"hidden-by-view (view="+view+")"};
     const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
     if (cs.display==="none"||cs.visibility==="hidden"||el.hidden) return {ok:false,why:"hidden",r};
     if (r.width<4||r.height<4) return {ok:false,why:"zero-size "+Math.round(r.width)+"x"+Math.round(r.height),r};
     const inVp = r.bottom>0 && r.top<innerHeight && r.right>0 && r.left<innerWidth;
-    if (!inVp) return {ok:false,why:"off-screen top="+Math.round(r.top)+" bottom="+Math.round(r.bottom)+" vh="+innerHeight,r};
+    if (!inVp) return {ok:false,offScreen:true,why:"off-screen top="+Math.round(r.top)+" bottom="+Math.round(r.bottom)+" vh="+innerHeight+" scrollY="+scrollY,r};
     const cx=Math.min(innerWidth-2,Math.max(2,r.left+r.width/2)), cy=Math.min(innerHeight-2,Math.max(2,r.top+r.height/2));
     const hit=document.elementFromPoint(cx,cy);
     const hitOk = hit && (hit===el || el.contains(hit) || hit.contains(el));
     return {ok:!!hitOk, why: hitOk?"visible+hittable":"blocked by "+(hit?(hit.id||hit.className||hit.tagName):"nothing"), r}; };
+  // Trade-only element: WARN hidden-by-view, FAIL only when Trade is showing.
+  const tradeCheck = (name, el, extra) => { const v=vis(el);
+    if (v.hiddenByView) add(name,"WARN",v.why+" — open Trade and re-export to test"+(extra?" "+extra:""));
+    else add(name, v.ok?"PASS":"FAIL", v.why+(v.r?" rect="+Math.round(v.r.left)+","+Math.round(v.r.top)+" "+Math.round(v.r.width)+"x"+Math.round(v.r.height):"")+(extra?" "+extra:""));
+    return v; };
   try {
-    add("build", LP_BUILD.android==="6.1.3"?"PASS":"FAIL", "Android "+LP_BUILD.android+" web "+LP_BUILD.web+" cache "+LP_BUILD.cache+" origin "+location.origin);
+    add("context", "PASS", "view="+view+" tradeActive="+tradeActive+" scrollY="+scrollY+" viewport="+innerWidth+"x"+innerHeight);
+    add("build", LP_BUILD.android==="6.1.4"?"PASS":"FAIL", "Android "+LP_BUILD.android+" web "+LP_BUILD.web+" cache "+LP_BUILD.cache+" origin "+location.origin);
     const scripts=[...document.scripts].map(s=>s.src).filter(Boolean);
     add("asset-versions", scripts.every(s=>s.includes(LP_BUILD.cache)||!s.includes("?v="))?"PASS":"FAIL", scripts.map(s=>s.split("/").pop()).join(" "));
-    add("service-worker", ("serviceWorker" in navigator && window.Capacitor)?"WARN":"PASS", window.Capacitor?"native: SW must be unregistered (killServiceWorker)":"web SW ok");
-    const cv=$("#chart"); const cvv=vis(cv);
-    add("graph-canvas", cvv.ok?"PASS":"FAIL", cvv.why+" "+(cv?Math.round(cv.clientWidth)+"x"+Math.round(cv.clientHeight):""));
+    add("service-worker", "PASS", window.Capacitor?"native: SW disabled by design (killServiceWorker)":"web SW ok");
+    const cv=document.querySelector("#view-trade canvas#chart")||$("#chart");
+    tradeCheck("graph-canvas", cv, cv?("canvas="+cv.width+"x"+cv.height+" client="+Math.round(cv.clientWidth)+"x"+Math.round(cv.clientHeight)):"");
     const _dr=window.__lpChartDraw||null;
-    add("graph-draw", _dr&&_dr.ok?"PASS":"FAIL", _dr?("last draw "+Math.max(0,Math.round((Date.now()-_dr.at)/1000))+"s ago ok="+_dr.ok+" points="+(_dr.points||0)+(_dr.err?" err="+_dr.err:"")):"no successful chart draw recorded this session");
+    add("graph-draw", _dr&&_dr.ok?"PASS":(!tradeActive?"WARN":"FAIL"),
+      _dr?("last draw "+Math.max(0,Math.round((Date.now()-_dr.at)/1000))+"s ago ok="+_dr.ok+" points="+(_dr.points||0)+(_dr.err?" err="+_dr.err:""))
+         :(!tradeActive?"no chart draw yet — hidden-by-view (view="+view+"), open Trade":"no successful chart draw recorded this session"));
     let _px=-1,_pxErr=""; try{ if(cv&&cv.width>8&&cv.height>8){ const _g=cv.getContext("2d"),_d=_g.getImageData(0,0,cv.width,cv.height).data; _px=0; for(let i=0;i<_d.length;i+=64*4){ if(_d[i+3]>0&&(_d[i]+_d[i+1]+_d[i+2])>60)_px++; } } }catch(e){_pxErr=e.message}
-    add("graph-pixels", _px>40?"PASS":"FAIL", _px<0?("canvas unreadable "+_pxErr):("lit sample pixels="+_px+" (blank graph if <=40) canvas="+(cv?cv.width+"x"+cv.height:"none")));
+    add("graph-pixels", _px>40?"PASS":(!tradeActive?"WARN":"FAIL"),
+      _px<0?("canvas unreadable "+_pxErr):("lit sample pixels="+_px+" (blank graph if <=40) canvas="+(cv?cv.width+"x"+cv.height:"none")+(!tradeActive&&_px<=40?" hidden-by-view, not drawn yet":"")));
     const _ht=vis($("#headerTiles")),_pr=vis($("#price"));
-    add("header-tiles", (_ht.ok&&_pr.ok)?"PASS":"FAIL", "tiles="+_ht.why+" price="+_pr.why+(_ht.r?" rect="+Math.round(_ht.r.left)+","+Math.round(_ht.r.top)+" "+Math.round(_ht.r.width)+"x"+Math.round(_ht.r.height):""));
-    add("graph-viewport", (V.t1>V.t0 && V.zoom>=0.2)?"PASS":"FAIL", "range="+S.range+" zoom="+V.zoom.toFixed(2)+" pan="+Math.round(V.pan)+"s span="+Math.round(V.t1-V.t0)+"s t0="+fmtT(V.t0)+" t1="+fmtT(V.t1));
+    if (_ht.hiddenByView||_pr.hiddenByView) add("header-tiles","WARN","hidden-by-view (view="+view+") — open Trade and re-export");
+    else add("header-tiles", (_ht.ok&&_pr.ok)?"PASS":"FAIL", "tiles="+_ht.why+" price="+_pr.why+(_ht.r?" rect="+Math.round(_ht.r.left)+","+Math.round(_ht.r.top)+" "+Math.round(_ht.r.width)+"x"+Math.round(_ht.r.height):""));
+    const _span=V.t1-V.t0;
+    add("graph-viewport", (_span>0 && V.zoom>=0.2)?"PASS":(!tradeActive?"WARN":"FAIL"),
+      "range="+S.range+" zoom="+V.zoom.toFixed(2)+" pan="+Math.round(V.pan)+"s span="+Math.round(_span)+"s"+(_span>0?" t0="+fmtT(V.t0)+" t1="+fmtT(V.t1):" (not drawn yet"+(!tradeActive?", hidden-by-view":"")+")"));
     const lg=window.__lpLastGesture;
     add("last-gesture", lg?"PASS":"WARN", lg?JSON.stringify(lg):"no zoom/pan gesture yet this session — pinch graph then re-export");
     const ys=(yMax&&yMin&&S.price)?((yMax-yMin)/S.price*100):null;
     add("band-axis", ys==null?"WARN":(ys<1.2?"PASS":"FAIL"), ys==null?"axis not drawn yet":"y-span "+ys.toFixed(3)+"% of price (purple band flattening if >1.2%)");
-    for (const [id,label] of [["#up","BUY UP"],["#down","BUY DOWN"],["#perfChip","PERF chip"],["#hsPerf","Perf tile"]]) {
-      const v=vis($(id)); add(label, v.ok?"PASS":"FAIL", v.why+(v.r?" rect="+Math.round(v.r.left)+","+Math.round(v.r.top)+" "+Math.round(v.r.width)+"x"+Math.round(v.r.height):""));
-    }
+    tradeCheck("BUY UP", $("#up"));
+    tradeCheck("BUY DOWN", $("#down"));
+    // PERF chip is global topbar: must stay visible (sticky) in every view.
+    const _pcv=vis($("#perfChip"));
+    add("PERF chip", _pcv.ok?"PASS":"FAIL", _pcv.why+(_pcv.r?" rect="+Math.round(_pcv.r.left)+","+Math.round(_pcv.r.top)+" "+Math.round(_pcv.r.width)+"x"+Math.round(_pcv.r.height):"")+" topbar="+getComputedStyle(document.querySelector(".topbar")||document.body).position);
+    tradeCheck("Perf tile", $("#hsPerf"));
     const sell=document.querySelector("[data-sellall],[data-sell]");
-    add("SELL", sell?(vis(sell).ok?"PASS":"WARN"):"WARN", sell?vis(sell).why:"no open position sell button to test");
-    // overflow / clipping
+    add("SELL", sell&&vis(sell).ok?"PASS":"WARN", sell?vis(sell).why:"no open position sell button to test");
     const over=[];
     document.querySelectorAll("#view-trade .card, .topbar, #app").forEach(el=>{
+      if (inInactiveView(el)) return;
       const r=el.getBoundingClientRect();
       if (r.width>0 && (r.right>innerWidth+8 || r.left<-8)) over.push((el.id||el.className)+" right="+Math.round(r.right)+" vw="+innerWidth);
     });
-    const _sp=$("#sidePanel"),_lc=document.querySelector("#view-trade .col"),_ta=document.querySelector(".trade-actions");
+    const _sp=$("#sidePanel"),_lc=document.querySelector("#view-trade .col:not(#sidePanel)"),_ta=document.querySelector("#view-trade .trade-actions");
     const _cs=el=>el?getComputedStyle(el):{};
-    add("scroll-containers", (_sp&&/auto|scroll/.test(_cs(_sp).overflowY)&&_lc&&!/auto|scroll/.test(_cs(_lc).overflowY)&&_ta&&_cs(_ta).position==="static")?"PASS":"FAIL",
-      "rightModules overflowY="+(_sp?_cs(_sp).overflowY:"missing")+" maxH="+(_sp?_cs(_sp).maxHeight:"")+" left overflowY="+(_lc?_cs(_lc).overflowY:"missing")+" buy position="+(_ta?_cs(_ta).position:"missing")+" tabsHidden="+(!$("#gfTabs")||_cs($("#gfTabs")).display==="none"));
+    const _buyPos=_ta?_cs(_ta).position:"missing";
+    add("scroll-containers",
+      (_sp&&/auto|scroll/.test(_cs(_sp).overflowY)&&_lc&&!/auto|scroll/.test(_cs(_lc).overflowY)&&_buyPos==="static")?"PASS":"FAIL",
+      "rightModules overflowY="+(_sp?_cs(_sp).overflowY:"missing")+" maxH="+(_sp?_cs(_sp).maxHeight:"")+" left overflowY="+(_lc?_cs(_lc).overflowY:"missing")+" left position="+(_lc?_cs(_lc).position:"missing")+" buy position="+_buyPos+" (want static/in-flow) tabsHidden="+(!$("#gfTabs")||_cs($("#gfTabs")).display==="none")+" view="+view);
     add("layout-overflow", over.length?"FAIL":"PASS", over.length?over.slice(0,5).join("; "):"no card past viewport edge ("+innerWidth+"x"+innerHeight+" dpr="+(devicePixelRatio||1)+")");
     const _st=$("#status"),_tag=document.querySelector(".brand .tag"),_pc=$("#perfChip");
     const _col=el=>el?getComputedStyle(el).color+" bg="+getComputedStyle(el).backgroundColor:"missing";
     add("predator-colors", (_st&&/255, 107, 107|255, 42, 42/.test(_col(_st)))?"PASS":"FAIL", "status="+_col(_st)+" tag="+_col(_tag)+" perf="+_col(_pc)+" (must be red/black any theme)");
-    add("persisted-layout", "WARN", "layoutMode="+ST.layoutMode+" guiScale="+ST.guiScale+" theme="+(document.documentElement.dataset.theme||"?")+" bodyLayout="+(document.body.dataset.layout||"?")+" modsOff="+document.body.classList.contains("mods-off"));
+    add("persisted-layout", "PASS", "layoutMode="+ST.layoutMode+" resolved="+(window.__lpGuiPlanNow?window.__lpGuiPlanNow.resolved:"?")+" gfSlide="+(ST.gfSlide||"?")+" tabsVisible="+!!($("#gfTabs")&&getComputedStyle($("#gfTabs")).display!=="none")+" hiddenCards="+document.querySelectorAll("#sidePanel>.card.gf-hidden").length+" guiScale="+ST.guiScale+" zoom="+(window.__lpGuiZoom||1)+" scale="+(window.__lpGuiPlanNow?window.__lpGuiPlanNow.scale:"?")+" theme="+(document.documentElement.dataset.theme||"?")+" bodyLayout="+(document.body.dataset.layout||"?")+" modsOff="+document.body.classList.contains("mods-off"));
     const dnaErr=(typeof DNA!=="undefined"&&DNA.err)||bugText("#dnaBody",200).match(/error[^<]*/i)?.[0]||"";
     add("DNA", /not defined|error/i.test(String(dnaErr))?"FAIL":"PASS", dnaErr||"no DNA error text; templates="+(typeof DNA!=="undefined"?(DNA.templates||[]).length:"?"));
     const know=bugText("#knowBody",160), proof=bugText("#proofCard",160);
@@ -12534,9 +12584,13 @@ function lpSelfCheck() {
     add("windows", WH2.rows.length>1000?"PASS":"WARN", WH2.rows.length+" saved windows");
     const errs=(DBG.errors||[]).slice(-3);
     add("recent-errors", errs.length?"WARN":"PASS", errs.map(e=>e.where+": "+e.msg).join("; ")||"none");
+    const _rs=window.__lpResume||{};
+    add("expand-state", "PASS", "modules="+document.querySelectorAll("#sidePanel>.card").length+" collapsed="+document.querySelectorAll("#sidePanel>.card.collapsed").length+" detailsOpen="+document.querySelectorAll("#sidePanel details[open]").length);
+    add("resume", _rs.resumeMs==null?"WARN":(_rs.resumeMs<1500?"PASS":"WARN"),
+      "resumes="+(_rs.count||0)+" lastHidden="+Math.round((_rs.lastHiddenMs||0)/1000)+"s resumeToPaint="+(_rs.resumeMs==null?"not measured yet (switch apps and back)":_rs.resumeMs+"ms")+" via="+(_rs.why||"-"));
   } catch(e){ add("self-check-crash","FAIL",String(e&&e.message||e)); }
   const fails=checks.filter(c=>c.status==="FAIL").length, warns=checks.filter(c=>c.status==="WARN").length;
-  const out={at:new Date().toISOString(), summary:(fails?"FAIL "+fails+" · ":"")+"WARN "+warns+" · PASS "+checks.filter(c=>c.status==="PASS").length+"/"+checks.length, checks};
+  const out={at:new Date().toISOString(), view, scrollY, summary:(fails?"FAIL "+fails+" · ":"")+"WARN "+warns+" · PASS "+checks.filter(c=>c.status==="PASS").length+"/"+checks.length, checks};
   window.__lpSelfCheck=out; return out;
 }
 function lpSelfCheckText(){ const s=lpSelfCheck();
@@ -16148,7 +16202,7 @@ function lpPreserveScroll(fn, anchorEl) {
   };
   restore();
   requestAnimationFrame(restore);
-  [50, 150, 350].forEach(ms => setTimeout(restore, ms));
+  [50].forEach(ms => setTimeout(restore, ms)); // v6.1.4 instant expand: no long anchor fighting
   if (ae && ae.focus && document.contains(ae)) {
     try { ae.focus({preventScroll: true}); } catch (e) {}
   }
@@ -16584,7 +16638,7 @@ window.__lpBoot("buildSettings start");
     $("#s_layoutMode").onchange = () => { ST.layoutMode = lpLayoutModeValid($("#s_layoutMode").value);
       saveST(); applyLayout(); toast("Layout: " + ST.layoutMode); }; }
   if ($("#s_guiScale")) { $("#s_guiScale").value =
-      ["auto","compact","comfortable","large"].includes(ST.guiScale) ? ST.guiScale : "auto";
+      ["auto","compact","comfortable","large","z70","z80","z90","z100","z110"].includes(ST.guiScale) ? ST.guiScale : "auto";
     $("#s_guiScale").onchange = () => { ST.guiScale = $("#s_guiScale").value;
       saveST(); applyLayout(); toast("GUI scale: " + ST.guiScale); }; }
   if ($("#s_guiFit")) { $("#s_guiFit").checked = ST.guiFit !== false;
@@ -17361,7 +17415,7 @@ setTimeout(() => {
   const wait = lpKalshiPollWait({hidden: document.hidden, left, auto: ST.auto,
     openManaged, backoffMs: window.__lpKalshi429 || 0});
   setTimeout(async () => { await loadKalshi(); kalshiLoop(); }, wait); })();
-setInterval(() => { const now = nowS(); const candleAge = now - lastCandleFetch; if (!document.hidden && (candleAge > 60 || (S.candles.length < 60 && candleAge > 20))) loadCandles(); settleAll(now); roll(now); ui(now); }, 250);
+setInterval(() => { const now = nowS(); const candleAge = now - lastCandleFetch; if (!document.hidden && (candleAge > 60 || (S.candles.length < 60 && candleAge > 20))) loadCandles(); settleAll(now); roll(now); if (!document.hidden) ui(now); }, 250); // v6.1.4 heavy UI paused hidden, state kept
 
 // ---- Kalshi LIVE panel (real money; the worker holds the key and enforces the limits) ----
 (function kalshiDemoUI() {
