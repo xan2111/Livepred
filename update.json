@@ -1,20 +1,20 @@
 {
   "app": "Livepred",
   "package": "app.livepred",
-  "versionName": "6.1",
-  "versionCode": 49,
-  "webCache": "20261225a",
+  "versionName": "6.1.1",
+  "versionCode": 50,
+  "webCache": "20261225b",
   "apkUrl": "https://livepred.gokublueslayerio.workers.dev/livepred-android-debug.apk",
-  "sha256": "61326f03bf7d035e5d57606572743e27fb15150b880880731f92dfc23e615fbd",
-  "sizeBytes": 4635178,
+  "sha256": "488b3485f2facf654458dbd51680ab05ce62a39d10be00db3b0736394dbba4c8",
+  "sizeBytes": 4639439,
   "minAndroidSdk": 23,
   "mandatory": false,
-  "publishedAt": "2026-12-25T10:05:00Z",
+  "publishedAt": "2026-12-25T11:45:00Z",
   "changelog": [
-    "v6.1 Market Knowledge: candle anatomy/strength/phase/chaos/structure, DNA context tags, Flip Risk shadow, whale+DNA veto + late-window gate, exit score shadow, graph LOD, Beginner Guide removed, predator icon",
-    "Shadow-first: new predictive influence off by default; stand-down guards have toggles",
-    "Install over v6.0, do not uninstall. Check Knowledge card, Proof Center, Auto why, PERF fps"
+    "v6.1.1 graph/touch/zoom hotfix: anchored pinch/wheel zoom, pan settle redraw, viewport preload, band axis cap + declutter, actual candles live window",
+    "DNA i undefined fixed, devLink detector fixed, sync 1-window tolerance, snapshot-at-close additive (ticks kept)",
+    "Install over v6.1, do not uninstall"
   ],
-  "web": "v94",
-  "cache": "20261225a"
+  "web": "v95",
+  "cache": "20261225b"
 }

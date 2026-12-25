@@ -1,6 +1,6 @@
 (() => {
 "use strict";
-const LP_BUILD = {web: "v94", cache: "20261225a", android: "6.1", versionCode: 49, split: (window.LP_SPLIT && window.LP_SPLIT.runtime) || "web-lite"};
+const LP_BUILD = {web: "v95", cache: "20261225b", android: "6.1.1", versionCode: 50, split: (window.LP_SPLIT && window.LP_SPLIT.runtime) || "web-lite"};
 // v74 boot log: every init step timestamped; watchdog banner if boot stalls.
 window.__lpBootLog = [];
 window.__lpBoot = function (step, err) {
@@ -395,6 +395,20 @@ function lpChartWindow(range, open, close, now, ghost, zoom, pan) {
   panEff = Math.max(panLo, Math.min(base - span + panBack, panEff));
   const t1 = b1 - panEff, t0 = t1 - span;
   return {t0, t1, span, base, zoom: z, pan: panEff, b0, b1};
+}
+// Anchored zoom (v6.1.1): keep the time under finger/cursor fixed,
+// clamp viewport to live/data bounds via lpChartWindow. Pan is a
+// separate one-finger gesture; double-tap/Now resets to live.
+function lpZoomAnchor(range, open, close, now, ghost, zoom, pan, factor, fr) {
+  const cur = lpChartWindow(range, open, close, now, ghost, zoom, pan);
+  const f = Math.max(0.05, Math.min(20, factor || 1));
+  const frac = Math.max(0, Math.min(1, fr == null ? 0.5 : fr));
+  const anchorT = cur.t0 + frac * cur.span;
+  const trial = lpChartWindow(range, open, close, now, ghost, cur.zoom * f, cur.pan);
+  const wantT1 = anchorT + (1 - frac) * trial.span;
+  const wantPan = trial.b1 - wantT1;
+  const out = lpChartWindow(range, open, close, now, ghost, trial.zoom, wantPan);
+  return {zoom: out.zoom, pan: out.pan, t0: out.t0, t1: out.t1, span: out.span, anchorT};
 }
 // Dedupe stitched chart points by timestamp (highest source priority wins:
 // live tick > candle close > saved-window path) and split into segments.
@@ -5413,6 +5427,7 @@ function roll(now) {
   const hadWindow = S.close !== null;
   if (hadWindow && S.price != null) { scoreWindowPrediction(S.open); ghostScore(); }
   if (hadWindow && S.price != null) histSave({close: S.close, open: S.open, strike: S.strike, end: S.price, up: S.price >= S.strike ? 1 : 0, sigma: S.sigma, strikeSrc: S.strikeSrc, path: pathOf(S.open), snap: V.snap && V.snap.close === S.close ? V.snap : null, quote_up: (S.kq && S.kq.yesAsk > 0 ? S.kq.yesAsk / 100 : null), events: geWindowEvents(S.open, S.close, S.strike, S.price), eventsV: 1,
+      snapIdx: (window.LP_KNOW ? LP_KNOW.windowSnapshot({close:S.close,strike:S.strike,end:S.price,quoteUp:(S.kq&&S.kq.yesAsk>0?S.kq.yesAsk/100:null),candles:(S.candles||[]).filter(c=>c[0]>=S.open&&c[0]<S.close),path:pathOf(S.open)}) : null),
     swap: (() => { const pf = PRED_HIST.find(x => x.for === S.open); return pf && pf.res && pf.res.swap ? pf.res.swap : null; })(), swapV: 1, dyn: dynWindowRecord(S.open, S.price), dynV: 1, ud: UD_CANDS.filter(c => +c.window === +S.close), udV: 1, settle: settleWindowRecord(S.close), settleV: 1, ctx: ctxWindowRecord(S.close), ctxV: 1, dna: dnaWindowRecord(S.close), dnaV: 1, flags: JSON.stringify({pat: (typeof PS !== 'undefined' && PS.res && PS.res.rows ? PS.res.rows.filter(x => x.dir).slice(0,6).map(x => x.name || x.id || String(x)) : []), whale: (typeof WH !== 'undefined' && WH ? (WH.lean || null) : null)})});
   S.open = o; S.close = c; S.strike = strike; S.strikeSrc = src;
   try { settleAll(now); } catch (e) {} // rollover settlement sweep
@@ -8608,7 +8623,7 @@ function dnaLiveDna(now) {
     })();
     if (openPx > 0) actual[elapsed] = lpDnaSeg(elapsed, openPx, S.price,
       Math.max(openPx, S.price), Math.min(openPx, S.price), S.strike,
-      lpKnowLiveTags(i));
+      lpKnowLiveTags(elapsed));
   }
   const pf = PRED_HIST.find(f => +f.for === +S.open) ||
     (PRED && +PRED.for === +S.open ? PRED : null);
@@ -9308,8 +9323,10 @@ function dnaSandboxWire(body) {
   if (!body || body.dataset.sbWired) return;
   body.dataset.sbWired = "1";
   body.addEventListener("pointerdown", () => { DNA._pointerDown = true; }, true);
-  ["pointerup", "pointercancel"].forEach(ev =>
-    body.addEventListener(ev, () => { DNA._pointerDown = false; }, true));
+  ["pointerup", "pointercancel"].forEach(ev => {
+    body.addEventListener(ev, () => { DNA._pointerDown = false; }, true);
+    window.addEventListener(ev, () => { DNA._pointerDown = false; }, true);
+  }); // v6.1.1 pointerup outside card must not wedge DNA render/touch
   body.addEventListener("scroll", () => { DNA._scrollAt = Date.now(); }, true);
   // v84: Advanced/editor <details> open state survives innerHTML
   // rebuilds; losing it collapsed height and shot the page on click.
@@ -13283,7 +13300,7 @@ function lpLabelDensityPlan(mode, perfBudget) {
   if (mode === "off") return {max: 0, minPri: 999};
   if (mode === "balanced") return {max: 10, minPri: 40};
   if (mode === "full") return {max: perfBudget || 14, minPri: 0};
-  return {max: 6, minPri: 65};
+  return {max: 5, minPri: 88}; // v6.1.1 declutter dyn/pred/local pile
 }
 function lpLargestGapBreak(breaks) {
   let best = null;
@@ -13819,7 +13836,7 @@ window.__lpHealthData = function () {
       help: !!document.querySelector("#lpHelpBox"),
       liveCheck: !!document.querySelector("#lpLiveCheckStart"),
       search: !!document.querySelector("#qolSearch"),
-      devLink: !!document.querySelector("#lpDevLinkBox, #lpDevBox, [data-devlink]"),
+      devLink: !!document.querySelector("#lpDevLinkBox, #lpDevBox, [data-devlink], #lpDevConnect"),
       modules: typeof window.__lpModuleIds === "function" ? window.__lpModuleIds() : [],
       moduleToggles: [...document.querySelectorAll("#sidePanel > .card")]
         .filter(c => c.querySelector(".module-toggle")).map(c => c.id)},
@@ -14944,7 +14961,7 @@ requestAnimationFrame(draw);
     ST.showForecastGrades, ST.localModelOverlay, ST.chartGrid,
     ST.chartStrike, ST.winShade, ST.cc, ST.ghostColor].join(",");
   const key = lpChartStaticKey({w, h, dpr, range: S.range,
-    zoom: Math.round(V.zoom * 100), pan: 0,
+    zoom: Math.round(V.zoom * 1000), pan: 0,
     yz: Math.round(V.yz * 100), open: S.open, close: S.close,
     strike: Math.round(S.strike), minute: 0,
     candleLast: S.candles.length ? S.candles[S.candles.length - 1][0] : 0,
@@ -14956,10 +14973,17 @@ requestAnimationFrame(draw);
     events: typeof GE !== "undefined" && GE.live ? GE.live.length : 0,
     yBucket: Math.round((yMin || 0) / 50) + ":" + Math.round((yMax || 0) / 50),
     priceDir: 0, settings: settingsKey});
-  const decision = lpChartFrameDecision({
+  let decision = lpChartFrameDecision({
     hasStatic: !!(LP_CHART_STATIC.canvas && LP_CHART_STATIC.meta),
     keyChanged: LP_CHART_STATIC.key !== key,
     ageMs: pn - LP_CHART_STATIC.at, staticMs: perfPlan.chartStaticMs});
+  // v6.1.1 pan/zoom root cause: static key ignored pan, so release
+  // blitted the unshifted layer (snap-back/blank history). While
+  // dragging blit-translate; on settle force one full redraw.
+  if (decision === "blit" && LP_CHART_STATIC.meta &&
+      (Math.abs(V.zoom - (LP_CHART_STATIC.zoom || 1)) > 0.002 ||
+       (V.cx == null && Math.abs(V.pan - (LP_CHART_STATIC.pan || 0)) > 0.5)))
+    decision = "full"; // pinch zoom must rescale, not blit/move old layer
   // Pan-drag: translate the static layer instead of full redraw per
   // move (3h+ ranges: 1px = many seconds, key churned every frame and
   // drag felt frozen). Full redraw settles on release (V.cx null).
@@ -15009,7 +15033,7 @@ requestAnimationFrame(draw);
   try { drawChartFull(sg, w, h, perfPlan, pn, frameGap); }
   finally { LP_CHART_RENDER_STATIC = false; }
   LP_CHART_STATIC.key = key; LP_CHART_STATIC.at = pn;
-  LP_CHART_STATIC.pan = V.pan;
+  LP_CHART_STATIC.pan = V.pan; LP_CHART_STATIC.zoom = V.zoom;
   LP_CHART_STATIC.meta = {t0: V.t0, t1: V.t1, yMin, yMax,
     L: V.L, PW: V.PW, T: V.T, PH: V.PH, R: 66};
   g.clearRect(0, 0, w, h);
@@ -15036,14 +15060,14 @@ function drawChartFull(g, w, h, perfPlan, pn, frameGap) {
   // Recorded/saved windows: stitch their minute paths into the chart so history
   // goes back as far as saved windows do, not just the candle fetch.
   const firstCandle = S.candles.length ? S.candles[0][0] : Infinity;
-  for (const w of lpRowsSliceByClose(WH2.rows || [], t0 - 900, Math.min(firstCandle, firstTick) + 900)) {
+  for (const w of lpRowsSliceByClose(WH2.rows || [], t0 - 900 - (t1-t0)*0.25, Math.min(firstCandle, firstTick) + 900)) {
     if (!w || !(w.close > t0 - 900) || w.close - 900 > Math.min(firstCandle, firstTick)) continue;
     let path = w.path;
     if (typeof path === "string") { try { path = JSON.parse(path); } catch(e) { path = null; } }
     if (Array.isArray(path)) {
       for (let i = 0; i < path.length; i++) {
         const t = w.close - 900 + i * 60, v = +path[i];
-        if (path[i] != null && isFinite(v) && v > S.price * 0.5 && v < S.price * 2 && t >= t0 - 120 && t < Math.min(firstCandle, firstTick)) pts.push([t, v, 1]);
+        if (path[i] != null && isFinite(v) && v > S.price * 0.5 && v < S.price * 2 && t >= t0 - Math.max(120,(t1-t0)*0.25) && t < Math.min(firstCandle, firstTick)) pts.push([t, v, 1]);
       }
     } else if (w.end > S.price * 0.5 && w.end < S.price * 2 && w.close >= t0 - 120 && w.close < Math.min(firstCandle, firstTick)) {
       pts.push([w.close, +w.end, 1]);
@@ -15069,7 +15093,11 @@ function drawChartFull(g, w, h, perfPlan, pn, frameGap) {
   // WH2 by close, candles/ticks are culled to the viewport above.
   // Decimated series cached per range/pan-bucket so pan/zoom/range
   // switches reuse it instead of re-decimating 35k windows.
-  const ptsIn = pts.filter(q => q[0] >= t0 - 120 && q[0] <= t1);
+  // v6.1.1 viewport preload: lazy loading kept, but stitch/decimate a
+  // 25%-span margin each side so pan/zoom reveals already-loaded
+  // windows instead of empty space; axis/labels still use [t0,t1].
+  const vpMargin = Math.max(120, (t1 - t0) * 0.25);
+  const ptsIn = pts.filter(q => q[0] >= t0 - vpMargin && q[0] <= t1 + vpMargin);
   const seriesKey = [S.range, Math.round(V.zoom * 100),
     Math.floor(t0 / Math.max(60, (t1 - t0) / 10)), WH2.ver,
     S.candles.length ? S.candles[S.candles.length - 1][0] : 0, w].join("|");
@@ -15117,7 +15145,7 @@ function drawChartFull(g, w, h, perfPlan, pn, frameGap) {
   const GH = ghostForecast(now);
   // Forecast wicks only stretch the axis when near live price (stale
   // preserved forecasts far away must not blow out the scale).
-  const nearPx = (v) => isFinite(v) && Math.abs(v / S.price - 1) < 0.006;
+  const axisCap = Math.max((hi-lo)*1.6, S.price*0.0022); const nearPx = (v) => isFinite(v) && Math.abs(v - (lo+hi)/2) <= axisCap; // v6.1.1 visual only: bands clipped, width disclosed in tiles, forecast unchanged
   if (OVERLAY && ST.showPred !== false && PRED && PRED.candles) for (const c of PRED.candles) if (c.t >= t0 && c.t <= t1) { if (nearPx(c.l)) lo=Math.min(lo,c.l); if (nearPx(c.h)) hi=Math.max(hi,c.h); }
   if (ST.showPred !== false && ST.predHist !== false && S.range <= 15) for (const f of PRED_HIST) if ((!PRED || f.for !== PRED.for) && f.for >= S.open - 900 && !lpForecastStale(f, S.open, S.price)) for (const c of f.candles) if (c.t >= t0 && c.t <= t1) { if (nearPx(c.l)) lo = Math.min(lo, c.l); if (nearPx(c.h)) hi = Math.max(hi, c.h); }
   if (OVERLAY && ST.showPred !== false && REM && Array.isArray(REM.candles))
@@ -15131,7 +15159,7 @@ function drawChartFull(g, w, h, perfPlan, pn, frameGap) {
   const LM = (OVERLAY && ST.localModel !== false && ST.localModelOverlay !== false && window.__lpLocalModel)
     ? window.__lpLocalModel.current() : null;
   if (t1 >= S.open && LM && LM.status === "ok" && LM.q10 != null && LM.q90 != null &&
-      Math.abs(LM.q10 / S.price - 1) < 0.01 && Math.abs(LM.q90 / S.price - 1) < 0.01) {
+      nearPx(LM.q10) && nearPx(LM.q90)) {
     lo = Math.min(lo, LM.q10); hi = Math.max(hi, LM.q90);
   }
   if (OVERLAY && GH && ST.ghostFit === true) for (const p of GH) if (p.t >= t0 && p.t <= Math.min(t1, S.close)) { lo = Math.min(lo, p.c - p.d1 * 0.5); hi = Math.max(hi, p.c + p.d1 * 0.5); }
@@ -15197,7 +15225,7 @@ function drawChartFull(g, w, h, perfPlan, pn, frameGap) {
   // 240 buckets) behind the price line; toggle in Settings.
   const drawActualCandles = S.candles.length &&
     (chartMode === "candle" ||
-     (ST.showRangeCandles !== false && (S.range > 15 || t1 < S.close)));
+     (ST.showRangeCandles !== false)); // v6.1.1 candle continuity in live window
   if (drawActualCandles) {
     const lod61 = window.LP_KNOW ? LP_KNOW.lodPlan(t1 - t0, PW) : null;
     const visible = lpAggregateCandles(S.candles, t0, t1, lod61 ? lod61.maxBuckets : Math.min(240, Math.max(80, Math.round(PW / 3))));
@@ -15247,7 +15275,7 @@ function drawChartFull(g, w, h, perfPlan, pn, frameGap) {
       drawChartLabel(g, br.kind === "gap" ? "gap " + Math.max(1, Math.round(br.dt / 60)) + "m"
         : "jump " + (br.jumpPct >= 0 ? "+" : "") + br.jumpPct.toFixed(2) + "%",
         X(br.to) + 4, T + 58, "#ffd166", L, PW, 45);
-    g.strokeStyle = CC("lineColor", col); g.lineWidth = clamp(+ST.chartWidth || 2, 1, 4); g.lineJoin = "round"; g.lineCap = "round"; g.stroke();
+    g.strokeStyle = CC("lineColor", col); g.lineWidth = clamp((+ST.chartWidth || 2) + 0.7, 1.6, 4.5); g.lineJoin = "round"; g.lineCap = "round"; g.stroke();
     if (!LONG && ST.chartCurves !== false) {
       // Smooth price curve over the raw line (raw stays primary; curve
       // endpoints exact so last point still equals live price).
@@ -15306,7 +15334,7 @@ function drawChartFull(g, w, h, perfPlan, pn, frameGap) {
         for (const ac of S.candles || []) if (ac && ac[0] + 60 <= now) actualByT[ac[0]] = ac[2];
         g.save(); g.globalAlpha = 1; g.setLineDash([]);
         g.font = "bold 10px system-ui"; g.textAlign = "center"; g.textBaseline = "middle";
-        for (const mk of lpForecastGradeMarks(f, actualByT, wrongCandleTolerance, now)) {
+        const gradeMarks = lpForecastGradeMarks(f, actualByT, wrongCandleTolerance, now); for (const mk of (chartLabelMode()==="simple" ? gradeMarks.slice(-3) : gradeMarks)) {
           if (mk.t + 60 < t0 || mk.t > t1) continue;
           const x = X(mk.t + 30);
           const colM = mk.cat === "overshoot" ? "#2dd4bf"
@@ -15516,7 +15544,7 @@ function drawChartFull(g, w, h, perfPlan, pn, frameGap) {
             const lo = p * Math.exp(Math.log(dyn.bandLo / dyn.end) * f);
             g.lineTo(X(t), Y(lo));
           }
-          g.closePath(); g.globalAlpha = 0.10; g.fillStyle = dc; g.fill();
+          g.closePath(); g.globalAlpha = 0.06; g.fillStyle = dc; g.fill();
           g.globalAlpha = 1;
         }
         lpDrawCurve(g, pts, X, Y, dc, 3, 0.98);
@@ -15560,7 +15588,7 @@ function drawChartFull(g, w, h, perfPlan, pn, frameGap) {
     const gc = ST.ghostColor || "#b388ff", line = () => { g.beginPath(); GH.forEach((p, i) => { const x = X(p.t), y = Y(p.c); i ? g.lineTo(x, y) : g.moveTo(x, y); }); };
     const band = (k, a) => { g.beginPath(); GH.forEach((p, i) => { const x = X(p.t), y = Y(p.c + p[k]); i ? g.lineTo(x, y) : g.moveTo(x, y); }); for (let i = GH.length - 1; i >= 0; i--) g.lineTo(X(GH[i].t), Y(GH[i].c - GH[i][k])); g.closePath(); g.globalAlpha = a; g.fillStyle = gc; g.fill(); };
     g.save(); g.beginPath(); g.rect(L, T, PW, PH); g.clip();
-    band("d2", 0.07); band("d1", 0.13);
+    band("d2", 0.035); band("d1", 0.07); // v6.1.1 band de-emphasized, width unchanged
     if (ST.chartCurves !== false) {
       lpDrawCurve(g, GH.map(p => [p.t, p.c + p.d1]), X, Y, gc, 1, 0.4, [2, 4]);
       lpDrawCurve(g, GH.map(p => [p.t, p.c - p.d1]), X, Y, gc, 1, 0.4, [2, 4]);
@@ -15803,8 +15831,10 @@ function lpGestureStep(s, ev) {
 /* lp-zoom-pure:end */
 function zoomAt(f, x) {
   if (!(V.PW > 10)) { const cv = $("#chart"); if (cv && cv.clientWidth > 90) { V.L = 6; V.PW = cv.clientWidth - 72; } }
-  const r = zoomView(V, f, (x - V.L) / V.PW);
-  V.zoom = r.zoom; V.pan = r.pan; syncCzNow();
+  const r = lpZoomAnchor(S.range, S.open, S.close, nowS(), ghostSec(),
+    V.zoom, V.pan, f, (x - V.L) / V.PW);
+  V.zoom = r.zoom; V.pan = r.pan; V.t0 = r.t0; V.t1 = r.t1;
+  yMin = yMax = null; syncCzNow(); dirty = true;
 }
 // +/- buttons anchor at "now", not the right edge: in Window view the right edge is
 // the future ghost-forecast area, so anchoring there zoomed into empty future and
@@ -16091,7 +16121,7 @@ function lpRegisterModule(card) {
     downAt = {x: e.clientX, y: e.clientY, t: Date.now()}; });
   btn.addEventListener("click", e => {
     if (downAt && (Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 10 ||
-        Date.now() - downAt.t > 700)) { downAt = null; return; } // was a scroll-drag
+        Date.now() - downAt.t > 1400)) { downAt = null; return; } // was a scroll-drag
     downAt = null;
     lpPreserveScroll(() =>
       lpSetModuleCollapsed(card, !card.classList.contains("collapsed"), true), card);
@@ -16237,7 +16267,7 @@ window.__lpBoot("buildSettings start");
   visualBind("#s_upcolor", "upColor", e => e.value); visualBind("#s_dncolor", "dnColor", e => e.value); visualBind("#s_accent", "accentColor", e => e.value);
   visualBind("#s_charttype", "chartType", e => e.value);
   visualBind("#s_ghost", "ghost", e => e.checked); visualBind("#s_ghostFit", "ghostFit", e => e.checked); visualBind("#s_ghostColor", "ghostColor", e => e.value); visualBind("#s_ghostMin", "ghostMin", e => clamp(parseInt(e.value, 10) || 15, 1, 15));
-  $("#s_ghost").checked = ST.ghost !== false; $("#s_ghostFit").checked = ST.ghostFit !== false; $("#s_ghostColor").value = ST.ghostColor || "#b388ff"; $("#s_ghostMin").value = ST.ghostMin || 15;
+  $("#s_ghost").checked = ST.ghost !== false; $("#s_ghostFit").checked = ST.ghostFit === true; // v6.1.1 checkbox matched actual default $("#s_ghostColor").value = ST.ghostColor || "#b388ff"; $("#s_ghostMin").value = ST.ghostMin || 15;
   $("#s_gclear").onclick = () => { if (confirm("Clear the forecast scoreboard?")) { GS.rows = []; GS.pend = []; try { localStorage.removeItem("btc15_gscore"); } catch (e) {} ghostStat(); } }; ghostStat();
   visualBind("#s_density", "density", e => e.value); visualBind("#s_textsize", "textSize", e => e.value); visualBind("#s_tilecols", "tileCols", e => parseInt(e.value, 10) || 2);
   $("#s_density").value = ST.density || "normal"; $("#s_textsize").value = ST.textSize || "normal"; $("#s_tilecols").value = String(ST.tileCols || 2);

@@ -1075,9 +1075,10 @@
       try {
         var app0 = typeof window.__lpHealthData === "function"
           ? window.__lpHealthData() : {};
-        var mismatch = state.native && state.windowsSaved != null &&
+        var devTot0 = state.windowsSavedTotal != null ? state.windowsSavedTotal : state.windowsSaved;
+        var mismatch = state.native && devTot0 != null &&
           app0.windows && app0.windows.count != null &&
-          state.windowsSaved !== app0.windows.count;
+          Math.abs(devTot0 - app0.windows.count) > 1; // v6.1.1 1-window = newest save in flight, no loop
         if (mismatch) return syncWindowsNow(false).catch(function () { return null; });
       } catch (e) {}
       return null;
@@ -1090,9 +1091,10 @@
     var rec = state.recorder || {};
     var syncMismatch = null;
     try {
-      if (state.windowsSaved != null && app.windows && app.windows.count != null &&
-          state.windowsSaved !== app.windows.count)
-        syncMismatch = "device " + state.windowsSaved + " vs app " + app.windows.count;
+      var devTot = state.windowsSavedTotal != null ? state.windowsSavedTotal : state.windowsSaved;
+      if (devTot != null && app.windows && app.windows.count != null &&
+          Math.abs(devTot - app.windows.count) > 1)
+        syncMismatch = "device " + devTot + " vs app " + app.windows.count;
     } catch (e) {}
     // Simulated-fill dedupe: only warn when a NEW simulated fill appears,
     // not every minute for the same fill sitting in the last-hour window.

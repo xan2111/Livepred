@@ -1230,6 +1230,7 @@ input.sw:checked::after { transform: translateX(18px); }
 
 /* Side panel toggle for tablet */
 .side-toggle {
+  touch-action: manipulation; -webkit-tap-highlight-color: transparent;
   display: none;
   position: fixed;
   right: 12px;
@@ -1257,11 +1258,12 @@ input.sw:checked::after { transform: translateX(18px); }
     background: var(--bg2);
     border-left: 1px solid var(--line);
     transform: translateX(100%);
+    pointer-events: none; /* v6.1.1 closed overlay never blocks touch */
     transition: transform .3s ease;
     overflow-y: auto;
   }
   #view-trade .col:last-child.open {
-    transform: translateX(0);
+    transform: translateX(0); pointer-events: auto;
   }
 }
 

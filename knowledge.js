@@ -253,6 +253,20 @@
     return {action:"tier-1s+final60-raw",keep:seen.size+keptFinal,
       from:list.length,saved:Math.max(0,list.length-seen.size-keptFinal)};
   }
+  // Snapshot-at-close (v6.1.1, additive): compact index written with
+  // the saved window so DNA/context scans need not re-derive it.
+  // Raw ticks are KEPT — retention unchanged, no pruning by default.
+  function windowSnapshot(o){
+    o=o||{};const candles=o.candles||[],path=o.path||[];
+    const an=candles.map((c,i)=>anatomy(c,candles[i-1],0)).filter(Boolean);
+    const snap={v:1,close:o.close||null,strike:o.strike||null,end:o.end||null,
+      quoteUp:o.quoteUp==null?null:o.quoteUp,settleAvg:o.settleAvg||null,
+      segs:an.map(a=>({d:a.dir,s:a.strength,p:a.pattern})),
+      pathPts:path.filter(v=>v!=null).length,
+      chaos:chaos(candles).score,phase:strengthSeq(candles).phase,
+      ticksKept:true,retention:"unchanged"};
+    snap.bytes=JSON.stringify(snap).length;return snap;
+  }
   const MODULE_LABELS=[
     ["Candle DNA","record+grade","shadow"],["DNA Builder","grade","shadow"],
     ["Market Knowledge","record+grade","shadow"],["Flip Risk","grade","shadow"],
@@ -265,8 +279,8 @@
     ["Media plugins","removed","cut v6.0"]];
   const api={anatomy,strengthSeq,chaos,structure,contextTags,sessionOf,
     regimeOf,sessionWeight,flipRisk,candlePathSummary,confluenceVeto,
-    lateWindowGate,entryConfirm,exitScore,lodPlan,aggregate,tickTierPlan,
-    MODULE_LABELS,version:"6.1"};
+    lateWindowGate,entryConfirm,exitScore,lodPlan,aggregate,tickTierPlan,windowSnapshot,
+    MODULE_LABELS,version:"6.1.1"};
   if(typeof module!=="undefined"&&module.exports)module.exports=api;
   root.LP_KNOW=api;
   // ---- browser UI (cheap tiles, 2s cadence, collapsed summary) ----

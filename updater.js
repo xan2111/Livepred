@@ -529,7 +529,7 @@
       '<input type="url" id="lpUpdUrl" placeholder="' + LP_UPD_PRIMARY + '" value="' + esc(prefs.manifestUrl) +
       '" style="width:min(420px,90%)"></label>' +
       '<div class="tiny" id="lpUpdUrlWarn"></div>' +
-      '<div class="set-g">Developer — Dev Link (Codespaces)</div>' +
+      '<div id="lpDevLinkBox" data-devlink="1"><div class="set-g">Developer — Dev Link (Codespaces)</div>' +
       '<div class="tiny" id="lpDevStatus" style="white-space:normal;margin:6px 0"></div>' +
       '<label class="srow"><span>Codespace forwarded URL<small>Run node tools/livepred-dev-link.mjs in your Codespace, forward port 8788, paste its HTTPS URL</small></span>' +
       '<input type="url" id="lpDevUrl" placeholder="https://…-8788.app.github.dev" value="' + esc(dev.url) + '" style="width:min(420px,90%)"></label>' +
@@ -539,7 +539,7 @@
       '<button type="button" id="lpDevConnect">Connect Dev Link</button>' +
       '<button type="button" id="lpDevDisconnect">Disconnect</button>' +
       '<button type="button" id="lpDevSend">Send diagnostic now</button>' +
-      '<button type="button" id="lpDevCheck">Run code checks</button></div>' +
+      '<button type="button" id="lpDevCheck">Run code checks</button></div></div>' +
       '<div class="tiny">Android always asks you to tap Install — no silent updates. ' +
       "Import Livepred file auto-detects settings / workspace backup / saved windows / AI memory / " +
       "learning / dynamic / update manifest and previews before changing anything.</div>";
