@@ -1,6 +1,6 @@
 (() => {
 "use strict";
-const LP_BUILD = {web: "v98", cache: "20261225e", android: "6.1.4", versionCode: 53, split: (window.LP_SPLIT && window.LP_SPLIT.runtime) || "web-lite"};
+const LP_BUILD = {web: "v99", cache: "20261225f", android: "6.1.5", versionCode: 54, split: (window.LP_SPLIT && window.LP_SPLIT.runtime) || "web-lite"};
 // v74 boot log: every init step timestamped; watchdog banner if boot stalls.
 window.__lpBootLog = [];
 window.__lpBoot = function (step, err) {
@@ -3169,6 +3169,25 @@ if (ST.quoteProxyMode === "supabase" && !ST.quoteProxyUrlSupabase) ST.quoteProxy
 if (ST.quoteProxyMode === "home" && !ST.quoteProxyUrlHome) ST.quoteProxyUrlHome = ST.quoteProxyUrl || "";
 let curView = (() => { try { return localStorage.getItem(VKEY) || "home"; } catch (e) { return "home"; } })();
 function saveST() { try { localStorage.setItem(SKEY, JSON.stringify(ST)); } catch (e) { warnStorage(e); } }
+// v6.1.5: soft storage quota warning (at most once per session)
+function lpCheckStorageQuota() {
+  try {
+    if (window.__lpStorageWarned) return;
+    if (navigator.storage && navigator.storage.estimate) {
+      navigator.storage.estimate().then(est => {
+        if (!est || !est.quota) return;
+        const used = est.usage || 0, pct = used / est.quota;
+        if (pct > 0.82) {
+          window.__lpStorageWarned = true;
+          const msg = "Storage " + Math.round(pct*100) + "% full (" + Math.round(used/1e6) + " MB). Consider exporting history or lowering retention.";
+          try { if (typeof toast === "function") toast(msg); } catch(e){}
+          console.warn("[livepred]", msg);
+        }
+      }).catch(()=>{});
+    }
+  } catch (e) {}
+}
+setTimeout(lpCheckStorageQuota, 8000);
 // v72: explicit bridge so qol.js builders never depend on bare lexical
 // globals ($/ST/...) resolving across script tags in the WebView.
 window.__lpAppState = {get ST(){ return ST; }, saveST,
@@ -3585,7 +3604,18 @@ const kalshiMode = () => ["optional", "required", "off"].includes(ST.kalshiMode)
 const kalshiOff = () => kalshiMode() === "off";
 const kalshiRequired = () => kalshiMode() === "required";
 const K = {m: null, at: 0, ok: false, err: ""}, AN = new Map(), busy = new Set(), W_MODEL = 0.5;
-const kc = (d) => { const v = parseFloat(d); return isFinite(v) ? Math.round(v * 1000) / 10 : null; }; // v6.1.4 clean cents, no 14.000000000000002
+// v6.1.5: quote values may arrive as fraction (0-1) or cents (0-100); normalize once
+function lpQuoteFrac(q) {
+  if (q == null || q === "") return null;
+  const v = +q;
+  if (!isFinite(v) || v < 0 || v > 100) return null;
+  return v <= 1.0000001 ? v : v / 100;
+}
+function lpQuoteCents(q) {
+  const f = lpQuoteFrac(q);
+  return f == null ? null : Math.round(f * 1000) / 10; // 0.1c precision, no 14.000000000000002
+}
+const kc = lpQuoteCents;
 function applyStrike(strike, src) {
   if (!(strike > 0)) return false;
   const changed = S.strike !== strike || S.strikeSrc !== src;
@@ -9892,9 +9922,13 @@ function applyLayout() {
   const _zoomPreset = /^z\d+$/.test(plan.guiMode);
   document.documentElement.style.fontSize = (_zoomPreset ? 16 : Math.round(16 * plan.scale * 10) / 10) + "px";
   const _shell = document.querySelector("#shell");
-  if (_shell) _shell.style.zoom = _zoomPreset ? String(plan.scale) : "";
+  if (_shell) {
+    if (_zoomPreset && plan.scale !== 1) { _shell.style.zoom = String(plan.scale); void _shell.offsetHeight; } // v6.1.5 force reflow for hit-tests
+    else _shell.style.zoom = "";
+  }
   window.__lpGuiZoom = _zoomPreset ? plan.scale : 1;
   document.body.dataset.guiScale = plan.guiMode;
+  try { if (typeof lpSelfCheck === "function") setTimeout(() => { try { lpSelfCheck(); } catch(e){} }, 80); } catch(e){} // v6.1.5 light self-check after zoom
   document.body.dataset.aspect = plan.aspectKind;
   const dt = $("#lpDeviceTile");
   if (dt) dt.textContent = "Device/screen: " +
@@ -11525,12 +11559,15 @@ setInterval(()=>{window.__lpIsLeader();},2000);
 // v6.1.4 fast resume (app switch): keep DOM/canvas/module state, no
 // reinit/rebuild. Hidden: heavy UI renders pause (interval guard below).
 // Visible: immediate redraw + feed refresh, measure resume-to-paint.
-window.__lpResume = {hiddenAt: 0, lastHiddenMs: 0, resumeMs: null, count: 0};
+window.__lpResume = {hiddenAt: 0, lastHiddenMs: 0, resumeMs: null, count: 0, _lastAt: 0};
 function lpResumeFast(why) {
+  const _now = Date.now(); // v6.1.5 debounce visibility/pageshow/focus bursts
+  if (_now - (window.__lpResume._lastAt || 0) < 180) return;
+  window.__lpResume._lastAt = _now;
   const t0 = performance.now();
   window.__lpIsLeader(true);
   if (window.__lpResume.hiddenAt)
-    window.__lpResume.lastHiddenMs = Date.now() - window.__lpResume.hiddenAt;
+    window.__lpResume.lastHiddenMs = _now - window.__lpResume.hiddenAt;
   window.__lpResume.count++;
   try { lastKalshiAt = 0; loadKalshi(true); } catch (e) {}
   try { if (typeof poll === "function") poll(); } catch (e) {}
@@ -12527,7 +12564,7 @@ function lpSelfCheck() {
     return v; };
   try {
     add("context", "PASS", "view="+view+" tradeActive="+tradeActive+" scrollY="+scrollY+" viewport="+innerWidth+"x"+innerHeight);
-    add("build", LP_BUILD.android==="6.1.4"?"PASS":"FAIL", "Android "+LP_BUILD.android+" web "+LP_BUILD.web+" cache "+LP_BUILD.cache+" origin "+location.origin);
+    add("build", LP_BUILD.android==="6.1.5"?"PASS":"FAIL", "Android "+LP_BUILD.android+" web "+LP_BUILD.web+" cache "+LP_BUILD.cache+" origin "+location.origin);
     const scripts=[...document.scripts].map(s=>s.src).filter(Boolean);
     add("asset-versions", scripts.every(s=>s.includes(LP_BUILD.cache)||!s.includes("?v="))?"PASS":"FAIL", scripts.map(s=>s.split("/").pop()).join(" "));
     add("service-worker", "PASS", window.Capacitor?"native: SW disabled by design (killServiceWorker)":"web SW ok");

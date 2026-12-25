@@ -84,8 +84,8 @@ for (const f of ["split.js", "knowledge.js", "native-bridge.js", "app.js", "qol.
   catch (e) { scriptErrs.push(f + ": " + e.message); }
 }
 ok("boot: all scripts load", scriptErrs.length === 0, scriptErrs.join("; ") || "9 scripts");
-ok("boot: build is 6.1.4", !!(w.__lpBuild && w.__lpBuild.android === "6.1.4"), JSON.stringify(w.__lpBuild || {}));
-ok("boot: native bridge version exact", !!(w.__lpNative && w.__lpNative.version === "6.1.4"),
+ok("boot: build is 6.1.5", !!(w.__lpBuild && w.__lpBuild.android === "6.1.5"), JSON.stringify(w.__lpBuild || {}));
+ok("boot: native bridge version exact", !!(w.__lpNative && w.__lpNative.version === "6.1.5"),
    "bridge=" + (w.__lpNative && w.__lpNative.version));
 // 35k windows stub through app state if exposed, else count check is WARN-equivalent FAIL detail
 const st = w.__lpAppState || {};
@@ -95,7 +95,7 @@ ok("seed: Ocean/Minimal/graph state read", !!(st.ST && st.ST.layoutMode === "gra
 
 setTimeout(async () => {
   try {
-    // v6.1.4 regression: export SELF-CHECK from Settings view (Live Check
+    // v6.1.5 regression: export SELF-CHECK from Settings view (Live Check
     // ground truth view=settings) — Trade checks must WARN hidden-by-view,
     // not FAIL zero-size; BUY position static in every view.
     const setBtn = d.querySelector('[data-view="settings"]');
@@ -121,7 +121,7 @@ setTimeout(async () => {
     if (tradeBtn) tradeBtn.click();
     await new Promise(r => setTimeout(r, 1200)); // let rAF draw frames run
     ok("layout: trade view active", d.querySelector("#view-trade").classList.contains("active"));
-    // v6.1.4 module tabs work in Graph Focus (seeded layoutMode=graph):
+    // v6.1.5 module tabs work in Graph Focus (seeded layoutMode=graph):
     // tabs visible, non-slide cards hidden, clicking a tab switches slide.
     ok("layout: module tabs visible in Graph Focus", !!d.querySelector("#gfTabs") &&
        w.getComputedStyle(d.querySelector("#gfTabs")).display !== "none",
@@ -138,7 +138,7 @@ setTimeout(async () => {
     const tradeTab = d.querySelector('[data-gf-slide="trade"]');
     if (tradeTab) tradeTab.click();
     await new Promise(r => setTimeout(r, 200));
-    // v6.1.4 app zoom preset: 80% whole-app zoom, persisted setting
+    // v6.1.5 app zoom preset: 80% whole-app zoom, persisted setting
     const gs = d.querySelector("#s_guiScale");
     ok("zoom: preset options present", !!gs && !!gs.querySelector('option[value="z70"]') && !!gs.querySelector('option[value="z80"]'));
     if (gs) { gs.value = "z80"; gs.dispatchEvent(new w.Event("change", { bubbles: true })); }
@@ -170,7 +170,7 @@ setTimeout(async () => {
                 cv.dispatchEvent(new w.MouseEvent("pointerup", { bubbles: true, clientX: 260, clientY: 300 }));
                 cv.dispatchEvent(new w.WheelEvent("wheel", { bubbles: true, deltaY: -240, clientX: 380, clientY: 300 })); }
     } catch (e) { touchErr = e.message; }
-    // v6.1.4 expand stability: DNA/module toggle + details instant, no throw
+    // v6.1.5 expand stability: DNA/module toggle + details instant, no throw
     let expErr = "";
     try {
       const dna = d.querySelector("#dnaCard");
@@ -181,7 +181,7 @@ setTimeout(async () => {
       const knowTog = d.querySelector("#knowCard .module-toggle");
       if (knowTog) { knowTog.click(); knowTog.click(); }
     } catch (e) { expErr = e.message; }
-    // v6.1.4 collapsed summary stable height (CSS reserve + dirty-check)
+    // v6.1.5 collapsed summary stable height (CSS reserve + dirty-check)
     const _auto = d.querySelector("#autoCard");
     if (_auto) _auto.classList.add("collapsed");
     const _secS = _auto && _auto.querySelector(".sec-s");
@@ -194,8 +194,8 @@ setTimeout(async () => {
     let report = "";
     try { report = (w.__lpNative && w.__lpNative.bugReportText && w.__lpNative.bugReportText()) || ""; }
     catch (e) { report = "ERR " + e.message; }
-    ok("bug report header exact v6.1.4", report.includes("App v6.1.4"), report.split("\n")[0]);
-    ok("bug report contains SELF-CHECK", report.includes("SELF-CHECK v6.1.4"),
+    ok("bug report header exact v6.1.5", report.includes("App v6.1.5"), report.split("\n")[0]);
+    ok("bug report contains SELF-CHECK", report.includes("SELF-CHECK v6.1.5"),
        report.includes("SELF-CHECK") ? report.match(/SELF-CHECK[^\n]*/)[0] : "missing");
     ok("self-check graph checks present", /graph-pixels/.test(report) && /graph-draw/.test(report) && /scroll-containers/.test(report));
     const sc = typeof w.__lpSelfCheckRun === "function" ? w.__lpSelfCheckRun() : null;

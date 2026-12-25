@@ -1,19 +1,19 @@
 {
   "app": "Livepred",
   "package": "app.livepred",
-  "versionName": "6.1.4",
-  "versionCode": 53,
-  "webCache": "20261225e",
+  "versionName": "6.1.5",
+  "versionCode": 54,
+  "webCache": "20261225f",
   "apkUrl": "https://livepred.gokublueslayerio.workers.dev/livepred-android-debug.apk",
-  "sha256": "f1e2a095d12926a642dbe592904f56ad9334d53911d255f462e80379b5ddc4a5",
+  "sha256": "bacd6adb7e452cb3074229e2fda0843005dae8e95cbf514b9cbec55158645c95",
   "sizeBytes": 4647631,
   "minAndroidSdk": 23,
   "mandatory": false,
-  "publishedAt": "2026-12-25T12:36:02Z",
+  "publishedAt": "2026-12-25T12:52:55Z",
   "changelog": [
-    "v6.1.4 self-check hidden-by-view vs broken, BUY static, PERF sticky, module tabs fixed (Graph Focus), app zoom 70-110%, header overlap, fast resume, stable expand, quote rounding, sync tolerance",
-    "Install over v6.1.3, do not uninstall"
+    "v6.1.5 properly signed rebuild: storage quota toast >82%, quote normalize helpers wired, zoom reflow + light self-check, resume debounce 180ms",
+    "Install over v6.1.4, do not uninstall"
   ],
-  "web": "v98",
-  "cache": "20261225e"
+  "web": "v99",
+  "cache": "20261225f"
 }
