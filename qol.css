@@ -855,3 +855,24 @@ body.lp-keyboard #settingsCard .lp-searchbar{top:8px}
 #chart{touch-action:none!important;overscroll-behavior:contain!important;transform:none!important}
 #chart.lp-dragging{cursor:grabbing}
 .chart-card,.chart-wrap{overscroll-behavior:contain}
+
+/* v6.3 Fit toolbar observable in every layout incl Graph Focus tabs.
+   Later overrides had made ON/OFF identical at tablet width. */
+body[data-fit="on"] #sidePanel{gap:6px!important;padding:6px!important}
+body[data-fit="on"] #sidePanel>.card{padding:8px 9px!important;margin:0 0 6px!important}
+body[data-fit="on"] #sidePanel .sec-t{font-size:13px!important}
+body[data-fit="on"] #sidePanel .sec-s,body[data-fit="on"] #sidePanel .tiny{font-size:11px!important;line-height:1.3!important}
+body[data-fit="on"] #sidePanel .tile,body[data-fit="on"] #sidePanel .fc-tile{padding:6px 7px!important}
+body[data-fit="off"] #sidePanel{gap:14px!important;padding:12px!important}
+body[data-fit="off"] #sidePanel>.card{padding:16px!important;margin:0 0 14px!important}
+body[data-fit="off"] #sidePanel .sec-t{font-size:16px!important}
+body[data-fit="off"] #sidePanel .sec-s,body[data-fit="off"] #sidePanel .tiny{font-size:12.5px!important;line-height:1.45!important}
+body[data-fit="off"] #sidePanel .tile,body[data-fit="off"] #sidePanel .fc-tile{padding:10px 12px!important}
+body[data-layout="graph"][data-fit="on"] #sidePanel{display:flex!important;flex-direction:column}
+body[data-layout="graph"][data-fit="off"] #sidePanel{display:flex!important;flex-direction:column}
+body[data-layout="graph"] #sidePanel>.card.gf-hidden{display:none!important}
+@media(min-width:700px){
+ body[data-layout="graph"] #view-trade #app{grid-template-columns:minmax(0,1fr) minmax(300px,var(--side-w,380px))!important}
+ #chart{height:var(--chart-h,52dvh)!important}
+}
+#qolFitState{align-self:center;color:var(--mut)}

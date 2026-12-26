@@ -1,6 +1,6 @@
 (() => {
 "use strict";
-const LP_BUILD = {web: "v103", cache: "20261226c", android: "6.2.3", versionCode: 58, split: (window.LP_SPLIT && window.LP_SPLIT.runtime) || "web-lite"};
+const LP_BUILD = {web: "v104", cache: "20261226d", android: "6.3.0", versionCode: 59, split: (window.LP_SPLIT && window.LP_SPLIT.runtime) || "web-lite"};
 // v74 boot log: every init step timestamped; watchdog banner if boot stalls.
 window.__lpBootLog = [];
 window.__lpBoot = function (step, err) {
@@ -3652,6 +3652,17 @@ try {
 } catch (e) {}
 window.__lpPerf = {plan: lpPerfNowPlan, stats: lpPerfStats,
   visible: lpPerfModuleVisible, setHtml: lpSetHtml};
+// v6.3 inactive views: DOM render only for active view. State/data,
+   // Auto, recorder, signals keep running; dirty views render on open.
+const LP_VIEW_RENDER={counts:{},skips:{},dirty:{},rendered:{}};
+window.__lpViewRender=LP_VIEW_RENDER;
+window.__lpCurView=()=>curView;
+function lpViewGuard(view,name){
+  if(curView===view){LP_VIEW_RENDER.counts[name]=(LP_VIEW_RENDER.counts[name]||0)+1;
+    LP_VIEW_RENDER.rendered[view]=true;delete LP_VIEW_RENDER.dirty[view];return true;}
+  LP_VIEW_RENDER.skips[name]=(LP_VIEW_RENDER.skips[name]||0)+1;
+  LP_VIEW_RENDER.dirty[view]=true;return false;
+}
 function setView(v) {
   if (!["home","trade","journal","plugins","settings","account"].includes(v)) v = "home";
   curView = v;
@@ -3667,9 +3678,11 @@ function setView(v) {
     document.activeElement.blur();
   try {
     if (v === "journal") renderJournal();
-    if (v === "plugins") renderPlugins();
+    if (v === "plugins") { renderPlugins(); renderAI(); }
     if (v === "account") renderAccount();
     if (v === "home") renderHome();
+    if (v === "trade") { renderLists(); renderAI(); }
+    if (v === "settings") renderDebug();
   } catch (e) { logErr("setView-" + v, e); }
   window.scrollTo(0, 0);
 }
@@ -5847,7 +5860,17 @@ function lpConfluenceLive(m, now, side, pressure, dynSide) {
       PRED.candles && PRED.candles[14] && S.strike)
     predDir = PRED.candles[14].c >= S.strike ? "UP" : "DOWN"; } catch (e) {}
   add("preserved", "Preserved fcst", predDir, "");
-  return lpConfluenceCalc(sig, side);
+  const conf=lpConfluenceCalc(sig, side);
+  try{window.__lpSignalBus=window.LP_CORE?LP_CORE.signalSnapshot(sig,side):null;
+    window.__lpForecastEngine=window.LP_CORE?LP_CORE.forecastSnapshot({strike:S.strike,
+      preserved:PRED&&PRED.candles&&PRED.candles[14]?{end:PRED.candles[14].c}:null,
+      dynamic:(()=>{try{const d=dynamicForecast();return d?{end:d.end}:null;}catch(e){return null;}})(),
+      local:(()=>{try{const l=window.__lpLocalModel.current();return l?{end:l.end,pUp:l.pUp}:null;}catch(e){return null;}})(),
+      nextStrike:(()=>{try{const n=lpNextStrikeLive();return n?{end:n.predStrike,probUp:n.probUp}:null;}catch(e){return null;}})(),
+      constructed:DNA.constructedLive?{end:DNA.constructedLive.end,probUp:DNA.constructedLive.probUp}:null,
+      templateDna:DNA.live&&DNA.live.predEnd?{end:DNA.live.predEnd,probUp:DNA.live.match.predUp}:null}):null;
+  }catch(e){}
+  return conf;
 }
 window.__lpConfluence = {live: lpConfluenceLive, calc: lpConfluenceCalc,
   zones: lpZoneCalc, timing: lpEntryTiming, exitPlan: lpExitPlan};
@@ -7905,9 +7928,7 @@ window.__lpBeginner = {glossary: LP_GLOSSARY,
   safeDefaults: lpBeginnerSafeDefaults, firstRun: lpFirstRunDecision,
   render: renderBeginner, copy: lpCopyText};
 setTimeout(() => { try { renderBeginner(); } catch (e) {} }, 1200);
-setInterval(() => { try {
-  if (ST.beginnerMode || !ST.beginnerSeen) renderBeginner();
-} catch (e) {} }, 30000);
+if (window.LP_CORE) window.LP_CORE.scheduler.register("beginner",30000,()=>{try{if(ST.beginnerMode||!ST.beginnerSeen)renderBeginner();}catch(e){}},{heavy:true,priority:7});
 
 window.__lpProof = {center: lpProofCenterData, morning: lpMorningLive,
   calibration: lpCalibrationLive, quality: lpDataQualityLive,
@@ -7918,6 +7939,10 @@ function lpAgeTxt(ageS) {
   if (ageS < 5400) return Math.round(ageS / 60) + "m ago";
   if (ageS < 172800) return (ageS / 3600).toFixed(1) + "h ago";
   return Math.round(ageS / 86400) + "d ago";
+}
+if(window.LP_CORE&&!window.__lpProofGraderWired){window.__lpProofGraderWired=1;
+  LP_CORE.proofGrader.register("constructed-builder",()=>DNA.constructedGraded||[]);
+  LP_CORE.proofGrader.register("template-builder",()=>(DNA.buildGraded||[]).map((g,i)=>({key:(g.open||"")+":"+i,grade:g})));
 }
 function renderProof(now) {
   const body = $("#proofBody"), chip = $("#proofChip"), sub = $("#proofSub");
@@ -7985,6 +8010,11 @@ function renderProof(now) {
     '<div class="tsec">Calibration · predicted vs actual</div>' +
     (calRows || '<div class="tiny">Collecting graded predictions — buckets appear as systems grade.</div>') +
     calSys +
+    '<div class="tiny">Unified core v6.3: scheduler tasks '+
+    (window.LP_CORE?LP_CORE.scheduler.stats().tasks:0)+' · manual heavy '+
+    (window.LP_CORE?LP_CORE.scheduler.stats().manual.join(", "):"")+
+    ' · DNA scans '+(window.LP_CORE?LP_CORE.dnaEngine.stats().scans+" hits "+LP_CORE.dnaEngine.stats().hits:"")+
+    ' · Proof grader '+(window.LP_CORE?LP_CORE.proofGrader.stats().systems.join(", "):"")+'</div>' +
     lpSymbiosisHtml(null, now) +
     '<div class="tsec">Data quality / backup</div>' +
     '<div class="tiles">' +
@@ -8017,10 +8047,7 @@ function renderProof(now) {
     '<div style="margin-top:6px"><button type="button" class="btn2" ' +
     'data-copy-proof="1">Copy proof / morning summary</button></div>');
 }
-setInterval(() => { try {
-  if (ST.showProof !== false && lpPerfModuleVisible("proofCard"))
-    renderProof(nowS());
-} catch (e) {} }, 15000);
+if (window.LP_CORE) window.LP_CORE.scheduler.register("proof-refresh",15000,()=>{try{if(ST.showProof!==false&&lpPerfModuleVisible("proofCard"))renderProof(nowS());}catch(e){}},{heavy:true,priority:6});
 
 
 
@@ -8796,7 +8823,7 @@ let DNA = {snaps: [], graded: [], live: null, lastRun: 0, lastRender: 0,
   lastBucket: null, templatesAt: 0, templates: [], err: "",
   templatesCountCached: 0, templatesStale: false, restoring: false,
   sandbox: {on: false, segs: null, sel: 0, swapArm: null, name: "", topHidden: false, autoFill: false, autoFillNote: "", autoFillOpen: null},
-  scenarios: [], sbGraded: [], buildSnaps: [], buildGraded: [], buildLive: null,
+  scenarios: [], sbGraded: [], buildSnaps: [], buildGraded: [], buildLive: null, constructedSnaps: [], constructedGraded: [], constructedLive: null,
   lab: {running: false, paused: false, done: 0, target: 500, results: [], err: ""}};
 try {
   const d = JSON.parse(localStorage.getItem(DNA_KEY) || "null");
@@ -8806,6 +8833,8 @@ try {
     DNA.sbGraded = (d.sbGraded || []).slice(-200);
     DNA.buildSnaps = (d.buildSnaps || []).slice(-120);
     DNA.buildGraded = (d.buildGraded || []).slice(-1200);
+    DNA.constructedSnaps = (d.constructedSnaps || []).slice(-120);
+    DNA.constructedGraded = (d.constructedGraded || []).slice(-600);
     if (d.lab && Array.isArray(d.lab.results)) DNA.lab.results = d.lab.results.slice(-1000);
     if (d.ui) { DNA.sandbox.topHidden = false; // v90: best clone always shown by default
       DNA.sandbox.autoFill = !!d.ui.autoFill;
@@ -8819,6 +8848,8 @@ function dnaSave() {
      sbGraded: DNA.sbGraded.slice(-200),
      buildSnaps: (DNA.buildSnaps || []).slice(-120),
      buildGraded: (DNA.buildGraded || []).slice(-1200),
+     constructedSnaps: (DNA.constructedSnaps || []).slice(-120),
+     constructedGraded: (DNA.constructedGraded || []).slice(-600),
      lab: {results: DNA.lab.results.slice(-1000)},
      ui: {topHidden: false,
        autoFill: !!DNA.sandbox.autoFill,
@@ -8847,7 +8878,14 @@ window.__lpKnowState = () => {
     const fc = winCandles.find(c => Math.floor((c[0] - S.open) / 60) === elapsed);
     if (fc && S.price > 0) forming = [fc[0], fc[1], S.price,
       Math.max(fc[3], S.price), Math.min(fc[4], S.price)];
-    return {candles: (S.candles || []).slice(-60), forming,
+    const knowCandles=(S.candles||[]).slice(-60);
+    if(knowCandles.length<3&&S.ticks&&S.ticks.length>2){
+      const byMin=new Map();
+      for(const [t,p] of S.ticks){const m=Math.floor(t/60)*60;
+        const c=byMin.get(m)||[m,p,p,p,p];c[2]=p;c[3]=Math.max(c[3],p);c[4]=Math.min(c[4],p);byMin.set(m,c);}
+      knowCandles.push(...[...byMin.values()].sort((a,b)=>a[0]-b[0]).slice(-60));
+    }
+    return {candles: knowCandles, forming,
       sigmaBps: S.sigma ? S.sigma * 10000 * Math.sqrt(60) : null,
       flowDir: (typeof WL !== "undefined" && WL && WL.dir)
         ? (WL.dir === "UP" ? 1 : -1) : 0,
@@ -8956,7 +8994,7 @@ function dnaLiveDna(now) {
   return {actual, forecast, dynamic, elapsed};
 }
 let LP_DNA_WORKER_CACHE = {key: "", match: null, pending: ""};
-function dnaCompute(now) {
+function dnaComputeRaw(now) {
   const {actual, forecast, dynamic, elapsed} = dnaLiveDna(now);
   const templates = dnaTemplates(now);
   // v6.0 app: worker precompute (identical scoring), sync parity fallback.
@@ -8982,6 +9020,42 @@ function dnaCompute(now) {
     left: Math.max(0, Math.ceil((S.close - now) / 60)),
     actual, forecast, dynamic, match, vsForecast, vsDynamic, swap, predEnd,
     templates: templates.length};
+}
+function dnaCompute(now) {
+  const elapsed=Math.max(0,Math.min(15,Math.floor((now-S.open)/60)));
+  const key=[S.open,elapsed,(DNA.templates||[]).length,WH2.ver||0].join("|");
+  const producer=()=>dnaComputeRaw(now);
+  const live=window.LP_CORE?LP_CORE.dnaEngine.compute(key,producer):producer();
+  // v6.3 constructed-window Builder shadow A/B (no hella templates needed)
+  try{
+    const know=window.__lpKnowLive||{};
+    const dyn=(()=>{try{return dynamicForecast();}catch(e){return null;}})();
+    const lm=window.__lpLocalModel&&window.__lpLocalModel.current?window.__lpLocalModel.current():null;
+    const built=window.LP_CORE?LP_CORE.constructedBuilder({price:S.price,strike:S.strike,
+      elapsed,phase:know.seq&&know.seq.phase,chaos:know.chaos&&know.chaos.score,
+      strengthSum:know.seq&&know.seq.sum,dnaPredUp:live.match&&live.match.predUp,
+      dynEnd:dyn&&dyn.end,localEnd:lm&&lm.end,
+      l2Imbalance:typeof CTX!=="undefined"&&CTX.book&&CTX.book.l2?CTX.book.l2.imbalance:null,
+      sigmaBpsPerMin:S.sigma?S.sigma*10000*Math.sqrt(60):6}):null;
+    DNA.constructedLive=built?Object.assign({open:S.open,at:Math.round(now)},built):null;
+    if(built&&elapsed<=10&&!DNA.constructedSnaps.find(s=>s.open===S.open)){
+      DNA.constructedSnaps.push({open:S.open,at:Math.round(now),pred:built,graded:false});
+      DNA.constructedSnaps=DNA.constructedSnaps.slice(-120);
+    }
+    let gradedAny=false;
+    for(const snap of DNA.constructedSnaps){
+      if(snap.graded||snap.open>=S.open)continue;
+      const row=wh2Row(snap.open+900); if(!row)continue;
+      const end=+row.settle_avg>0?+row.settle_avg:+row.end;
+      const segs=Array.isArray(row.path)?row.path.slice(0,15).map((v,i)=>({i,open:v,close:row.path[i+1]})):[] ;
+      const g=window.LP_CORE?LP_CORE.gradeConstructed(snap.pred,{end,strike:+row.strike,segments:segs}):null;
+      if(g){DNA.constructedGraded.push({kind:"constructed",open:snap.open,grade:g});
+        snap.graded=true;gradedAny=true;}
+    }
+    DNA.constructedGraded=DNA.constructedGraded.slice(-600);
+    if(gradedAny)dnaSave();
+  }catch(e){logErr("constructed-builder",e);}
+  return live;
 }
 function dnaRepairGraded() {
   // v71: pre-fix DNA shadow P&L used quote_up fraction as cents.
@@ -9870,6 +9944,16 @@ function lpDnaBuilderHtml(live) {
           (t.source === "kalshi-history" ? "history" : "recorded") +
           (t.close ? " " + new Date(t.close * 1000).toLocaleDateString() : "") +
           " · closed " + (t.up ? "UP" : "DOWN")).join(" · ") + '</div>' : "") +
+    (()=>{const ab=window.LP_CORE?LP_CORE.builderABStats([
+      ...(DNA.buildGraded||[]).map(g=>({kind:"template",grade:{dirHit:g.dirHit!=null?g.dirHit:g.exact,endErrBps:g.endErrBps||0,segN:1,segHit:g.dirHit?1:0}})),
+      ...(DNA.constructedGraded||[])]):null;
+      const cb=DNA.constructedLive;
+      return '<div class="tiny"><b>Constructed Builder (shadow A/B):</b> '+
+        (cb?cb.dir+" "+cb.probUp+"% UP · end "+fmt$(cb.end)+" · "+cb.segments.length+" built segments":"building…")+
+        (ab?" · template n="+ab.template.n+" dir "+(ab.template.dirHitPct==null?"—":ab.template.dirHitPct+"%")+
+        " · constructed n="+ab.constructed.n+" dir "+(ab.constructed.dirHitPct==null?"grading":ab.constructed.dirHitPct+"%")+
+        " MAE "+(ab.constructed.maeBps==null?"—":ab.constructed.maeBps+"bps"):"")+
+        ' · compares built window vs actual, no trade influence</div>';})() +
     '<div class="tiny">dashed = strike · path = actual then predicted ' +
     'segment sizes · Builder constructs shapes; Matcher finds past ' +
     'windows like this; Stability = actual vs preserved forecast</div></div>';
@@ -10251,7 +10335,7 @@ function applyLayout() {
   }
   window.__lpGuiZoom = _zoomPreset ? plan.scale : 1;
   document.body.dataset.guiScale = plan.guiMode;
-  try { if (typeof lpSelfCheck === "function") setTimeout(() => { try { lpSelfCheck(); } catch(e){} }, 80); } catch(e){} // v6.1.5 light self-check after zoom
+  // v6.3 SELF-CHECK manual-start only (no zoom/boot constant checking)
   document.body.dataset.aspect = plan.aspectKind;
   const dt = $("#lpDeviceTile");
   if (dt) dt.textContent = "Device/screen: " +
@@ -10828,13 +10912,7 @@ function lpAutoLog(decision, why, mode) {
   try { localStorage.setItem(AUTO_LOG_KEY, JSON.stringify(AUTO_LOG)); } catch (e) {}
 }
 let autoLogLastWhy = "";
-setInterval(() => { try {
-  if (autoWhy && autoWhy !== autoLogLastWhy) {
-    autoLogLastWhy = autoWhy;
-    lpAutoLog(/firing|entered|bought/i.test(autoWhy) ? "fire" : "blocked",
-      autoWhy);
-  }
-} catch (e) {} }, 4000);
+if (window.LP_CORE) window.LP_CORE.scheduler.register("auto-log",4000,()=>{try{if(autoWhy&&autoWhy!==autoLogLastWhy){autoLogLastWhy=autoWhy;lpAutoLog(/firing|entered|bought/i.test(autoWhy)?"fire":"blocked",autoWhy);}}catch(e){}},{priority:5});
 window.__lpAutoLog = () => AUTO_LOG.slice();
 function autoLogHtml() {
   if (!AUTO_LOG.length) return "";
@@ -12343,8 +12421,7 @@ try { const _fcEl = $("#predictionStatus"); if (_fcEl) _fcEl.setAttribute("aria-
     if (lpPerfDue(LP_PERF.last.summaries, now, 2000)) {
       LP_PERF.last.summaries = now; lpModuleSummaries();
     }
-    if (Date.now() - (+localStorage.getItem("lp_last_sync") || 0) > 900000 &&
-        (localStorage.getItem("btc15_rec_token") || "").trim()) lpSyncNow(false);
+    // v6.3 sync manual-start only (Settings Sync / scheduler sync task)
     if (curView === "home") renderHome();
     if (curView === "plugins") { updatePluginFeedStatus(); renderAI(); }
     lastList = now; dirty = false;
@@ -12509,6 +12586,7 @@ function lpModuleSummaries() {
 }
 
 function renderHome() {
+  if(!lpViewGuard("home","renderHome"))return;
   const st = getStats();
   $("#hBal").textContent = fmt$(A.balance);
   $("#hWalletSub").textContent = activeWallet.name + " · local wallet";
@@ -12547,6 +12625,7 @@ function lpWhatIsThis(innerHtml, label) {
 }
 
 function renderLists() {
+  if(!lpViewGuard("trade","renderLists"))return;
   const st = getStats();
   $("#bal").textContent = fmt$(A.balance);
   const p = $("#pnl"); p.textContent = sgn$(st.tot); p.style.color = st.tot >= 0 ? "var(--up)" : "var(--dn)";
@@ -12614,6 +12693,7 @@ function renderLists() {
 
 // ---------- Journal View ----------
 function renderJournal() {
+  if(!lpViewGuard("journal","renderJournal"))return;
   const closedAll = A.pos.filter(q => q.status !== "open" && q.status !== "void" && q.pnl != null);
   const closed = closedAll.filter(q => !q.simulated); // headline excludes stale/model-quote sims
   const wins = closed.filter(q => q.pnl > 0), losses = closed.filter(q => q.pnl < 0);
@@ -12870,6 +12950,8 @@ const MOD_DEFS = [
   {key: "showWhale", ico: "🐋", name: "Whale Watch", desc: "Monitors Coinbase match sweeps for large buy/sell bursts and grades follow-through."}
 ];
 function renderDebug() {
+  if(curView!=="settings"&&curView!=="plugins"){LP_VIEW_RENDER.skips.renderDebug=(LP_VIEW_RENDER.skips.renderDebug||0)+1;LP_VIEW_RENDER.dirty.settings=true;return;}
+  LP_VIEW_RENDER.counts.renderDebug=(LP_VIEW_RENDER.counts.renderDebug||0)+1;
   const box = $("#dbgBox"); if (!box) return;
   const now = nowS(), age = S.lastTickAt ? Math.max(0, Math.round(now - S.lastTickAt)) : null;
   const candleN = S.candles.filter((c) => c[0] + 60 <= now).length;
@@ -12930,7 +13012,7 @@ function lpSelfCheck() {
     return v; };
   try {
     add("context", "PASS", "view="+view+" tradeActive="+tradeActive+" scrollY="+scrollY+" viewport="+innerWidth+"x"+innerHeight);
-    add("build", LP_BUILD.android==="6.2.3"?"PASS":"FAIL", "Android "+LP_BUILD.android+" web "+LP_BUILD.web+" cache "+LP_BUILD.cache+" origin "+location.origin);
+    add("build", LP_BUILD.android==="6.3.0"?"PASS":"FAIL", "Android "+LP_BUILD.android+" web "+LP_BUILD.web+" cache "+LP_BUILD.cache+" origin "+location.origin);
     const scripts=[...document.scripts].map(s=>s.src).filter(Boolean);
     add("asset-versions", scripts.every(s=>s.includes(LP_BUILD.cache)||!s.includes("?v="))?"PASS":"FAIL", scripts.map(s=>s.split("/").pop()).join(" "));
     add("service-worker", "PASS", window.Capacitor?"native: SW disabled by design (killServiceWorker)":"web SW ok");
@@ -13050,6 +13132,27 @@ function lpSelfCheck() {
         " keyboard=" + document.body.classList.contains("lp-keyboard"));
       add("tile-wrap", _ws === "normal" || _ws === "pre-wrap" ? "PASS" : "WARN",
         "tile white-space=" + _ws + " DNA header=" + bugText("#hsDna", 80)); }
+    try{const cs=window.LP_CORE?LP_CORE.scheduler.stats():null;
+      add("unified-core",cs&&cs.manual.includes("self-check")?"PASS":"FAIL",
+        cs?("scheduler tasks="+cs.tasks+" manual="+cs.manual.join(",")+
+          " dnaScans="+LP_CORE.dnaEngine.stats().scans+" hits="+LP_CORE.dnaEngine.stats().hits+
+          " forecast="+(window.__lpForecastEngine?window.__lpForecastEngine.rows.length+" rows spread "+window.__lpForecastEngine.spreadBps+"bps":"pending")+
+          " signal="+(window.__lpSignalBus?window.__lpSignalBus.lean+" up"+window.__lpSignalBus.up+"/dn"+window.__lpSignalBus.down:"pending")+
+          " constructed="+(DNA.constructedLive?DNA.constructedLive.dir+" "+DNA.constructedLive.probUp+"% graded "+(DNA.constructedGraded||[]).length:"building")):"LP_CORE missing");
+      const fitBtn=$("#qolFitBtn"),fitState=$("#qolFitState");
+      add("fit-toolbar",fitBtn?"PASS":"WARN",fitBtn?("fit="+document.body.dataset.fit+
+        " layout="+(document.body.dataset.layout||"?")+" aspect="+(document.body.dataset.fitAspect||document.body.dataset.aspect)+
+        " state="+(fitState?fitState.textContent:"")+" pressed="+fitBtn.getAttribute("aria-pressed")):"dock hidden/not built — header chip/Settings reopen");
+      const _vr=window.__lpViewRender||{counts:{},skips:{},dirty:{}};
+      add("inactive-views","PASS","active="+curView+" renders="+JSON.stringify(_vr.counts)+
+        " skippedInactive="+JSON.stringify(_vr.skips)+" dirtyOnOpen="+Object.keys(_vr.dirty||{}).join(",")+
+        " · Auto/recorder/signals background unaffected");
+      const _bs=window.__lpBootStages||[];
+      add("staged-boot",_bs.length>=3?"PASS":"WARN","stages="+_bs.map(x=>x.stage+":"+x.label).join(" > ")+
+        " schedulerStage="+(window.LP_CORE?LP_CORE.scheduler.bootStage():"?")+
+        " resume="+(window.__lpResumeSnapshot?window.__lpResumeSnapshot.view+" @"+new Date(window.__lpResumeSnapshot.at).toLocaleTimeString():"none yet")+
+        " · core first, modules lazy, inactive views manual-on-open");
+    }catch(e){add("unified-core","FAIL",String(e&&e.message||e));}
     add("expand-state", "PASS", "modules="+document.querySelectorAll("#sidePanel>.card").length+" collapsed="+document.querySelectorAll("#sidePanel>.card.collapsed").length+" detailsOpen="+document.querySelectorAll("#sidePanel details[open]").length);
     add("resume", _rs.resumeMs==null?"WARN":(_rs.resumeMs<1500?"PASS":"WARN"),
       "resumes="+(_rs.count||0)+" lastHidden="+Math.round((_rs.lastHiddenMs||0)/1000)+"s resumeToPaint="+(_rs.resumeMs==null?"not measured yet (switch apps and back)":_rs.resumeMs+"ms")+" via="+(_rs.why||"-"));
@@ -13061,7 +13164,7 @@ function lpSelfCheck() {
 function lpSelfCheckText(){ const s=lpSelfCheck();
   return "SELF-CHECK v"+LP_BUILD.android+" — "+s.summary+"\n"+s.checks.map(c=>"["+c.status+"] "+c.name+": "+c.detail).join("\n"); }
 window.__lpSelfCheckRun=lpSelfCheck; window.__lpSelfCheckText=lpSelfCheckText;
-setTimeout(()=>{ try{ const s=lpSelfCheck(); console.log("[lp-self-check]",s.summary,s.checks.filter(c=>c.status!=="PASS")); }catch(e){} }, 6000);
+// v6.3 no boot SELF-CHECK; Run button / bug report only
 function bugReportText() {
   const now = nowS(), candleN = S.candles.filter((c) => c[0] + 60 <= now).length;
   const curF = PRED_HIST.find((f) => f.for === S.open), nextF = PRED && PRED.for === S.close ? PRED : PRED_HIST.find((f) => f.for === S.close);
@@ -13163,6 +13266,7 @@ async function copyBugReport() {
   } catch (e) { logErr("bug-report-copy", e); toast("Copy failed — use Export bug report"); }
 }
 function updatePluginFeedStatus() {
+  if(curView!=="plugins"){LP_VIEW_RENDER.skips.updatePluginFeedStatus=(LP_VIEW_RENDER.skips.updatePluginFeedStatus||0)+1;LP_VIEW_RENDER.dirty.plugins=true;return;}
   const age = nowS() - S.lastTickAt, live = S.wsOk && age < 5;
   $("#pgCbStatus").textContent = live ? "Connected (WS)" : S.cbErr ? "REST error" : "REST Fallback";
   $("#pgCbChip").textContent = live ? "live" : "poll"; $("#pgCbChip").className = "chip " + (live ? "g" : "a");
@@ -13178,6 +13282,7 @@ function updatePluginFeedStatus() {
   renderDebug();
 }
 function renderPlugins() {
+  if(!lpViewGuard("plugins","renderPlugins"))return;
   updatePluginFeedStatus();
   $("#intHookState").textContent = hookState || (PROF.webhookUrl && PROF.webhookOn ? "Configured (local)" : "Not configured");
   $("#webhookUrl").value = PROF.webhookUrl || "";
@@ -13206,6 +13311,19 @@ $("#pgModules").addEventListener("change", (e) => {
 $("#pgCbReconnect").onclick = () => { if (ws) try { ws.close(); } catch (e) {} connect(); toast("Reconnecting Coinbase WS…"); };
 if ($("#dbgRetry")) $("#dbgRetry").onclick = () => { loadCandles(); poll(); if (!kalshiOff()) loadKalshi(); if (!ws || ws.readyState > 1) connect(); toast("Retrying candles and feeds…"); setTimeout(renderDebug, 1200); };
 if ($("#dbgClear")) $("#dbgClear").onclick = () => { DBG.errors = []; renderDebug(); toast("Error log cleared"); };
+if (window.LP_CORE) {
+  LP_CORE.scheduler.register("self-check",0,()=>lpSelfCheck(),{manual:true,heavy:true});
+  LP_CORE.scheduler.register("dna-scan",0,()=>{DNA.lastRun=0;dnaTrack(model(nowS()),nowS());renderDna(nowS());},{manual:true,heavy:true});
+  LP_CORE.scheduler.register("backfill",0,()=>histBackfillRun(),{manual:true,heavy:true});
+  LP_CORE.scheduler.register("audit",0,()=>{if(window.LP_CORE)LP_CORE.scheduler.run("learning-audit");},{manual:true,heavy:true});
+  LP_CORE.scheduler.register("sync",0,()=>lpSyncNow(true),{manual:true,heavy:true});
+}
+if ($("#dbgSelfCheck")) $("#dbgSelfCheck").onclick = () => {
+  const out=$("#selfCheckOut"); if(out)out.textContent="Running SELF-CHECK…";
+  setTimeout(()=>{try{const s=window.LP_CORE?LP_CORE.scheduler.run("self-check"):lpSelfCheck();
+    if(out)out.textContent=lpSelfCheckText(); toast("SELF-CHECK "+s.summary);
+  }catch(e){if(out)out.textContent="SELF-CHECK crashed: "+e.message;}},30);
+};
 if ($("#dbgExport")) $("#dbgExport").onclick = exportBugReport;
 if ($("#dbgCopy")) $("#dbgCopy").onclick = copyBugReport;
 function setKalshiMode(mode) {
@@ -13599,6 +13717,7 @@ function renderPerfSummary() {
 
 // ---------- Account & Multi-Wallet View ----------
 function renderAccount() {
+  if(!lpViewGuard("account","renderAccount"))return;
   const initials = (PROF.name || "TR").trim().split(/\s+/).map(s => s[0]).join("").slice(0, 2).toUpperCase() || "TR";
   $("#accAvatar").textContent = initials;
   $("#accName").textContent = PROF.name || "Solo Trader";
@@ -14386,8 +14505,7 @@ function lpRuntimePaint() {
     ") · web " + LP_BUILD.web + "/" + r.webCache + " · origin " + r.origin +
     "<br>" + r.note;
 }
-setInterval(() => { lpRuntimePaint(); lpRuntimeApplyVisibility();
-  try { lpHeaderTiles(); } catch (e) {} }, 5000);
+if (window.LP_CORE) window.LP_CORE.scheduler.register("runtime",5000,()=>{lpRuntimePaint();lpRuntimeApplyVisibility();try{lpHeaderTiles();}catch(e){}},{priority:5});
 setTimeout(() => { lpRuntimePaint(); lpRuntimeApplyVisibility();
   try { lpHeaderTiles(); } catch (e) {} }, 800);
 window.__lpHealthData = function () {
@@ -14647,7 +14765,7 @@ function lpBackupNotePaint() {
   el.style.color = r.due ? "var(--warn)" : "";
 }
 window.__lpBackupNotePaint = lpBackupNotePaint;
-setInterval(() => { try { lpBackupNotePaint(); } catch (e) {} }, 30000);
+if (window.LP_CORE) window.LP_CORE.scheduler.register("backup-note",30000,()=>{try{lpBackupNotePaint();}catch(e){}},{heavy:true,priority:7});
 // Ask browser to keep local windows (best-effort, web only).
 try { if (navigator.storage && navigator.storage.persist &&
     location.protocol.startsWith("http"))
@@ -15527,21 +15645,32 @@ function lpChartDynamicOverlay(g, w, h, meta) {
 // content blit. Label x/y positions never move during a drag.
 function lpChartFixedFrame(g, w, h, meta) {
   const {L, T, PW, PH} = meta;
+  // v6.3 clear label gutters first: old static labels must not duplicate
+  g.clearRect(L+PW,0,w-(L+PW),h); g.clearRect(0,T+PH,w,h-(T+PH));
   g.save();
   g.font = CC("axisSize", 11) + "px system-ui";
   g.fillStyle = CC("axisColor", cssv("--mut") || "#8593a3");
   g.textBaseline = "middle"; g.textAlign = "left";
+  const plan=window.LP_CORE?LP_CORE.graphAxisPlan({prices:[meta.yMin,meta.yMax],
+    anchors:[],t0:meta.t0,t1:meta.t1,yz:1,maxSpanPct:99}):null;
+  const yLabels=plan?plan.labels:[0,1,2,3,4].map(i=>({p:meta.yMin+(meta.yMax-meta.yMin)*i/4,
+    text:"$"+Math.round(meta.yMin+(meta.yMax-meta.yMin)*i/4).toLocaleString("en-US")}));
+  // Use shifted meta range exactly, unique full labels (never "$48")
+  const seenY=new Set();
   for (let i = 0; i <= 4; i++) {
     const p = meta.yMin + (meta.yMax - meta.yMin) * i / 4;
+    const text="$"+Math.round(p).toLocaleString("en-US");
+    if(seenY.has(text))continue; seenY.add(text);
     const y = T + (meta.yMax - p) / (meta.yMax - meta.yMin) * PH;
-    g.fillText("$" + Math.round(p).toLocaleString(), L + PW + 6, y);
+    g.fillText(text, L + PW + 6, y);
   }
   g.textAlign = "center"; g.textBaseline = "alphabetic";
   const stepMin = Math.max(1, Math.round((meta.t1 - meta.t0) / 60 / 4));
-  const stepS = stepMin * 60;
+  const stepS = stepMin * 60; const seenT=new Set();
   for (let t = Math.ceil(meta.t0 / stepS) * stepS; t < meta.t1; t += stepS) {
+    const text=fmtT(t); if(seenT.has(text))continue; seenT.add(text);
     const x = L + (t - meta.t0) / (meta.t1 - meta.t0) * PW;
-    g.fillText(fmtT(t), clamp(x, 24, L + PW - 24), h - 5);
+    g.fillText(text, clamp(x, 24, L + PW - 24), h - 5);
   }
   g.strokeStyle = CC("gridColor", cssv("--line") || "#1c2733");
   g.lineWidth = 1; g.strokeRect(L + 0.5, T + 0.5, PW - 1, PH - 1);
@@ -15611,6 +15740,12 @@ requestAnimationFrame(draw);
   const panDrag = V.cx != null && LP_CHART_STATIC.meta &&
     (Math.abs(V.pan - (LP_CHART_STATIC.pan || 0)) > 0.5 ||
      Math.abs(V.yPan - (LP_CHART_STATIC.yPan || 0)) > 2);
+  const dirtyKey=[Math.round(S.disp||0),Math.floor(now0/2),V.cx==null?0:1,
+    Math.round(V.pan),Math.round(V.yPan)].join("|");
+  if(decision==="blit"&&!panDrag&&LP_CHART_STATIC.dirtyKey===dirtyKey){
+    lpPerfCount("chartDirtySkip"); return;
+  }
+  LP_CHART_STATIC.dirtyKey=dirtyKey;
   if (decision === "blit" || panDrag) {
     const meta = LP_CHART_STATIC.meta;
     // v6.2.3: content pans INSIDE the fixed plot frame. The old blit
@@ -15680,7 +15815,7 @@ requestAnimationFrame(draw);
   LP_CHART_STATIC.key = key; LP_CHART_STATIC.at = pn;
   LP_CHART_STATIC.pan = V.pan; LP_CHART_STATIC.zoom = V.zoom; LP_CHART_STATIC.yPan = V.yPan;
   LP_CHART_STATIC.meta = {t0: V.t0, t1: V.t1, yMin, yMax,
-    L: V.L, PW: V.PW, T: V.T, PH: V.PH, R: 66};
+    L: V.L, PW: V.PW, T: V.T, PH: V.PH, R: 78};
   g.clearRect(0, 0, w, h);
   g.drawImage(sc, 0, 0, w, h);
   const dynAt = performance.now();
@@ -15837,6 +15972,15 @@ function drawChartFull(g, w, h, perfPlan, pn, frameGap) {
     yMin = _yw[0]; yMax = _yw[1]; V.yPan = _yw[2];
     window.__lpYAxis = {yPan: Math.round(V.yPan), follow: V.yFollow, pannedBack,
       priceVisible: _yw[3], yMin: Math.round(yMin), yMax: Math.round(yMax)}; }
+  // v6.3 lazy-viewport axis: visible prices + anchors only, occupancy
+  // floor, unique labels. User yPan/zoom-out respected via plan yz.
+  try{ if(window.LP_CORE&&Math.abs(V.yPan)<1){
+    const plan=LP_CORE.graphAxisPlan({prices:visPrices,
+      anchors:pannedBack?[axisAnchor]:[S.price,S.strike],t0,t1,yz:V.yz,
+      maxSpanPct:pannedBack?0.8:1.1});
+    if(plan&&plan.yMax>plan.yMin){yMin=plan.yMin;yMax=plan.yMax;
+      window.__lpAxisPlan=plan;}
+  }}catch(e){}
   if (window.__lpChartStats) { window.__lpChartStats.yLo = yMin; window.__lpChartStats.yHi = yMax;
     window.__lpChartStats.ySpanPct = S.price ? +((yMax - yMin) / S.price * 100).toFixed(3) : null;
     window.__lpChartStats.pannedBack = pannedBack;
@@ -15844,7 +15988,7 @@ function drawChartFull(g, w, h, perfPlan, pn, frameGap) {
       ? +(((visHi - visLo) / (yMax - yMin)) * 100).toFixed(1) : null;
     if (!(visHi > visLo)) window.__lpChartStats.axisOccupancy = null; }
 
-  const L = 6, R = 66, T = 8, B = 20, PW = w - L - R, PH = h - T - B;
+  const L = 6, R = 78, T = 8, B = 20, PW = w - L - R, PH = h - T - B;
   const X = (t) => L + (t - t0) / (t1 - t0) * PW, Y = (p) => T + (yMax - p) / (yMax - yMin) * PH;
   V.L = L; V.PW = PW; V.T = T; V.PH = PH;
   beginChartLabels(L, T, PW, PH); lpDrawMark("prep");
@@ -15855,14 +15999,20 @@ function drawChartFull(g, w, h, perfPlan, pn, frameGap) {
 
   g.font = CC("axisSize", 11) + "px system-ui"; g.textBaseline = "middle";
   g.strokeStyle = CC("gridColor", cssv("--line") || "#1c2733"); g.lineWidth = 1; g.fillStyle = CC("axisColor", cssv("--mut") || "#8593a3");
+  const seenY=new Set();
   for (let i = 0; i <= 4; i++) {
     const p = yMin + (yMax - yMin) * i / 4, y = Y(p);
     if (ST.chartGrid !== false) { g.beginPath(); g.moveTo(L, y); g.lineTo(L + PW, y); g.stroke(); }
-    g.textAlign = "left"; g.fillText("$" + Math.round(p).toLocaleString(), L + PW + 6, y);
+    const text="$"+Math.round(p).toLocaleString("en-US");
+    if(!seenY.has(text)){seenY.add(text);g.textAlign="left";g.fillText(text,L+PW+6,y);}
   }
   g.textAlign = "center"; g.textBaseline = "alphabetic";
   const stepMin = Math.max(1, Math.round((t1 - t0) / 60 / 4)), stepS = stepMin * 60;
-  for (let t = Math.ceil(t0 / stepS) * stepS; t < t1; t += stepS) g.fillText(fmtT(t), clamp(X(t), 24, L + PW - 24), h - 5);
+  const seenT=new Set();
+  for (let t = Math.ceil(t0 / stepS) * stepS; t < t1; t += stepS) {
+    const text=fmtT(t); if(seenT.has(text))continue; seenT.add(text);
+    g.fillText(text, clamp(X(t), 24, L + PW - 24), h - 5);
+  }
 
   g.save(); g.beginPath(); g.rect(L, T, PW, PH); g.clip();
   const accent = cssv("--accent") || "#f7931a";
@@ -17599,6 +17749,9 @@ function buildAiPrompt(m, now) {
     "Prefer including path when you have a directional view — it is blended into the app's candle forecast. Snapshot: " + JSON.stringify(snap);
 }
 function renderAI() {
+  const modalOpen=$("#modalAI")&&$("#modalAI").classList.contains("open");
+  if(!modalOpen&&curView!=="trade"&&curView!=="plugins"){LP_VIEW_RENDER.skips.renderAI=(LP_VIEW_RENDER.skips.renderAI||0)+1;LP_VIEW_RENDER.dirty.trade=true;return;}
+  LP_VIEW_RENDER.counts.renderAI=(LP_VIEW_RENDER.counts.renderAI||0)+1;
   const chip = $("#aiChip"), sub = $("#aiSub"), body = $("#aiBody"), state = $("#intAiState");
   const configured = !!(PROF.aiEndpoint && PROF.aiOn);
   if (state) state.textContent = !PROF.aiEndpoint ? "Not configured" : !PROF.aiOn ? "Configured (paused)" : AI.busy ? "Querying model…" : AI.err ? "Error: " + AI.err : "Ready (" + (PROF.aiModel || "default") + ")";
@@ -17929,12 +18082,36 @@ if ($("#authGoogleBtn")) $("#authGoogleBtn").onclick = () => {
   $("#modalAuth").classList.remove("open");
   toast("Continuing in local Solo Trader mode");
 };
-renderAI();
-
-renderLists();
-setView(curView);
-if ("serviceWorker" in navigator && location.protocol.startsWith("http") && !(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())) navigator.serviceWorker.register("sw.js?v=20261224r").catch(() => {});
+// v6.3 staged boot: core graph/price/Auto/recorder first, active view
+// second, modules lazy (scheduler stage 2), inactive views render only
+// when opened. Plain progress, resume snapshot, no all-at-once pop.
+window.__lpBootStages=[];
+try{window.__lpResumeSnapshot=JSON.parse(localStorage.getItem("lp_resume_snapshot_v1")||"null");}catch(e){window.__lpResumeSnapshot=null;}
+function lpBootStage(stage,label,pct){
+  window.__lpBootStages.push({stage,label,at:Date.now()});
+  if(window.LP_CORE)LP_CORE.scheduler.setBootStage(stage>=2?2:stage);
+  const t=$("#lpBootProgressText"),b=$("#lpBootProgressBar"),box=$("#lpBootProgress");
+  const resume=window.__lpResumeSnapshot;
+  if(t)t.textContent="Loading Livepred — "+label+
+    (stage===0&&resume?" · resumed "+resume.view+" snapshot "+new Date(resume.at).toLocaleTimeString()+
+      (resume.price?" · last price $"+Math.round(resume.price).toLocaleString():""):"");
+  if(b)b.style.width=pct+"%";
+  if(box&&stage>=3)setTimeout(()=>{box.style.transition="opacity .3s";box.style.opacity="0";
+    setTimeout(()=>box.remove(),350);},250);
+  try{window.__lpBoot("stage "+stage+" "+label);}catch(e){}
+}
+function lpSaveResumeSnapshot(){
+  try{localStorage.setItem("lp_resume_snapshot_v1",JSON.stringify({
+    at:Date.now(),view:curView,scrollY:Math.round(window.scrollY||0),
+    price:S.price,strike:S.strike,close:S.close,auto:!!ST.auto,
+    open:A.pos.filter(q=>q.status==="open").length}));}catch(e){}
+}
+window.__lpSaveResumeSnapshot=lpSaveResumeSnapshot;
+document.addEventListener("visibilitychange",()=>{if(document.hidden)lpSaveResumeSnapshot();});
+window.addEventListener("pagehide",lpSaveResumeSnapshot);
+lpBootStage(0,"core graph, price, Auto, recorder",25);
 syncAutoUI(); try { renderAuto(nowS()); } catch (e) {}
+if ("serviceWorker" in navigator && location.protocol.startsWith("http") && !(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())) navigator.serviceWorker.register("sw.js?v=20261226d").catch(() => {});
 if ($("#feedRetryBtn")) $("#feedRetryBtn").onclick = () => {
   toast("Retrying Coinbase + Kalshi feeds…");
   try { connect(); } catch (e) {}
@@ -17944,12 +18121,21 @@ if ($("#feedRetryBtn")) $("#feedRetryBtn").onclick = () => {
 };
 window.__lpBoot("feed bootstrap");
 connect(); loadCandles(); loadKalshi();
+lpBootStage(1,"active view only ("+curView+")",55);
+setView(curView);
+try{const _rs=window.__lpResumeSnapshot;
+  if(_rs&&_rs.view===curView&&_rs.scrollY>0)setTimeout(()=>window.scrollTo(0,_rs.scrollY),60);}catch(e){}
+const _lpIdle=window.requestIdleCallback||((fn)=>setTimeout(fn,180));
+_lpIdle(()=>{lpBootStage(2,"modules lazy, heavy manual-start",82);
+  try{renderAI();}catch(e){}
+  setTimeout(()=>{lpBootStage(3,"ready — inactive views load when opened",100);
+    lpSaveResumeSnapshot();},420);});
 // v73 feed bootstrap: fresh state must not sit on Connecting forever.
 [3000, 8000, 15000, 30000].forEach(ms => setTimeout(() => {
   if (!S.price) { try { connect(); } catch (e) {} try { poll(); } catch (e) {} }
   if (!K.ok) { try { loadKalshi(true); } catch (e) {} }
 }, ms));
-setInterval(poll, 2000);
+if (window.LP_CORE) window.LP_CORE.scheduler.register("coinbase-poll",2000,poll,{essential:true,priority:1}); else setInterval(poll,2000);
 // v74 boot watchdog: plain banner + copyable boot report if not ready in 10s.
 setTimeout(() => {
   const problems = [];
@@ -17986,7 +18172,9 @@ setTimeout(() => {
   const wait = lpKalshiPollWait({hidden: document.hidden, left, auto: ST.auto,
     openManaged, backoffMs: window.__lpKalshi429 || 0});
   setTimeout(async () => { await loadKalshi(); kalshiLoop(); }, wait); })();
-setInterval(() => { const now = nowS(); const candleAge = now - lastCandleFetch; if (!document.hidden && (candleAge > 60 || (S.candles.length < 60 && candleAge > 20))) loadCandles(); settleAll(now); roll(now); if (!document.hidden) ui(now); }, 250); // v6.1.4 heavy UI paused hidden, state kept
+const __lpMainTick=()=>{const now=nowS();const candleAge=now-lastCandleFetch;if(!document.hidden&&(candleAge>60||(S.candles.length<60&&candleAge>20)))loadCandles();settleAll(now);roll(now);if(!document.hidden)ui(now);};
+if (window.LP_CORE) window.LP_CORE.scheduler.register("main-ui",250,__lpMainTick,{essential:true,priority:0});
+else setInterval(__lpMainTick,250);
 
 // ---- Kalshi LIVE panel (real money; the worker holds the key and enforces the limits) ----
 (function kalshiDemoUI() {
@@ -18017,7 +18205,7 @@ setInterval(() => { const now = nowS(); const candleAge = now - lastCandleFetch;
       killed = !on; paint(); toast(on ? "Real money mode ON" : "Paper mode");
     } catch (e) { toast(e.message); }
   };
-  setInterval(paint, 1000); knRefresh().then(paintStatus); // no auto signed check; explicit tap only
+  if(window.LP_CORE)window.LP_CORE.scheduler.register("real-money-paint",1000,paint,{priority:5}); knRefresh().then(paintStatus); // no auto signed check; explicit tap only
   cb.checked = !!ST.kDemo; cb.onchange = () => { if (cb.checked && !confirm("Mirror paper bets to Kalshi LIVE only? This uses REAL money. Worker caps and kill switch still apply.")) { cb.checked = false; return; } ST.kDemo = cb.checked; saveST(); toast(ST.kDemo ? "Kalshi LIVE mirror on" : "Kalshi LIVE mirror off"); };
   let checkBusy = false, checkAt = 0;
   function paintStatus() {

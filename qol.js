@@ -118,12 +118,25 @@ window.__lpQolModuleIds=MODULES.map(m=>m[0]); // v75: was __lpModuleIds — clob
 function lpSplitViewport(w,h){return (w!=null?w:window.innerWidth)<640||(h!=null?h:window.innerHeight)<640;}
 function applyFit(){
   document.body.dataset.split=lpSplitViewport()?"1":"0";
+  document.body.dataset.fit=P.fit?"on":"off";
   document.body.classList.toggle("fit-mods",!!P.fit);
+  document.body.classList.toggle("fit-off",!P.fit);
+  const aspectVars={"auto":[null,null],"phone":["340px","38dvh"],"tablet":["380px","50dvh"],
+    "16-9":["400px","56dvh"],"4-3":["350px","46dvh"],"ultrawide":["480px","62dvh"],
+    "chart-focus":["320px","68dvh"],"modules-focus":["520px","42dvh"]};
+  const av=aspectVars[P.aspect||"auto"]||aspectVars.auto;
+  if(av[0])document.body.style.setProperty("--side-w","min("+av[0]+",42vw)");
+  else document.body.style.removeProperty("--side-w");
+  if(av[1])document.body.style.setProperty("--chart-h",av[1]);
+  else document.body.style.removeProperty("--chart-h");
+  const fitState=$("#qolFitState");
+  if(fitState)fitState.textContent=(P.fit?"Fit ON · compact modules":"Fit OFF · roomy modules")+
+    " · "+(P.aspect||"auto")+" · "+(document.body.dataset.layout||"balanced");
   document.body.classList.toggle("qol-reduce-motion",!!P.reduceMotion);
   document.body.classList.toggle("qol-large-text",!!P.largeText);
-  document.body.dataset.aspect=P.aspect||"auto";
+  document.body.dataset.fitAspect=P.aspect||"auto";
   MODULES.forEach(([id])=>{const el=document.getElementById(id);if(el)el.classList.toggle("qol-collapsed",!!P.collapsed[id]);});
-  const b=$("#qolFitBtn"); if(b){b.textContent=P.fit?"Fit: ON":"Fit: OFF";b.classList.toggle("on",!!P.fit);}
+  const b=$("#qolFitBtn"); if(b){b.textContent=P.fit?"Fit: ON":"Fit: OFF";b.classList.toggle("on",!!P.fit);b.setAttribute("aria-pressed",String(!!P.fit));}
   const vis=lpDockVisibility(P.dockHidden);
   const dock=$("#modDock"); if(dock)dock.hidden=!vis.dock;
   const chip=$("#qolDockChip"); if(chip)chip.hidden=!vis.chip;
@@ -143,7 +156,7 @@ if(window.visualViewport)window.visualViewport.addEventListener("resize",lpOnVie
 function buildDock(){
   const side=$("#sidePanel"); if(!side||$("#modDock"))return;
   const dock=document.createElement("div");dock.id="modDock";
-  dock.innerHTML='<button id="qolFitBtn" type="button"></button><select id="qolAspect" aria-label="Screen aspect preset"><option value="auto">Auto screen</option><option value="phone">Phone</option><option value="tablet">Tablet</option><option value="16-9">16:9</option><option value="4-3">4:3</option><option value="ultrawide">Ultrawide</option><option value="chart-focus">Chart focus</option><option value="modules-focus">Modules focus</option></select><button id="qolExpand" type="button">Expand all</button><button id="qolCollapse" type="button">Collapse all</button><button id="qolDockHide" type="button" title="Hide Fit toolbar (reopen from header chip or Settings)">✕ Hide toolbar</button>';
+  dock.innerHTML='<button id="qolFitBtn" type="button" aria-pressed="false"></button><span id="qolFitState" class="tiny" aria-live="polite"></span><select id="qolAspect" aria-label="Screen aspect preset"><option value="auto">Auto screen</option><option value="phone">Phone</option><option value="tablet">Tablet</option><option value="16-9">16:9</option><option value="4-3">4:3</option><option value="ultrawide">Ultrawide</option><option value="chart-focus">Chart focus</option><option value="modules-focus">Modules focus</option></select><button id="qolExpand" type="button">Expand all</button><button id="qolCollapse" type="button">Collapse all</button><button id="qolDockHide" type="button" title="Hide Fit toolbar (reopen from header chip or Settings)">✕ Hide toolbar</button>';
   side.prepend(dock);
   // Header chip: only visible while toolbar hidden, one tap reopens.
   if(!$("#qolDockChip")){
@@ -156,7 +169,7 @@ function buildDock(){
     if(hr)hr.prepend(chip);else side.prepend(chip);
   }
   $("#qolDockHide").onclick=()=>{P.dockHidden=true;save();applyFit();};
-  $("#qolFitBtn").onclick=()=>{P.fit=!P.fit;save();applyFit();};
+  $("#qolFitBtn").onclick=()=>{P.fit=!P.fit;save();applyFit();window.dispatchEvent(new Event("resize"));};
   const asp=$("#qolAspect");asp.value=P.aspect||"auto";asp.onchange=()=>{P.aspect=asp.value;save();applyFit();window.dispatchEvent(new Event("resize"));};
   const notifyAll=(collapsed)=>{try{window.dispatchEvent(new CustomEvent("lp-modules-collapsed",{detail:{collapsed}}));}catch(e){}};
   $("#qolExpand").onclick=()=>{P.collapsed={};save();applyFit();notifyAll(false);};
@@ -870,9 +883,10 @@ function lpBacktest(){
     lpJournalTiles();
   };
   lpJournalTiles();
-  if(!window.__lpJournalTimer)window.__lpJournalTimer=setInterval(()=>{try{lpJournalTiles();}catch(e){}},5000);
+  if(!window.__lpJournalTimer){window.__lpJournalTimer=1;if(window.LP_CORE)window.LP_CORE.scheduler.register("journal-tiles",5000,()=>{try{lpJournalTiles();}catch(e){}},{heavy:true,priority:6});else setInterval(()=>{try{lpJournalTiles();}catch(e){}},5000);}
 }
 function lpJournalTiles(){
+  if(window.__lpCurView&&window.__lpCurView()!=="journal")return; // inactive view: no render
   const host=$("#lpJournalTiles");if(!host)return;
   let trades=[];try{const W=JSON.parse(localStorage.getItem("btc15_wallets_v1")||"{}");
     Object.values(W).forEach(w=>{if(w&&Array.isArray(w.trades))trades=trades.concat(w.trades);});}catch(e){}
@@ -888,7 +902,7 @@ function lpJournalTiles(){
 function lpSettleAlerts(){
   if(window.__lpSettleInit)return;window.__lpSettleInit=1;
   const samples=[];let lastSide=null,lastFc=null;
-  setInterval(()=>{try{
+  const __lpSettleTick=()=>{try{
     const S=__app().S; if(!S||!S.price)return;
     samples.push({t:Date.now(),p:S.price});while(samples.length&&Date.now()-samples[0].t>60000)samples.shift();
     const avg=samples.reduce((s,x)=>s+x.p,0)/Math.max(samples.length,1);
@@ -906,7 +920,9 @@ function lpSettleAlerts(){
       if(ST.alertFlip&&lastFc&&fc&&fc!==lastFc)new Notification("Livepred: forecast flip",{body:"Forecast now "+fc});
       if(fc)lastFc=fc;
     }
-  }catch(e){}},2000);
+  }catch(e){}};
+  if(window.LP_CORE)window.LP_CORE.scheduler.register("settle-alerts",2000,__lpSettleTick,{priority:3});
+  else setInterval(__lpSettleTick,2000);
 }
 const __lpInitSystems=()=>{ // v68: isolate each builder (init-order bug class)
   window.__lpQolInitErrors=window.__lpQolInitErrors||[];

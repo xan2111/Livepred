@@ -1275,8 +1275,13 @@
     document.addEventListener("visibilitychange", function () {
       if (!document.hidden) { schedule(false); render(); }
     });
-    setInterval(function () { schedule(false); }, 3600 * 1000);
-    setInterval(function () { render(false); }, 30000);
+    if (window.LP_CORE) {
+      window.LP_CORE.scheduler.register("learning-audit",0,function(){schedule(true);},{manual:true,heavy:true});
+      window.LP_CORE.scheduler.register("learning-render",30000,function(){render(false);},{heavy:true,priority:6});
+    } else {
+      setInterval(function () { schedule(false); }, 3600 * 1000);
+      setInterval(function () { render(false); }, 30000);
+    }
     setTimeout(function () { render(true); }, 2500);
   }
   var api = {

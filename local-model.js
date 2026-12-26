@@ -817,8 +817,9 @@
       }
     } catch (e) { /* shadow module must never break the app */ }
   }
-  if (typeof document !== "undefined" && typeof setInterval !== "undefined") {
-    setInterval(tick, 5000);
+  if (typeof document !== "undefined") {
+    if (window.LP_CORE) window.LP_CORE.scheduler.register("local-model",5000,tick,{heavy:true,priority:4});
+    else if (typeof setInterval !== "undefined") setInterval(tick, 5000);
     setTimeout(tick, 1500);
   }
 

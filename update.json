@@ -1,19 +1,19 @@
 {
   "app": "Livepred",
   "package": "app.livepred",
-  "versionName": "6.2.3",
-  "versionCode": 58,
-  "webCache": "20261226c",
+  "versionName": "6.3.0",
+  "versionCode": 59,
+  "webCache": "20261226d",
   "apkUrl": "https://livepred.gokublueslayerio.workers.dev/livepred-android-debug.apk",
-  "sha256": "0763beaa148dd2083f5e3a1f463ded7ffe90ef3da4edfd88636a5016935f8068",
-  "sizeBytes": 4694804,
+  "sha256": "756cd8794c83e1cd6984520bfc5251f9a5b05eee84ab72915517200808ddbcf4",
+  "sizeBytes": 4676370,
   "minAndroidSdk": 23,
   "mandatory": false,
-  "publishedAt": "2026-12-26T10:20:09Z",
+  "publishedAt": "2026-12-26T10:58:20Z",
   "changelog": [
-    "v6.2.3 graph drag fix: content pans inside fixed plot frame (clipped blit + fixed axis labels, re-anchor no blank strip), touch-action none + pointer capture + no page scroll steal, chart-drag-frame self-check",
-    "Install over v6.2.2, do not uninstall"
+    "v6.3 integration merge: one scheduler/event bus, DNA one scan/cache + constructed Builder shadow A/B, forecast/signal/proof unified, manual heavy (SELF-CHECK Run), inactive views no-render, staged boot core-first, Fit toolbar observable all layouts, graph axis/labels/Knowledge fixes",
+    "Install over v6.2.3, do not uninstall"
   ],
-  "web": "v103",
-  "cache": "20261226c"
+  "web": "v104",
+  "cache": "20261226d"
 }

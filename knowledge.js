@@ -522,7 +522,7 @@
     lateWindowGate,entryConfirm,exitScore,lodPlan,aggregate,tickTierPlan,windowSnapshot,
     nextStrike,gradeNextStrike,nextStrikeStats,level2Summary,gradeLevel2,
     feePerContractC,simGuard,averagingGuard,gradeGuard,guardStats,
-    MODULE_LABELS,version:"6.2.3"};
+    MODULE_LABELS,version:"6.3.0"};
   if(typeof module!=="undefined"&&module.exports)module.exports=api;
   root.LP_KNOW=api;
   // ---- browser UI (cheap tiles, 2s cadence, collapsed summary) ----
@@ -552,10 +552,15 @@
       if(!st||!st.candles||st.candles.length<3){
         body.innerHTML='<div class="empty">Waiting for candles — anatomy, phase, chaos, structure and Flip Risk grade in shadow.</div>';
         if(chip)chip.textContent="shadow";return;}
-      const seq=strengthSeq(st.candles),ch=chaos(st.candles,st.sigmaBps),
-        stru=structure(st.candles);
-      const forming=st.forming?anatomy(st.forming,st.candles[st.candles.length-1],seq.dir):seq.last;
-      const fr=flipRisk({anatomy:forming,flowDir:st.flowDir,phase:seq.phase,
+      // v6.3 one candle pass feeds anatomy/phase/chaos/structure/Flip.
+      const pass=root.LP_CORE?root.LP_CORE.candlePass(st.candles,
+        {forming:st.forming,sigmaBps:st.sigmaBps,flowDir:st.flowDir,
+         elapsedFrac:st.elapsedFrac,knowledge:api}):null;
+      const seq=pass&&pass.ok?pass.seq:strengthSeq(st.candles);
+      const ch=pass&&pass.ok?pass.chaos:chaos(st.candles,st.sigmaBps);
+      const stru=pass&&pass.ok?pass.structure:structure(st.candles);
+      const forming=pass&&pass.ok?pass.forming:(st.forming?anatomy(st.forming,st.candles[st.candles.length-1],seq.dir):seq.last);
+      const fr=pass&&pass.ok?pass.flipRisk:flipRisk({anatomy:forming,flowDir:st.flowDir,phase:seq.phase,
         chaos:ch.score,elapsedFrac:st.elapsedFrac});
       const path=candlePathSummary(st.buildStrip);
       const stats=api.shadowStats(),c=cfg();
@@ -593,10 +598,12 @@
         api.setCfg(b.dataset.knowCfg,!cfg()[b.dataset.knowCfg]);lastRender=0;render();});
       if(chip)chip.textContent=seq.phase+" · flip "+(fr.risk==null?"—":fr.risk+"%");
       if(sub)sub.textContent="Anatomy · phase · chaos · structure · Flip Risk — shadow";
-      root.__lpKnowLive={seq,chaos:ch,structure:stru,flipRisk:fr,forming,at:now};
+      root.__lpKnowLive={seq,chaos:ch,structure:stru,flipRisk:fr,forming,at:now,pass:pass?{ok:pass.ok,candles:pass.candles,passes:pass.passes}:null};
     }
     api.render=render;
-    setInterval(render,2000);
+    // v6.3: no private interval — unified scheduler owns cadence.
+    if(root.LP_CORE)root.LP_CORE.scheduler.register("knowledge",2000,render,{priority:3});
+    else setInterval(render,2000);
     if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",render);
     else render();
   }

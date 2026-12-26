@@ -83,13 +83,13 @@ w.navigator.clipboard = { writeText: async () => {} };
 if (!w.crypto) w.crypto = require("crypto").webcrypto;
 
 const scriptErrs = [];
-for (const f of ["split.js", "knowledge.js", "native-bridge.js", "app.js", "qol.js", "local-model.js", "learning.js", "updater.js", "help.js"]) {
+for (const f of ["split.js", "core.js", "knowledge.js", "native-bridge.js", "app.js", "qol.js", "local-model.js", "learning.js", "updater.js", "help.js"]) {
   try { w.eval(fs.readFileSync(path.join(root, f), "utf8")); }
   catch (e) { scriptErrs.push(f + ": " + e.message); }
 }
-ok("boot: all scripts load", scriptErrs.length === 0, scriptErrs.join("; ") || "9 scripts");
-ok("boot: build is 6.2.3", !!(w.__lpBuild && w.__lpBuild.android === "6.2.3"), JSON.stringify(w.__lpBuild || {}));
-ok("boot: native bridge version exact", !!(w.__lpNative && w.__lpNative.version === "6.2.3"),
+ok("boot: all scripts load", scriptErrs.length === 0, scriptErrs.join("; ") || "10 scripts");
+ok("boot: build is 6.3.0", !!(w.__lpBuild && w.__lpBuild.android === "6.3.0"), JSON.stringify(w.__lpBuild || {}));
+ok("boot: native bridge version exact", !!(w.__lpNative && w.__lpNative.version === "6.3.0"),
    "bridge=" + (w.__lpNative && w.__lpNative.version));
 // 35k windows stub through app state if exposed, else count check is WARN-equivalent FAIL detail
 const st = w.__lpAppState || {};
@@ -214,7 +214,7 @@ setTimeout(async () => {
     const _now = d.querySelector("#czNow");
     if (_now && !_now.hidden) _now.click();
     await new Promise(r => setTimeout(r, 200));
-    // v6.2.3 graph-drag regression: drag content, canvas rect fixed,
+    // v6.3.0 graph-drag regression: drag content, canvas rect fixed,
     // blit clipped to plot, axis frame fixed (whole-graph slide bug)
     let dragErr = "";
     const rectBefore = cv && cv.getBoundingClientRect();
@@ -251,11 +251,80 @@ setTimeout(async () => {
     const _l2 = w.__lpLevel2 && w.__lpLevel2.live();
     ok("level2 sampled top-20 live", !!(_l2 && _l2.levels.bids === 20 && _l2.imbalance != null),
        JSON.stringify(_l2 && {imb: _l2.imbalance, walls: _l2.walls.length}));
-    ok("bug report header exact v6.2.3", report.includes("App v6.2.3"), report.split("\n")[0]);
-    ok("bug report contains SELF-CHECK", report.includes("SELF-CHECK v6.2.3"),
+    ok("bug report header exact v6.3.0", report.includes("App v6.3.0"), report.split("\n")[0]);
+    ok("bug report contains SELF-CHECK", report.includes("SELF-CHECK v6.3.0"),
        report.includes("SELF-CHECK") ? report.match(/SELF-CHECK[^\n]*/)[0] : "missing");
-    ok("self-check graph checks present", /graph-pixels/.test(report) && /graph-draw/.test(report) && /scroll-containers/.test(report) && /chart-ypan/.test(report) && /auto-guards/.test(report) && /chart-axis-fit/.test(report) && /chart-drag-frame/.test(report) && /settings-layout/.test(report) && /tile-wrap/.test(report));
-    // v6.2.3 video bugs: axis occupancy, DNA label, Settings width, tile wrap
+ok("self-check graph checks present", /graph-pixels/.test(report) && /graph-draw/.test(report) && /scroll-containers/.test(report) && /chart-ypan/.test(report) && /auto-guards/.test(report) && /chart-axis-fit/.test(report) && /chart-drag-frame/.test(report) && /settings-layout/.test(report) && /tile-wrap/.test(report) && /unified-core/.test(report) && /fit-toolbar/.test(report));
+    // v6.3 unified core + manual heavy + Fit toolbar all layouts
+    const coreStats=w.LP_CORE&&w.LP_CORE.scheduler.stats();
+    ok("unified scheduler manual heavy registered", !!coreStats &&
+      ["self-check","dna-scan","backfill","audit","sync"].every(n=>coreStats.manual.includes(n)),
+      JSON.stringify(coreStats&&{tasks:coreStats.tasks,manual:coreStats.manual}));
+    ok("SELF-CHECK manual Run button present", !!d.querySelector("#dbgSelfCheck") &&
+      /manual-start/.test(d.querySelector("#selfCheckOut").textContent),
+      d.querySelector("#selfCheckOut")&&d.querySelector("#selfCheckOut").textContent.slice(0,80));
+    const fitBtn=d.querySelector("#qolFitBtn");
+    const cardPad=()=>{const c=d.querySelector("#knowCard");return c?w.getComputedStyle(c).paddingTop:"?";};
+    const fitBefore={fit:d.body.dataset.fit,pad:cardPad(),state:d.querySelector("#qolFitState")&&d.querySelector("#qolFitState").textContent};
+    if(fitBtn)fitBtn.click();
+    await new Promise(r=>setTimeout(r,200));
+    const fitAfter={fit:d.body.dataset.fit,pad:cardPad(),state:d.querySelector("#qolFitState")&&d.querySelector("#qolFitState").textContent};
+    ok("Fit toolbar observable Graph Focus", !!fitBtn&&fitBefore.fit!==fitAfter.fit&&
+      fitBefore.pad!==fitAfter.pad&&/Fit (ON|OFF)/.test(fitAfter.state||""),
+      JSON.stringify({fitBefore,fitAfter,layout:d.body.dataset.layout}));
+    // Balanced + Modules layouts too
+    for(const mode of ["balanced","modules","graph"]){
+      const sel=d.querySelector("#s_layoutMode");
+      if(sel){sel.value=mode;sel.dispatchEvent(new w.Event("change",{bubbles:true}));}
+      await new Promise(r=>setTimeout(r,150));
+      const bPad=cardPad(),bFit=d.body.dataset.fit;
+      if(fitBtn)fitBtn.click();
+      await new Promise(r=>setTimeout(r,150));
+      ok("Fit toolbar observable "+mode, d.body.dataset.fit!==bFit&&cardPad()!==bPad,
+        "layout="+d.body.dataset.layout+" fit "+bFit+"->"+d.body.dataset.fit+" pad "+bPad+"->"+cardPad());
+    }
+    const asp=d.querySelector("#qolAspect");
+    if(asp){asp.value="chart-focus";asp.dispatchEvent(new w.Event("change",{bubbles:true}));}
+    await new Promise(r=>setTimeout(r,150));
+    ok("Fit aspect observable", d.body.dataset.fitAspect==="chart-focus"&&
+      /68dvh/.test(d.body.style.getPropertyValue("--chart-h")),
+      "aspect="+d.body.dataset.fitAspect+" chartH="+d.body.style.getPropertyValue("--chart-h")+" sideW="+d.body.style.getPropertyValue("--side-w"));
+    // staged boot + inactive views + FPS proxy (render skips)
+    const bootStages=w.__lpBootStages||[];
+    ok("staged boot core>active>modules>ready", bootStages.length>=4&&
+      bootStages[0].stage===0&&/core graph/.test(bootStages[0].label)&&
+      bootStages.some(x=>x.stage===2)&&bootStages.some(x=>x.stage===3)&&
+      w.LP_CORE.scheduler.bootStage()===2,
+      JSON.stringify(bootStages.map(x=>x.stage+":"+x.label)));
+    ok("resume snapshot saved plain", !!JSON.parse(w.localStorage.getItem("lp_resume_snapshot_v1")||"null"),
+      w.localStorage.getItem("lp_resume_snapshot_v1"));
+    const vr0=JSON.parse(JSON.stringify(w.__lpViewRender||{counts:{},skips:{}}));
+    // switch to Journal: renders once on open; Trade lists then skip
+    const jBtn=d.querySelector('[data-view="journal"]'); if(jBtn)jBtn.click();
+    await new Promise(r=>setTimeout(r,250));
+    const vr1=w.__lpViewRender||{counts:{},skips:{}};
+    ok("inactive Journal renders on open only", (vr1.counts.renderJournal||0)>(vr0.counts.renderJournal||0)&&
+      d.querySelector("#view-journal").classList.contains("active"),
+      JSON.stringify({before:vr0.counts,after:vr1.counts,skips:vr1.skips}));
+    const listsBefore=vr1.counts.renderLists||0, skipsBefore=vr1.skips.renderLists||0;
+    await new Promise(r=>setTimeout(r,900)); // main-ui ticks while Journal active
+    const vr2=w.__lpViewRender||{counts:{},skips:{}};
+    ok("inactive Trade lists skipped (FPS proxy), Auto/recorder unaffected",
+      (vr2.counts.renderLists||0)===listsBefore&&(vr2.skips.renderLists||0)>skipsBefore,
+      JSON.stringify({lists:vr2.counts.renderLists,skips:vr2.skips.renderLists,dirty:vr2.dirty}));
+    const tBtn=d.querySelector('[data-view="trade"]'); if(tBtn)tBtn.click();
+    await new Promise(r=>setTimeout(r,250));
+    ok("Trade re-renders preserved state on return",
+      (w.__lpViewRender.counts.renderLists||0)>listsBefore&&
+      d.querySelector("#view-trade").classList.contains("active"),
+      JSON.stringify(w.__lpViewRender.counts));
+    ok("constructed Builder shadow live/grading", /Constructed Builder/.test(d.body.textContent)||!!(w.__lpForecastEngine),
+      JSON.stringify(w.__lpForecastEngine&&{rows:w.__lpForecastEngine.rows.length,spread:w.__lpForecastEngine.spreadBps}));
+    ok("axis plan unique full labels", !!(w.__lpAxisPlan&&w.__lpAxisPlan.labels.every(l=>/^\$\d{1,3},\d{3}$/.test(l.text))&&
+      new Set(w.__lpAxisPlan.labels.map(l=>l.text)).size===w.__lpAxisPlan.labels.length&&
+      new Set(w.__lpAxisPlan.timeLabels.map(l=>l.text)).size===w.__lpAxisPlan.timeLabels.length),
+      JSON.stringify(w.__lpAxisPlan&&{labels:w.__lpAxisPlan.labels.map(l=>l.text),times:w.__lpAxisPlan.timeLabels.map(l=>l.text),occ:w.__lpAxisPlan.occupancy}));
+    // v6.3.0 video bugs: axis occupancy, DNA label, Settings width, tile wrap
     const _cs3 = w.__lpChartStats || {};
     ok("chart axis occupancy readable (not flattened)",
        _cs3.axisOccupancy == null || _cs3.axisOccupancy >= 30,

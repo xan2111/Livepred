@@ -9,10 +9,14 @@
 <link rel="icon" href="icon-192.png" type="image/png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="styles.css?v=20261226c">
-<link rel="stylesheet" href="qol.css?v=20261226c">
+<link rel="stylesheet" href="styles.css?v=20261226d">
+<link rel="stylesheet" href="qol.css?v=20261226d">
 </head>
 <body>
+<div id="lpBootProgress" role="status" aria-live="polite" style="position:fixed;left:12px;right:12px;top:calc(env(safe-area-inset-top,0px) + 8px);z-index:10000;background:rgba(10,14,20,.94);color:#fff;border:1px solid #e11d48;border-radius:12px;padding:10px 12px;font:600 13px system-ui">
+  <div id="lpBootProgressText">Loading Livepred — core graph, price, Auto, recorder first…</div>
+  <div style="height:6px;background:#263242;border-radius:99px;margin-top:7px;overflow:hidden"><div id="lpBootProgressBar" style="height:100%;width:12%;background:#e11d48;border-radius:99px;transition:width .25s"></div></div>
+</div>
 <div id="shell">
   <!-- GLOBAL HEADER -->
   <header class="topbar">
@@ -759,7 +763,9 @@
         <span class="chip" id="dbgChip">checking</span>
       </div>
       <div id="dbgBox"><div class="empty">Checking feeds…</div></div>
+      <pre id="selfCheckOut" class="tiny" style="white-space:pre-wrap;margin-top:8px">SELF-CHECK is manual-start in v6.3 — tap Run SELF-CHECK. It does not constantly check.</pre>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:10px">
+        <button class="btn2" id="dbgSelfCheck" type="button">Run SELF-CHECK</button>
         <button class="btn2" id="dbgRetry" type="button">Retry candles + feeds</button>
         <button class="btn2" id="dbgExport" type="button">Export bug report</button>
         <button class="btn2" id="dbgCopy" type="button">Copy bug report</button>
@@ -947,16 +953,17 @@
 
 <div id="toast"></div>
 
-<script src="split.js?v=20261226c"></script>
-<script src="knowledge.js?v=20261226c"></script>
-<script src="native-bridge.js?v=20261226c"></script>
-<script src="local-model-data.js?v=20261226c"></script>
-<script src="app.js?v=20261226c"></script>
-<script src="qol.js?v=20261226c"></script>
-<script src="local-model.js?v=20261226c"></script>
-<script src="learning.js?v=20261226c"></script>
-<script src="updater.js?v=20261226c"></script>
-<script src="help.js?v=20261226c"></script>
+<script src="split.js?v=20261226d"></script>
+<script src="core.js?v=20261226d"></script>
+<script src="knowledge.js?v=20261226d"></script>
+<script src="native-bridge.js?v=20261226d"></script>
+<script src="local-model-data.js?v=20261226d"></script>
+<script src="app.js?v=20261226d"></script>
+<script src="qol.js?v=20261226d"></script>
+<script src="local-model.js?v=20261226d"></script>
+<script src="learning.js?v=20261226d"></script>
+<script src="updater.js?v=20261226d"></script>
+<script src="help.js?v=20261226d"></script>
 <script>
 /* Modules panel show/hide (tablet and up) */
 (function () {
