@@ -88,8 +88,8 @@ for (const f of ["split.js", "core.js", "knowledge.js", "native-bridge.js", "app
   catch (e) { scriptErrs.push(f + ": " + e.message); }
 }
 ok("boot: all scripts load", scriptErrs.length === 0, scriptErrs.join("; ") || "10 scripts");
-ok("boot: build is 6.3.1", !!(w.__lpBuild && w.__lpBuild.android === "6.3.1"), JSON.stringify(w.__lpBuild || {}));
-ok("boot: native bridge version exact", !!(w.__lpNative && w.__lpNative.version === "6.3.1"),
+ok("boot: build is 6.3.2", !!(w.__lpBuild && w.__lpBuild.android === "6.3.2"), JSON.stringify(w.__lpBuild || {}));
+ok("boot: native bridge version exact", !!(w.__lpNative && w.__lpNative.version === "6.3.2"),
    "bridge=" + (w.__lpNative && w.__lpNative.version));
 // 35k windows stub through app state if exposed, else count check is WARN-equivalent FAIL detail
 const st = w.__lpAppState || {};
@@ -214,7 +214,7 @@ setTimeout(async () => {
     const _now = d.querySelector("#czNow");
     if (_now && !_now.hidden) _now.click();
     await new Promise(r => setTimeout(r, 200));
-    // v6.3.1 graph-drag regression: drag content, canvas rect fixed,
+    // v6.3.2 graph-drag regression: drag content, canvas rect fixed,
     // blit clipped to plot, axis frame fixed (whole-graph slide bug)
     let dragErr = "";
     const rectBefore = cv && cv.getBoundingClientRect();
@@ -251,10 +251,10 @@ setTimeout(async () => {
     const _l2 = w.__lpLevel2 && w.__lpLevel2.live();
     ok("level2 sampled top-20 live", !!(_l2 && _l2.levels.bids === 20 && _l2.imbalance != null),
        JSON.stringify(_l2 && {imb: _l2.imbalance, walls: _l2.walls.length}));
-    ok("bug report header exact v6.3.1", report.includes("App v6.3.1"), report.split("\n")[0]);
-    ok("bug report contains SELF-CHECK", report.includes("SELF-CHECK v6.3.1"),
+    ok("bug report header exact v6.3.2", report.includes("App v6.3.2"), report.split("\n")[0]);
+    ok("bug report contains SELF-CHECK", report.includes("SELF-CHECK v6.3.2"),
        report.includes("SELF-CHECK") ? report.match(/SELF-CHECK[^\n]*/)[0] : "missing");
-ok("self-check graph checks present", /split-layout/.test(report) && /graph-pixels/.test(report) && /graph-draw/.test(report) && /scroll-containers/.test(report) && /chart-ypan/.test(report) && /auto-guards/.test(report) && /chart-axis-fit/.test(report) && /chart-drag-frame/.test(report) && /settings-layout/.test(report) && /tile-wrap/.test(report) && /unified-core/.test(report) && /fit-toolbar/.test(report));
+ok("self-check graph checks present", /split-layout/.test(report) && /graph-pixels/.test(report) && /graph-draw/.test(report) && /scroll-containers/.test(report) && /chart-ypan/.test(report) && /auto-guards/.test(report) && /chart-axis-fit/.test(report) && /chart-drag-frame/.test(report) && /settings-layout/.test(report) && /tile-wrap/.test(report) && /unified-core/.test(report) && /fit-toolbar/.test(report) && /oracle-read/.test(report));
     // v6.3 unified core + manual heavy + Fit toolbar all layouts
     const coreStats=w.LP_CORE&&w.LP_CORE.scheduler.stats();
     ok("unified scheduler manual heavy registered", !!coreStats &&
@@ -307,7 +307,7 @@ ok("self-check graph checks present", /split-layout/.test(report) && /graph-pixe
       d.querySelector("#view-journal").classList.contains("active"),
       JSON.stringify({before:vr0.counts,after:vr1.counts,skips:vr1.skips}));
     const listsBefore=vr1.counts.renderLists||0, skipsBefore=vr1.skips.renderLists||0;
-    await new Promise(r=>setTimeout(r,900)); // main-ui ticks while Journal active
+    await new Promise(r=>setTimeout(r,1700)); // main-ui ticks (lists cadence 1s) while Journal active
     const vr2=w.__lpViewRender||{counts:{},skips:{}};
     ok("inactive Trade lists skipped (FPS proxy), Auto/recorder unaffected",
       (vr2.counts.renderLists||0)===listsBefore&&(vr2.skips.renderLists||0)>skipsBefore,
@@ -324,7 +324,7 @@ ok("self-check graph checks present", /split-layout/.test(report) && /graph-pixe
       new Set(w.__lpAxisPlan.labels.map(l=>l.text)).size===w.__lpAxisPlan.labels.length&&
       new Set(w.__lpAxisPlan.timeLabels.map(l=>l.text)).size===w.__lpAxisPlan.timeLabels.length),
       JSON.stringify(w.__lpAxisPlan&&{labels:w.__lpAxisPlan.labels.map(l=>l.text),times:w.__lpAxisPlan.timeLabels.map(l=>l.text),occ:w.__lpAxisPlan.occupancy}));
-    // v6.3.1 video bugs: axis occupancy, DNA label, Settings width, tile wrap
+    // v6.3.2 video bugs: axis occupancy, DNA label, Settings width, tile wrap
     const _cs3 = w.__lpChartStats || {};
     ok("chart axis occupancy readable (not flattened)",
        _cs3.axisOccupancy == null || _cs3.axisOccupancy >= 30,
@@ -344,7 +344,17 @@ ok("self-check graph checks present", /split-layout/.test(report) && /graph-pixe
        "whiteSpace=" + (_tb && w.getComputedStyle(_tb).whiteSpace));
     ok("Now-live return button labelled", /Now/.test(d.querySelector("#czNow").textContent),
        d.querySelector("#czNow").textContent);
-    // v6.3.1 split-screen: half tablet 640x800 then back to full
+    // v6.3.2 Oracle Read card (mockup): pattern/confirmation/invalidation/distance/lean
+    const _ore=d.querySelector("#oracleRead");
+    ok("Oracle Read card rendered mockup rows", !!_ore &&
+       /ORACLE READ/.test(_ore.textContent) && /CONFIRMATION/.test(_ore.textContent) &&
+       /INVALIDATION/.test(_ore.textContent) && /DISTANCE/.test(_ore.textContent) &&
+       /LEAN/.test(_ore.textContent) && /(WAIT|UP lean|DOWN lean)/.test(_ore.textContent) &&
+       /never trades/.test(_ore.textContent),
+       _ore?_ore.textContent.replace(/\s+/g," ").slice(0,220):"missing #oracleRead");
+    ok("Oracle Read state plain display-only", !!(w.__lpOracleRead&&w.__lpOracleRead.title&&
+       /the line/.test(w.__lpOracleRead.distance)), JSON.stringify(w.__lpOracleRead));
+    // v6.3.2 split-screen: half tablet 640x800 then back to full
     Object.defineProperty(w,"innerWidth",{value:640,configurable:true});
     RECTS.chart=[10,150,600,304]; RECTS.sidePanel=[10,700,600,600];
     w.dispatchEvent(new w.Event("resize"));

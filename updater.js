@@ -605,6 +605,7 @@
     }
     var tries = 0;
     var iv = setInterval(function () {
+      if (document.hidden) return; // v6.3.2 perf: no poll while hidden
       tries++;
       try { if (buildUI() || tries > 40) clearInterval(iv); }
       catch (e) {

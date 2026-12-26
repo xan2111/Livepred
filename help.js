@@ -154,6 +154,7 @@
         "(or copy the prompt below). Answer appears here when it writes dev-link/response.md.");
       var tries = 0;
       var iv = setInterval(function () {
+        if (document.hidden) return; // v6.3.2 perf: no poll while hidden
         tries++;
         upd.devPollResponse().then(function (r) {
           if (r && r.response) {

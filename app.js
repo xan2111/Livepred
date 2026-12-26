@@ -1,6 +1,6 @@
 (() => {
 "use strict";
-const LP_BUILD = {web: "v105", cache: "20261226e", android: "6.3.1", versionCode: 60, split: (window.LP_SPLIT && window.LP_SPLIT.runtime) || "web-lite"};
+const LP_BUILD = {web: "v106", cache: "20261226f", android: "6.3.2", versionCode: 61, split: (window.LP_SPLIT && window.LP_SPLIT.runtime) || "web-lite"};
 // v74 boot log: every init step timestamped; watchdog banner if boot stalls.
 window.__lpBootLog = [];
 window.__lpBoot = function (step, err) {
@@ -5808,6 +5808,61 @@ function lpOracleAgreement(side, signals) {
   }
   return {agree, of};
 }
+
+// v6.3.2 Oracle Read: plain presentation of existing Knowledge pattern +
+// Oracle verdict. No new predictive compute, no trade influence. Levels are
+// actual forming-candle high/low and actual zone supply/demand only.
+function lpOracleRead(o) {
+  o = o || {};
+  const money = v => v == null || !isFinite(v) ? "—" :
+    "$" + Math.round(v).toLocaleString("en-US");
+  const names = {"shooting-star":"Shooting star rejection",
+    "inverted-hammer":"Inverted hammer","hammer":"Hammer bounce",
+    "hanging-man":"Hanging man","bearish-engulfing":"Bearish engulfing",
+    "bullish-engulfing":"Bullish engulfing","tweezer-top":"Tweezer top rejection",
+    "tweezer-bottom":"Tweezer bottom bounce","gravestone-doji":"Gravestone doji",
+    "dragonfly-doji":"Dragonfly doji","spinning-top":"Spinning top — no winner yet",
+    "doji":"Doji — indecision","long-green":"Long green body","long-red":"Long red body",
+    "green":"Green body","red":"Red body","short-green":"Short green body",
+    "short-red":"Short red body","flat":"Flat candle"};
+  const pat = o.pattern || "flat";
+  const dir = o.patternDir > 0 ? 1 : o.patternDir < 0 ? -1 : 0;
+  const left = o.leftSec == null ? null : Math.max(0, Math.round(o.leftSec));
+  const leftTxt = left == null ? "time left unknown" :
+    left >= 60 ? Math.ceil(left / 60) + " min left" : left + "s left";
+  const dist = (o.price > 0 && o.strike > 0) ? o.price - o.strike : null;
+  const distance = dist == null ? "Distance unknown — no live price/strike" :
+    Math.abs(dist) < 1 ? "Right on the line (" + money(o.strike) + ")" :
+    money(Math.abs(dist)) + (dist > 0 ? " above the line" : " under the line") +
+    " (" + money(o.strike) + ")";
+  let confirmation, invalidation;
+  if (dir < 0) {
+    confirmation = o.low > 0 ? "Close under " + money(o.low) + " backs it up" :
+      "A lower close backs it up";
+    invalidation = o.high > 0 ? "A new high over " + money(o.high) + " kills the read" :
+      "A new high kills the read";
+  } else if (dir > 0) {
+    confirmation = o.high > 0 ? "Close over " + money(o.high) + " backs it up" :
+      "A higher close backs it up";
+    invalidation = o.low > 0 ? "A new low under " + money(o.low) + " kills the read" :
+      "A new low kills the read";
+  } else {
+    confirmation = (o.supply > 0 && o.demand > 0) ?
+      "Close over " + money(o.supply) + " or under " + money(o.demand) + " picks a side" :
+      "Wait for a body close that picks a side";
+    invalidation = "Staying mid-range keeps it a no-read";
+  }
+  const verdict = o.verdict || "WAIT";
+  const side = o.side === "UP" || o.side === "DOWN" ? o.side : null;
+  const lean = verdict === "GO" && side ?
+    side + " lean — grade " + (o.grade || "B") + ", confirmation still matters" :
+    "WAIT — no lean yet" + (dir !== 0 ? ", don't front-run the wick" :
+      ", no clean pattern yet");
+  return {title: names[pat] || pat.replace(/-/g, " "),
+    sub: "at " + money(o.price) + " · " + leftTxt +
+      " · Knowledge + Oracle, display only",
+    confirmation, invalidation, distance, lean, verdict, side, dir};
+}
 /* lp-oracle-pure:end */
 // v86: gather the 11 real signals. Every source guarded; missing =
 // neutral, never invented. Display/shadow only.
@@ -5928,7 +5983,30 @@ function renderOracle(m, now) {
     '<div class="crew-card ' + (cls || "") + '"><div class="crew-ico">' + LP_CREW_ICONS[icon] +
     '</div><div><b>' + name + '</b><small>' + role + '</small><p>' + txt + '</p></div></div>';
   const bp = pressure.buyPct == null ? 50 : pressure.buyPct;
-  lpSetHtml(body,
+  // v6.3.2 Oracle Read card (mockup): existing Knowledge forming pattern +
+  // Oracle verdict, actual candle/zone levels only. Display only.
+  const _know = window.__lpKnowLive || {};
+  const _form = _know.forming || null;
+  const _fc = (S.candles || []).filter(c => c && c[0] >= S.open).slice(-1)[0] || (S.candles || []).slice(-1)[0] || null;
+  const _read = lpOracleRead({pattern: _form ? _form.label : null,
+    patternDir: _form ? _form.dir : 0, price: S.price, strike: S.strike,
+    leftSec: m.left, verdict: g.verdict, grade: g.grade, side,
+    high: _fc ? Math.max(_fc[3] || 0, S.price || 0) : null,
+    low: _fc ? Math.min(_fc[4] || Infinity, S.price || Infinity) : null,
+    supply: zone.supply, demand: zone.demand});
+  window.__lpOracleRead = _read;
+  const _row = (k, v, cls) => '<div class="oread-row ' + cls + '"><small>' + k +
+    '</small><b>' + escapeHtml(v) + '</b></div>';
+  const _readHtml = '<div class="oracle-read" id="oracleRead">' +
+    '<div class="oread-k">LIVEPRED · ORACLE READ</div>' +
+    '<div class="oread-title">' + escapeHtml(_read.title) + '</div>' +
+    '<div class="oread-sub">' + escapeHtml(_read.sub) + '</div>' +
+    _row("CONFIRMATION", _read.confirmation, "conf") +
+    _row("INVALIDATION", _read.invalidation, "inv") +
+    _row("DISTANCE", _read.distance, "dist") +
+    _row("LEAN", _read.lean, "lean") +
+    '<div class="oread-foot">Existing Knowledge + Oracle, one plain read. No new predictive system, never trades.</div></div>';
+  lpSetHtml(body, _readHtml +
     '<div class="oracle-hero ' + (side === "UP" ? "up" : "dn") + '">' +
     '<div class="oracle-grade grade-' + g.grade.toLowerCase() + '">' + g.grade + '</div>' +
     '<div><div class="oracle-verdict">' + g.verdict + (g.verdict === "GO" ? " " + side : "") + '</div>' +
@@ -13023,7 +13101,7 @@ function lpSelfCheck() {
     return v; };
   try {
     add("context", "PASS", "view="+view+" tradeActive="+tradeActive+" scrollY="+scrollY+" viewport="+innerWidth+"x"+innerHeight);
-    add("build", LP_BUILD.android==="6.3.1"?"PASS":"FAIL", "Android "+LP_BUILD.android+" web "+LP_BUILD.web+" cache "+LP_BUILD.cache+" origin "+location.origin);
+    add("build", LP_BUILD.android==="6.3.2"?"PASS":"FAIL", "Android "+LP_BUILD.android+" web "+LP_BUILD.web+" cache "+LP_BUILD.cache+" origin "+location.origin);
     const scripts=[...document.scripts].map(s=>s.src).filter(Boolean);
     add("asset-versions", scripts.every(s=>s.includes(LP_BUILD.cache)||!s.includes("?v="))?"PASS":"FAIL", scripts.map(s=>s.split("/").pop()).join(" "));
     add("service-worker", "PASS", window.Capacitor?"native: SW disabled by design (killServiceWorker)":"web SW ok");
@@ -13076,6 +13154,11 @@ function lpSelfCheck() {
     const know=bugText("#knowBody",160), proof=bugText("#proofCard",160);
     add("Knowledge", /Waiting|error/i.test(know)?"WARN":"PASS", know.slice(0,140));
     add("Proof", /ticking/.test(proof)?"PASS":"WARN", proof.slice(0,140));
+    { const _or = window.__lpOracleRead, _ore = document.querySelector("#oracleRead");
+      add("oracle-read", _or && _ore ? "PASS" : (!tradeActive ? "WARN" : "WARN"),
+        _or ? (_or.title + " · " + _or.distance + " · " + _or.lean +
+          " · card=" + !!_ore + " · display only, no new compute")
+          : "Oracle Read not rendered yet — open Trade/Prediction, wait a tick"); }
     add("Auto-signals", ST.auto?"PASS":"WARN", "auto="+!!ST.auto+" why="+(autoWhy||autoAlwaysStatus||"—")+" entries="+(typeof autoEntries!=="undefined"?autoEntries:"?"));
     add("windows", WH2.rows.length>1000?"PASS":"WARN", WH2.rows.length+" saved windows");
     const errs=(DBG.errors||[]).slice(-3);
@@ -18133,7 +18216,7 @@ document.addEventListener("visibilitychange",()=>{if(document.hidden)lpSaveResum
 window.addEventListener("pagehide",lpSaveResumeSnapshot);
 lpBootStage(0,"core graph, price, Auto, recorder",25);
 syncAutoUI(); try { renderAuto(nowS()); } catch (e) {}
-if ("serviceWorker" in navigator && location.protocol.startsWith("http") && !(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())) navigator.serviceWorker.register("sw.js?v=20261226e").catch(() => {});
+if ("serviceWorker" in navigator && location.protocol.startsWith("http") && !(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())) navigator.serviceWorker.register("sw.js?v=20261226f").catch(() => {});
 if ($("#feedRetryBtn")) $("#feedRetryBtn").onclick = () => {
   toast("Retrying Coinbase + Kalshi feeds…");
   try { connect(); } catch (e) {}

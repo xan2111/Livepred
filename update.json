@@ -1,19 +1,20 @@
 {
   "app": "Livepred",
   "package": "app.livepred",
-  "versionName": "6.3.1",
-  "versionCode": 60,
-  "webCache": "20261226e",
+  "versionName": "6.3.2",
+  "versionCode": 61,
+  "webCache": "20261226f",
   "apkUrl": "https://livepred.gokublueslayerio.workers.dev/livepred-android-debug.apk",
-  "sha256": "ca477e1a216dbb29e551ae02e4f8a1437ce634f780d183cd46323dadfb65dc94",
-  "sizeBytes": 4426514,
+  "sha256": "3dbe7ee32d27e96e7c7acf04fab1a584613da3389e927e9446f8fa3cfa36f723",
+  "sizeBytes": 4680466,
   "minAndroidSdk": 23,
   "mandatory": false,
-  "publishedAt": "2026-12-26T11:47:14Z",
+  "publishedAt": "2026-12-26T13:46:00Z",
   "changelog": [
-    "v6.3.1 split-screen graph fix + code audit critical fixes: 640px single-column, resize observer, no resize loop, SW core shell, leader timers merged",
-    "Install over v6.3.0, do not uninstall"
+    "v6.3.2 Oracle Read card: pattern, confirmation, invalidation, distance, lean \u2014 existing Knowledge+Oracle, display only",
+    "GUI/perf audit fixes: hidden-gated retry polls, web-lite stubs, packaging Stored check",
+    "Install over v6.3.1, do not uninstall"
   ],
-  "web": "v105",
-  "cache": "20261226e"
+  "web": "v106",
+  "cache": "20261226f"
 }

@@ -7,7 +7,7 @@ ok('no synthetic resize loop',()=>{assert(!/dispatchEvent\(new Event\("resize"\)
 ok('canvas meta size guard',()=>{assert(/meta\.w!==w/.test(read('app.js')));});
 ok('split self-check',()=>{assert(/split-layout/.test(read('app.js')));});
 ok('leader/tab timers scheduler',()=>{assert(/leader-lease/.test(read('app.js')));assert(/tab-warn/.test(read('qol.js')));});
-ok('sw core shell + v105',()=>{const s=read('sw.js');assert(/livepred-shell-v105/.test(s)&&/"core\.js"/.test(s));});
-ok('version markers',()=>{assert(/android: "6\.3\.1", versionCode: 60/.test(read('app.js')));assert(/20261226e/.test(read('index.html')));});
+ok('sw core shell + v105',()=>{const s=read('sw.js');assert(/livepred-shell-v106/.test(s)&&/"core\.js"/.test(s));});
+ok('version markers',()=>{assert(/android: "6\.3\.2", versionCode: 61/.test(read('app.js')));assert(/20261226f/.test(read('index.html')));});
 ok('safety untouched markers',()=>{const a=read('app.js');assert(/paper-only bet — never mirrored/.test(a));assert(/mirror\/REAL MONEY must be off/.test(a));});
 console.log('\nTEST-V631 '+n+' PASS');
