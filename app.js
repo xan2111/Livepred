@@ -1,6 +1,6 @@
 (() => {
 "use strict";
-const LP_BUILD = {web: "v101", cache: "20261226a", android: "6.2.1", versionCode: 56, split: (window.LP_SPLIT && window.LP_SPLIT.runtime) || "web-lite"};
+const LP_BUILD = {web: "v102", cache: "20261226b", android: "6.2.2", versionCode: 57, split: (window.LP_SPLIT && window.LP_SPLIT.runtime) || "web-lite"};
 // v74 boot log: every init step timestamped; watchdog banner if boot stalls.
 window.__lpBootLog = [];
 window.__lpBoot = function (step, err) {
@@ -462,8 +462,14 @@ function lpCapAxisSpan(lo, hi, center, maxPct) {
 // drag turns follow off; Now/reset restores follow + yPan 0.
 function lpYAxisWindow(lo, hi, price, yPan, follow) {
   if (!(hi > lo) || !(price > 0)) return [lo, hi, 0, true];
-  const span = hi - lo, maxPan = price * 0.02;
-  let pan = Math.max(-maxPan, Math.min(maxPan, yPan || 0));
+  const span = hi - lo, maxPan = Math.min(price * 0.006, span * 1.25); // v6.2.2: was ±2% — graph could be lost
+  // v6.2.2 Follow-fight fix (user diagnosis): follow shift is
+  // recomputed from the auto-fit axis every frame and must NOT be
+  // persisted into V.yPan — persisting it double-counted against the
+  // smoothed axis each draw, drifting/flattening the graph. Only
+  // manual drag yPan (follow off) persists.
+  const manualPan = Math.max(-maxPan, Math.min(maxPan, yPan || 0));
+  let pan = manualPan;
   let nlo = lo + pan, nhi = hi + pan;
   if (follow) {
     const m = span * 0.12;
@@ -475,7 +481,44 @@ function lpYAxisWindow(lo, hi, price, yPan, follow) {
     if (price > nhi) { const d = price - nhi + span * 0.08; nlo += d; nhi += d; pan += d; }
     else if (price < nlo) { const d = nlo - price + span * 0.08; nlo -= d; nhi -= d; pan -= d; }
   }
-  return [nlo, nhi, pan, price >= nlo && price <= nhi];
+  return [nlo, nhi, follow ? manualPan : pan, price >= nlo && price <= nhi];
+}
+// v6.2.2 axis auto-fit: smoothed axis must not stay huge/offset after
+// pan/zoom/history (video: $49,449 top, price squished at bottom).
+// Snap when target is much narrower or center moved far; shrink fast
+// in history, expand instantly always (never clip a fast move).
+function lpAxisAutoFit(curMin, curMax, tl, th, opts) {
+  if (curMin == null || curMax == null || !(th > tl)) return [tl, th];
+  const curSpan = curMax - curMin, span = th - tl;
+  const centerShift = Math.abs((tl + th) / 2 - (curMin + curMax) / 2);
+  if ((opts && opts.snap) || span < curSpan * 0.55 ||
+      centerShift > curSpan * 0.35) return [tl, th];
+  const k = opts && opts.history ? 0.45 : 0.12;
+  return [tl < curMin ? tl : curMin + (tl - curMin) * k,
+          th > curMax ? th : curMax + (th - curMax) * k];
+}
+// Visible price action should occupy a readable share of plot height.
+// Visual only; yz<1 (user zoomed out) is respected.
+function lpAxisOccupancy(lo, hi, visLo, visHi, yz) {
+  if (!(hi > lo) || !(visHi > visLo) || (yz != null && yz < 1)) return [lo, hi];
+  const maxSpan = (visHi - visLo) * 2.2;
+  if (hi - lo <= maxSpan) return [lo, hi];
+  const c = (visLo + visHi) / 2;
+  return [c - maxSpan / 2, c + maxSpan / 2];
+}
+// History view auto-returns to live after 3 idle minutes so the graph
+// never sits stuck on previous windows (Now button returns instantly).
+function lpHistoryAutoReturn(pan, lastGestureAt, now) {
+  return pan > 30 && lastGestureAt > 0 && now - lastGestureAt > 180;
+}
+function lpDnaCloneLabel(stability, predUp) {
+  const s = stability != null && isFinite(+stability) ? Math.round(+stability) : null;
+  const u = predUp != null && isFinite(+predUp) ? Math.round(+predUp) : null;
+  if (s != null && u != null)
+    return s + "% match \u00b7 clones UP " + u + "% / DOWN " + (100 - u) + "%";
+  if (s != null) return s + "% match \u00b7 clones grading\u2026";
+  if (u != null) return "clones UP " + u + "% / DOWN " + (100 - u) + "%";
+  return "scanning\u2026";
 }
 function lpChartSegments(pts, opts) {
   const gapSec = (opts && opts.gapSec) || 90;
@@ -989,10 +1032,9 @@ function lpClampRemainder(candles, anchor, secondsLeft, sigmaPerSec) {
 // Window-view y-axis: snap when the smoothed axis is far wider than the
 // visible-data target (old extremes must not compress current action).
 function lpFitAxisWindow(curMin, curMax, tl, th, windowView) {
-  if (curMin == null || curMax == null) return [tl, th];
-  if (windowView && (curMax - curMin) > (th - tl) * 2.5) return [tl, th];
-  return [tl < curMin ? tl : curMin + (tl - curMin) * 0.12,
-          th > curMax ? th : curMax + (th - curMax) * 0.12];
+  return lpAxisAutoFit(curMin, curMax, tl, th,
+    windowView === true ? {snap: false} :
+    (windowView && typeof windowView === "object" ? windowView : {}));
 }
 // Forecast candle grade markers (v60): one mark per completed forecast
 // minute. Actual close comes from actualByT[candle.t] when live-grading
@@ -1941,17 +1983,20 @@ function lpDnaBuildStrip(o) {
   const clones = (o.clones || []).filter(c => c && c.dna);
   const out = [];
   for (let i = elapsed; i < 15; i++) {
-    const votes = {}; let wsum = 0, bodyW = 0, dirW = 0;
-    for (const c of clones) {
-      const seg = c.dna[i]; if (!seg) continue;
+    const votes = {}, srcVotes = {}; let wsum = 0, bodyW = 0, dirW = 0;
+    const addVote = (lab, w, src) => { votes[lab] = (votes[lab] || 0) + w;
+      (srcVotes[lab] = srcVotes[lab] || []).push(Object.assign({w}, src)); };
+    clones.forEach((c, ci) => {
+      const seg = c.dna[i]; if (!seg) return;
       const w = Math.max(1, (c.stability || 50) - 35);
-      const lab = lpDnaSegLabel(seg);
-      votes[lab] = (votes[lab] || 0) + w;
+      addVote(lpDnaSegLabel(seg), w, {kind: "clone", rank: ci + 1,
+        stability: c.stability || null, source: c.source || "recorded",
+        close: c.close || null, up: c.up != null ? !!c.up : null});
       wsum += w; bodyW += w * (seg.bodyBps || 0); dirW += w * (seg.dir || 0);
-    }
+    });
     const dyn = o.dynSegs && o.dynSegs[i];
     if (dyn) { const lab = lpDnaSegLabel(dyn);
-      votes[lab] = (votes[lab] || 0) + Math.max(6, wsum * 0.18);
+      addVote(lab, Math.max(6, wsum * 0.18), {kind: "dynamic"});
       wsum += Math.max(6, wsum * 0.18);
       bodyW += Math.max(6, wsum * 0.15) * (dyn.bodyBps || 0); }
     // local model + strike tilt: nudge direction vote, never override clones
@@ -1960,14 +2005,27 @@ function lpDnaBuildStrip(o) {
     if (o.strikeBps != null) tilt += Math.max(-0.15, Math.min(0.15, o.strikeBps / 200));
     if (wsum > 0 && tilt) {
       const lab = tilt > 0 ? "up-small" : "down-small";
-      votes[lab] = (votes[lab] || 0) + Math.abs(tilt) * wsum * 0.25;
+      addVote(lab, Math.abs(tilt) * wsum * 0.25, {kind: "tilt"});
       wsum += Math.abs(tilt) * wsum * 0.25;
     }
     let best = null, bestW = 0;
     for (const lab in votes) if (votes[lab] > bestW) { bestW = votes[lab]; best = lab; }
-    if (!best) { out.push({i, label: "missing", dir: 0, bodyBps: 0, conf: 0, n: 0}); continue; }
+    if (!best) { out.push({i, label: "missing", dir: 0, bodyBps: 0, conf: 0, n: 0, src: null}); continue; }
     const dir = best.startsWith("up") ? 1 : best.startsWith("down") ? -1 : 0;
-    out.push({i, label: best, dir,
+    // v6.2.2 mix-match source: who supplied this segment?
+    const contributors = (srcVotes[best] || []).slice().sort((a, b) => b.w - a.w);
+    const cloneSrcs = contributors.filter(s => s.kind === "clone");
+    const topSrc = contributors[0] || null;
+    const src = !topSrc ? null : cloneSrcs.length > 1
+      ? {kind: "mix", n: cloneSrcs.length, rank: topSrc.rank || null,
+         stability: topSrc.stability || null, source: topSrc.source || null,
+         close: topSrc.close || null, up: topSrc.up}
+      : topSrc;
+    const runner = Object.entries(votes).filter(([l]) => l !== best)
+      .sort((a, b) => b[1] - a[1])[0];
+    out.push({i, label: best, dir, src,
+      runner: runner ? {label: runner[0],
+        pct: wsum ? Math.round(runner[1] / wsum * 100) : 0} : null,
       bodyBps: wsum ? +(bodyW / wsum).toFixed(2) : 0,
       conf: wsum ? Math.round(bestW / wsum * 100) : 0,
       n: clones.length});
@@ -2002,16 +2060,20 @@ function lpDnaBuildVisual(o) {
       cell = {i, kind: g ? "graded" : "actual", dir: a.dir,
         size: sizeOf(a.bodyBps), h: hOf(a.bodyBps), conf: null,
         grade: g ? (g.dirHit ? "✓" : "✗") : null,
+        state: g ? (g.exact ? "matched" : g.dirHit ? "partial" : "miss") : "actual",
+        src: frozen ? frozen.src || null : null,
         exact: g ? !!g.exact : null, label: lpDnaSegLabel(a),
         vsStrikeBps: a.vsStrikeBps};
       if (a.vsStrikeBps != null) cum = a.vsStrikeBps;
     } else if (p && p.label !== "missing") {
       cell = {i, kind: "pred", dir: p.dir, size: sizeOf(p.bodyBps),
-        h: hOf(p.bodyBps), conf: p.conf, grade: null,
+        h: hOf(p.bodyBps), conf: p.conf, grade: null, state: "ghost",
+        src: p.src || null, runner: p.runner || null,
         label: p.label, vsStrikeBps: null};
       cum += p.bodyBps || 0;
     } else cell = {i, kind: "missing", dir: 0, size: "S", h: 22,
-      conf: null, grade: null, label: "missing", vsStrikeBps: null};
+      conf: null, grade: null, state: "missing", src: null,
+      label: "missing", vsStrikeBps: null};
     cell.sparkBps = +cum.toFixed(2);
     cells.push(cell); spark.push(cell.sparkBps);
   }
@@ -5742,7 +5804,7 @@ function lpConfluenceLive(m, now, side, pressure, dynSide) {
       DNA.live.match && DNA.live.match.predUp != null) {
     dnaDir = DNA.live.match.predUp >= 53 ? "UP" :
       DNA.live.match.predUp <= 47 ? "DOWN" : null;
-    dnaTxt = Math.round(DNA.live.match.predUp) + "% UP"; } } catch (e) {}
+    dnaTxt = lpDnaCloneLabel(DNA.live.match.top && DNA.live.match.top[0] ? DNA.live.match.top[0].stability : null, DNA.live.match.predUp); } } catch (e) {}
   add("dna", "Candle DNA", dnaDir, dnaTxt);
   let aiDir = null;
   try { if (typeof AI !== "undefined" && AI.last && AI.last.close === S.close)
@@ -9264,7 +9326,7 @@ function dnaSandboxHtml(live) {
     '<div><b>' + verdict + '</b><div class="tiny">' +
     clone.matched + ' matched · ' + clone.partial + ' partial · ' +
     clone.mismatch + ' mismatch' +
-    (ev && ev.predUp != null ? ' · clones closed UP ' + ev.predUp + '%' : '') +
+    (ev && ev.predUp != null ? ' · clones closed UP ' + ev.predUp + '% / DOWN ' + (100 - ev.predUp) + '%' : '') +
     (ev && ev.endBps != null && S.strike > 0
       ? ' · end ~' + fmt$(S.strike * (1 + ev.endBps / 10000), 0) : '') +
     '</div>' + (sb.scanNote ? '<div class="tiny">' +
@@ -9332,7 +9394,7 @@ function dnaSandboxHtml(live) {
     ' partial · ' + clone.mismatch + ' mismatch · ' + clone.compared +
     ' compared</div>' +
     (ev ? '<div class="dna-clone-stat"><span>Predicted</span><b>' +
-      (ev.predUp != null ? 'UP ' + ev.predUp + '%' : '—') + '</b><small>' +
+      (ev.predUp != null ? 'clones UP ' + ev.predUp + '% / DOWN ' + (100 - ev.predUp) + '%' : '—') + '</b><small>' +
       (ev.endBps != null && S.strike > 0
         ? 'end ~' + fmt$(S.strike * (1 + ev.endBps / 10000), 0) : 'needs templates') +
       '</small></div>' +
@@ -9402,7 +9464,7 @@ function dnaSandboxHtml(live) {
         pct(ev.vsPreserved.stability) + ' / ' + pct(ev.vsDynamic.stability) +
         '</b><small>full 15 segments</small></div>' +
       '<div class="tile"><span>Predicted completion</span><b>' +
-        (ev.predUp != null ? "UP " + ev.predUp + "%" : "—") +
+        (ev.predUp != null ? "clones UP " + ev.predUp + "% / DOWN " + (100 - ev.predUp) + "%" : "—") +
         '</b><small>' + (ev.endBps != null && S.strike > 0
           ? "end ~" + fmt$(S.strike * (1 + ev.endBps / 10000), 0) +
             " · range " + fmt$(S.strike * (1 + (ev.endLoBps || 0) / 10000), 0) +
@@ -9706,24 +9768,48 @@ function lpDnaBuilderHtml(live) {
   const vis = lpDnaBuildVisual({actual: live.actual, strip,
     preds: snap ? snap.preds : {}, elapsed: live.elapsed, strikeBps});
   const bs = lpDnaBuildStats(DNA.buildGraded || []);
+  const srcTag = s => !s ? "" : s.kind === "mix" ? "MIX×" + s.n
+    : s.kind === "clone" ? "C" + (s.rank || "?")
+    : s.kind === "dynamic" ? "DYN" : "TILT";
+  const srcTxt = s => !s ? "no source" : s.kind === "mix"
+    ? "mix-match of " + s.n + " clone templates (best C" + (s.rank || "?") +
+      (s.stability != null ? " " + s.stability + "% match" : "") + ")"
+    : s.kind === "clone" ? "clone template C" + (s.rank || "?") +
+      (s.stability != null ? " · " + s.stability + "% match" : "") +
+      " · " + (s.source === "kalshi-history" ? "kalshi-history" : "recorded") +
+      (s.close ? " · " + new Date(s.close * 1000).toLocaleDateString() : "") +
+      (s.up != null ? " · closed " + (s.up ? "UP" : "DOWN") : "")
+    : s.kind === "dynamic" ? "dynamic forecast segment"
+    : "local/strike tilt";
   const cell = c => {
     const col = c.dir > 0 ? "var(--up)" : c.dir < 0 ? "var(--dn)" : "#ffd166";
     const arrow = c.dir > 0 ? "▲" : c.dir < 0 ? "▼" : "—";
     const alpha = c.kind === "pred"
-      ? (0.25 + 0.65 * Math.min(1, (c.conf || 0) / 100)).toFixed(2) : 1;
-    return '<div class="bld-seg bld-' + c.kind + '" title="seg ' + (c.i + 1) +
-      " " + escapeHtml(c.label) +
+      ? (0.35 + 0.65 * Math.min(1, (c.conf || 0) / 100)).toFixed(2) : 1;
+    const stateLab = c.state === "matched" ? "✓ matched"
+      : c.state === "partial" ? "~ partial (dir right)"
+      : c.state === "miss" ? "✗ miss" : c.kind === "pred" ? "ghost predicted"
+      : c.kind;
+    return '<div class="bld-seg bld-' + c.kind + ' bld-st-' + (c.state || c.kind) +
+      '" title="seg ' + (c.i + 1) + " " + escapeHtml(c.label) + " · " +
+      stateLab + " · source: " + escapeHtml(srcTxt(c.src)) +
       (c.conf != null ? " · " + c.conf + "% conf" : "") +
-      (c.grade ? " · graded " + c.grade : "") + '">' +
+      (c.runner ? " · runner-up " + escapeHtml(c.runner.label) + " " +
+        c.runner.pct + "%" : "") + '">' +
       '<span class="bld-n">' + (c.i + 1) + '</span>' +
       '<span class="bld-barwrap"><span class="bld-bar" style="height:' +
       c.h + '%;color:' + col + ';opacity:' + alpha + '">' + arrow +
       '</span></span>' +
-      '<span class="bld-sz">' + c.size + '</span>' +
+      '<span class="bld-sz">' + c.size + ' ' + arrow + '</span>' +
+      (srcTag(c.src) ? '<span class="bld-src">' + srcTag(c.src) + '</span>' : "") +
       '<span class="bld-conf">' +
-      (c.grade ? '<b class="' + (c.grade === "✓" ? "bld-ok" : "bld-bad") +
-        '">' + c.grade + '</b>'
-        : c.conf != null ? c.conf + "%" : "") + '</span></div>';
+      (c.grade ? '<b class="' + (c.state === "matched" ? "bld-ok" :
+          c.state === "partial" ? "bld-part" : "bld-bad") + '">' +
+          (c.state === "matched" ? "✓" : c.state === "partial" ? "~" : "✗") + '</b>'
+        : c.conf != null ? c.conf + "%" : "") + '</span>' +
+      (c.conf != null ? '<span class="bld-confbar"><i style="width:' +
+        Math.max(0, Math.min(100, c.conf)) + '%"></i></span>' : "") +
+      '</div>';
   };
   const lo = Math.min(0, ...vis.spark), hi = Math.max(0, ...vis.spark),
     rng = Math.max(1, hi - lo);
@@ -9732,8 +9818,8 @@ function lpDnaBuilderHtml(live) {
   ).join(" ");
   const zeroY = (26 - (0 - lo) / rng * 22).toFixed(1);
   return '<div class="bld"><div class="bld-head"><b>DNA Builder</b>' +
-    '<span class="chip">SHADOW</span><span class="tiny">solid = actual · ' +
-    'ghost = predicted · ✓/✗ graded</span>' +
+    '<span class="chip">SHADOW</span><span class="tiny">mix-match: each ghost ' +
+    'segment borrowed from clone templates</span>' +
     '<span class="bld-grade">' + (bs.n
       ? bs.dirPct + "% dir · " + bs.exactPct + "% exact · n=" + bs.n
       : "grading…") + '</span></div>' +
@@ -9743,6 +9829,21 @@ function lpDnaBuilderHtml(live) {
     'aria-label="Predicted path vs strike"><line x1="0" x2="100" y1="' +
     zeroY + '" y2="' + zeroY + '" class="bld-strike"/>' +
     '<polyline points="' + pts + '" class="bld-path"/></svg>' +
+    '<div class="bld-legend tiny">' +
+    '<span><i class="bld-dot bld-dot-actual"></i>solid actual</span>' +
+    '<span><i class="bld-dot bld-dot-ghost"></i>ghost predicted (arrow+size)</span>' +
+    '<span><i class="bld-dot bld-dot-matched"></i>✓ matched</span>' +
+    '<span><i class="bld-dot bld-dot-partial"></i>~ partial</span>' +
+    '<span><i class="bld-dot bld-dot-miss"></i>✗ miss</span>' +
+    '<span>C# = clone template · MIX×n = blended clones · DYN = dynamic · ' +
+    'TILT = local/strike · % + bar = confidence</span></div>' +
+    ((live.match && live.match.top && live.match.top.length)
+      ? '<div class="tiny bld-sources"><b>Source templates:</b> ' +
+        live.match.top.slice(0, 5).map((t, i) => "C" + (i + 1) + " " +
+          t.stability + "% match · " +
+          (t.source === "kalshi-history" ? "history" : "recorded") +
+          (t.close ? " " + new Date(t.close * 1000).toLocaleDateString() : "") +
+          " · closed " + (t.up ? "UP" : "DOWN")).join(" · ") + '</div>' : "") +
     '<div class="tiny">dashed = strike · path = actual then predicted ' +
     'segment sizes · Builder constructs shapes; Matcher finds past ' +
     'windows like this; Stability = actual vs preserved forecast</div></div>';
@@ -9820,7 +9921,7 @@ function renderDna(now) {
       (m.sources ? " · " + m.sources.recorded + " recorded · " +
         m.sources.hist + " kalshi-history" : "") +
       (m.thin ? " · thin data" : "")) +
-    tile("Predicted completion", m.predUp != null ? "UP " + m.predUp + "%" : "—",
+    tile("Predicted completion (clones)", m.predUp != null ? "UP " + m.predUp + "% / DOWN " + (100 - m.predUp) + "%" : "—",
       live.predEnd ? "end ~" + fmt$(live.predEnd, 0) + " · range " +
         fmt$(S.strike * (1 + (m.endLoBps || 0) / 10000), 0) + "–" +
         fmt$(S.strike * (1 + (m.endHiBps || 0) / 10000), 0) +
@@ -11002,10 +11103,10 @@ function autoTrade(m, now) {
       regime: LP_KNOW.regimeOf((S.candles || []).slice(-15).map(c => c[2])),
       cushionBps, sigmaBpsPerMin: S.sigma ? S.sigma * 10000 * Math.sqrt(60) : null});
     const winEntries = A.pos.filter(q => q.auto && q.close === S.close &&
-      q.status !== "void").map(q => ({side: q.side, ask: q.c,
+      q.status !== "void").map(q => ({side: q.side, ask: q.c, t: q.t,
         cushionBps: q.btc != null && S.strike > 0
           ? (q.btc / S.strike - 1) * 10000 : null}));
-    const avgG = LP_KNOW.averagingGuard({side, entries: winEntries, ask,
+    const avgG = LP_KNOW.averagingGuard({side, entries: winEntries, ask, now,
       cushionBps, edgeC, phase: kseq.phase, strengthSum: kseq.sum,
       strengthDir: kseq.dir,
       structure: knowLive.structure ? knowLive.structure.label : null,
@@ -11450,7 +11551,7 @@ function renderBoard(now) {
     const adj = lpDnaPatternAdjust(dnaSt.predUp, R.pUp * 100, R.active);
     html += '<div class="tiny" style="margin-top:6px"><b>DNA context:</b> ' +
       (dnaSt.predUp == null ? "DNA collecting"
-        : "DNA " + Math.round(dnaSt.predUp) + "% UP · stability " +
+        : "DNA " + lpDnaCloneLabel(dnaSt.stability, dnaSt.predUp) + " · stability " +
           (dnaSt.stability == null ? "—" : dnaSt.stability + "%") +
           " · pattern-adjusted " + adj.adjPredUp + "% UP · " +
           escapeHtml(adj.label)) + ' · shadow</div>';
@@ -12803,7 +12904,7 @@ function lpSelfCheck() {
     return v; };
   try {
     add("context", "PASS", "view="+view+" tradeActive="+tradeActive+" scrollY="+scrollY+" viewport="+innerWidth+"x"+innerHeight);
-    add("build", LP_BUILD.android==="6.2.1"?"PASS":"FAIL", "Android "+LP_BUILD.android+" web "+LP_BUILD.web+" cache "+LP_BUILD.cache+" origin "+location.origin);
+    add("build", LP_BUILD.android==="6.2.2"?"PASS":"FAIL", "Android "+LP_BUILD.android+" web "+LP_BUILD.web+" cache "+LP_BUILD.cache+" origin "+location.origin);
     const scripts=[...document.scripts].map(s=>s.src).filter(Boolean);
     add("asset-versions", scripts.every(s=>s.includes(LP_BUILD.cache)||!s.includes("?v="))?"PASS":"FAIL", scripts.map(s=>s.split("/").pop()).join(" "));
     add("service-worker", "PASS", window.Capacitor?"native: SW disabled by design (killServiceWorker)":"web SW ok");
@@ -12883,6 +12984,25 @@ function lpSelfCheck() {
         " priceVisible=" + (_ya.priceVisible == null ? "not drawn yet" : _ya.priceVisible) +
         " axis=" + (_ya.yMin || "?") + "-" + (_ya.yMax || "?") +
         " drag graph up/down; Follow toggle + Now reset"); }
+    { const _cs2 = window.__lpChartStats || {};
+      add("chart-axis-fit", !tradeActive ? "WARN" :
+        (_cs2.axisOccupancy == null || _cs2.axisOccupancy >= 30) ? "PASS" : "FAIL",
+        "occupancy=" + (_cs2.axisOccupancy == null ? "not drawn" : _cs2.axisOccupancy + "%") +
+        " ySpan=" + (_cs2.ySpanPct == null ? "?" : _cs2.ySpanPct + "%") +
+        " pannedBack=" + !!_cs2.pannedBack + " pan=" + Math.round(V.pan) +
+        "s yz=" + V.yz.toFixed(2) + " (flattened if occupancy <30%)"); }
+    { const _sv = document.querySelector("#view-settings");
+      const _sc2 = document.querySelector("#settingsCard");
+      const _sr = _sc2 ? _sc2.getBoundingClientRect() : null;
+      const _tileB = document.querySelector(".fc-val,.tile b");
+      const _ws = _tileB ? getComputedStyle(_tileB).whiteSpace : "?";
+      add("settings-layout", view !== "settings" ? "WARN" :
+        (_sr && _sr.width >= innerWidth * 0.8) ? "PASS" : "FAIL",
+        "view=" + view + " settingsCard=" + (_sr ? Math.round(_sr.width) + "px" : "missing") +
+        " vw=" + innerWidth + " maxW=" + (_sv ? getComputedStyle(_sv).maxWidth : "?") +
+        " keyboard=" + document.body.classList.contains("lp-keyboard"));
+      add("tile-wrap", _ws === "normal" || _ws === "pre-wrap" ? "PASS" : "WARN",
+        "tile white-space=" + _ws + " DNA header=" + bugText("#hsDna", 80)); }
     add("expand-state", "PASS", "modules="+document.querySelectorAll("#sidePanel>.card").length+" collapsed="+document.querySelectorAll("#sidePanel>.card.collapsed").length+" detailsOpen="+document.querySelectorAll("#sidePanel details[open]").length);
     add("resume", _rs.resumeMs==null?"WARN":(_rs.resumeMs<1500?"PASS":"WARN"),
       "resumes="+(_rs.count||0)+" lastHidden="+Math.round((_rs.lastHiddenMs||0)/1000)+"s resumeToPaint="+(_rs.resumeMs==null?"not measured yet (switch apps and back)":_rs.resumeMs+"ms")+" via="+(_rs.why||"-"));
@@ -13636,13 +13756,13 @@ function fitAxis(curMin, curMax, tl, th) {
   return [tl < curMin ? tl : curMin + (tl - curMin) * 0.12,
           th > curMax ? th : curMax + (th - curMax) * 0.12];
 }
-const V = {zoom: 1, pan: 0, yz: 1, yPan: 0, yFollow: true, cx: null, cy: null, snap: null, t0: 0, t1: 0, b1: 0, s0: 1, L: 6, PW: 1, T: 8, PH: 1};
+const V = {zoom: 1, pan: 0, yz: 1, yPan: 0, yFollow: true, lastPanAt: 0, cx: null, cy: null, snap: null, t0: 0, t1: 0, b1: 0, s0: 1, L: 6, PW: 1, T: 8, PH: 1};
 function syncCzNow() { const b = $("#czNow");
   if (b) b.hidden = !(Math.abs(V.pan) > 1 || V.zoom !== 1 || V.yz !== 1 || Math.abs(V.yPan) > 1 || !V.yFollow);
   const f = $("#czFollow");
   if (f) { f.textContent = V.yFollow ? "Follow on" : "Follow off";
     f.setAttribute("aria-pressed", V.yFollow ? "true" : "false"); } }
-function resetView() { V.zoom = 1; V.pan = 0; V.yz = 1; V.yPan = 0; V.yFollow = true; yMin = yMax = null; syncCzNow(); }
+function resetView() { V.zoom = 1; V.pan = 0; V.yz = 1; V.yPan = 0; V.yFollow = true; V.lastPanAt = 0; yMin = yMax = null; LP_CHART_STATIC.key = null; syncCzNow(); dirty = true; }
 // ---------- prediction arrow + sawtooth readout (uses only the past price path) ----------
 const AF = {key: "", cl: null, bt: null, saw: null};
 function arrowCalc(cl, i) {
@@ -14128,11 +14248,8 @@ function lpHeaderTileValues(o) {
   const open = Math.max(0, Math.round(num(o.open) || 0));
   const auto = (o.auto ? "ON" : "Off") + " \u00b7 " + open + " open";
   const stab = num(o.dnaStability), pred = num(o.dnaPredUp);
-  const dna = stab != null && pred != null
-    ? Math.round(stab) + "% \u00b7 UP " + Math.round(pred) + "%"
-    : stab != null ? Math.round(stab) + "% match"
-    : pred != null ? "UP " + Math.round(pred) + "%"
-    : "scanning\u2026";
+  const dna = (typeof lpDnaCloneLabel === "function")
+    ? lpDnaCloneLabel(stab, pred) : "scanning\u2026";
   const gate = num(o.gateN);
   const local = gate != null
     ? Math.max(0, Math.min(100, Math.round(gate))) + "/100" : "loading\u2026";
@@ -15330,7 +15447,7 @@ function lpChartDynamicOverlay(g, w, h, meta) {
     const rangeLab = S.range === 15 ? "Window" : S.range === 5 ? "5 min" :
       S.range >= 60 ? (S.range / 60) + "h" : S.range + "m";
     if (cn) cn.textContent = pannedBack
-      ? "HISTORY · " + rangeLab + " · tap Now to return"
+      ? "HISTORY · " + rangeLab + " · tap Now · live to return"
       : "LIVE · " + (up ? "ABOVE STRIKE" : "BELOW STRIKE");
     if (cm) cm.textContent = pannedBack
       ? lpFmtT(meta.t0) + " – " + lpFmtT(meta.t1) +
@@ -15494,6 +15611,11 @@ requestAnimationFrame(draw);
 }
 function drawChartFull(g, w, h, perfPlan, pn, frameGap) {
   const now = nowS();
+  if (lpHistoryAutoReturn(V.pan, V.lastPanAt, now)) {
+    V.zoom = 1; V.pan = 0; V.yz = 1; V.yPan = 0; V.yFollow = true;
+    V.lastPanAt = 0; yMin = yMax = null; syncCzNow();
+    try { toast("Graph back to live (history idle 3m — tap Now anytime)"); } catch (e) {}
+  }
   const CW = lpChartWindow(S.range, S.open, S.close, now, ghostSec(), V.zoom, V.pan);
   let t0 = CW.t0, t1 = CW.t1;
   V.s0 = CW.base; V.b1 = CW.b1; V.t0 = t0; V.t1 = t1;
@@ -15585,43 +15707,59 @@ function drawChartFull(g, w, h, perfPlan, pn, frameGap) {
   if (S.range > 15) for (const w of lpRowsSliceByClose(WH2.rows || [], t0, t1 + 900))
     if (w && +w.strike > S.price * 0.5 && +w.strike < S.price * 2 &&
         w.close > t0 && w.close - 900 < t1) visPrices.push(+w.strike);
-  let [lo, hi] = lpRobustRange(visPrices, [S.strike, S.price, S.disp], V.yz);
+  const pannedBack = t1 < now - 5; // v6.2.2 history: live anchors/forecasts must not stretch axis
+  const visLo = visPrices.length ? Math.min(...visPrices) : S.price;
+  const visHi = visPrices.length ? Math.max(...visPrices) : S.price;
+  const axisAnchor = pannedBack ? (lastPt ? lastPt[1] : visHi) : S.price;
+  let [lo, hi] = lpRobustRange(visPrices,
+    pannedBack ? [] : [S.strike, S.price, S.disp], V.yz);
   const REM = liveRemainderForecast();
   const GH = ghostForecast(now);
   // Forecast wicks only stretch the axis when near live price (stale
   // preserved forecasts far away must not blow out the scale).
   const axisCap = Math.max((hi-lo)*0.9, S.price*0.0012); // v6.1.3: nearPx was swallowed by this comment in 6.1.2 -> ReferenceError -> blank graph
   const nearPx = (v) => isFinite(v) && Math.abs(v - (lo+hi)/2) <= axisCap; // visual only: bands clipped, forecast unchanged
-  if (OVERLAY && ST.showPred !== false && PRED && PRED.candles) for (const c of PRED.candles) if (c.t >= t0 && c.t <= t1) { if (nearPx(c.l)) lo=Math.min(lo,c.l); if (nearPx(c.h)) hi=Math.max(hi,c.h); }
-  if (ST.showPred !== false && ST.predHist !== false && S.range <= 15) for (const f of PRED_HIST) if ((!PRED || f.for !== PRED.for) && f.for >= S.open - 900 && !lpForecastStale(f, S.open, S.price)) for (const c of f.candles) if (c.t >= t0 && c.t <= t1) { if (nearPx(c.l)) lo = Math.min(lo, c.l); if (nearPx(c.h)) hi = Math.max(hi, c.h); }
-  if (OVERLAY && ST.showPred !== false && REM && Array.isArray(REM.candles))
+  if (OVERLAY && !pannedBack && ST.showPred !== false && PRED && PRED.candles) for (const c of PRED.candles) if (c.t >= t0 && c.t <= t1) { if (nearPx(c.l)) lo=Math.min(lo,c.l); if (nearPx(c.h)) hi=Math.max(hi,c.h); }
+  if (!pannedBack && ST.showPred !== false && ST.predHist !== false && S.range <= 15) for (const f of PRED_HIST) if ((!PRED || f.for !== PRED.for) && f.for >= S.open - 900 && !lpForecastStale(f, S.open, S.price)) for (const c of f.candles) if (c.t >= t0 && c.t <= t1) { if (nearPx(c.l)) lo = Math.min(lo, c.l); if (nearPx(c.h)) hi = Math.max(hi, c.h); }
+  if (OVERLAY && !pannedBack && ST.showPred !== false && REM && Array.isArray(REM.candles))
     for (const c of REM.candles) if (c.t >= t0 && c.t <= t1) { if (nearPx(c.l)) lo = Math.min(lo, c.l); if (nearPx(c.h)) hi = Math.max(hi, c.h); }
-  if ((ST.chartType || "area") === "candle" || ST.showRangeCandles !== false)
-    for (const c of S.candles) if (c[0] + 60 >= t0 && c[0] <= t1 && Number.isFinite(c[3]) && Number.isFinite(c[4])) { lo = Math.min(lo, c[4]); hi = Math.max(hi, c[3]); }
-  try { const dynAx = OVERLAY ? dynamicForecast() : null;
+  if ((ST.chartType || "area") === "candle" || ST.showRangeCandles !== false) {
+    // v6.2.2: one spike wick must not flatten the plot (robust clamp;
+    // user zoom-out yz<1 still sees full wicks).
+    const _cw = Math.max((hi - lo) * 0.35, S.price * 0.0004);
+    for (const c of S.candles) if (c[0] + 60 >= t0 && c[0] <= t1 && Number.isFinite(c[3]) && Number.isFinite(c[4])) {
+      lo = Math.min(lo, V.yz < 1 ? c[4] : Math.max(c[4], lo - _cw));
+      hi = Math.max(hi, V.yz < 1 ? c[3] : Math.min(c[3], hi + _cw)); } }
+  try { const dynAx = OVERLAY && !pannedBack ? dynamicForecast() : null;
     if (dynAx && dynAx.open === S.open && nearPx(dynAx.bandLo) && nearPx(dynAx.bandHi)) {
       lo = Math.min(lo, dynAx.bandLo); hi = Math.max(hi, dynAx.bandHi);
     } } catch (e) {}
-  const LM = (OVERLAY && ST.localModel !== false && ST.localModelOverlay !== false && window.__lpLocalModel)
+  const LM = (OVERLAY && !pannedBack && ST.localModel !== false && ST.localModelOverlay !== false && window.__lpLocalModel)
     ? window.__lpLocalModel.current() : null;
   if (t1 >= S.open && LM && LM.status === "ok" && LM.q10 != null && LM.q90 != null &&
       nearPx(LM.q10) && nearPx(LM.q90)) {
     lo = Math.min(lo, LM.q10); hi = Math.max(hi, LM.q90);
   }
-  if (OVERLAY && GH && ST.ghostFit === true) for (const p of GH) if (p.t >= t0 && p.t <= Math.min(t1, S.close)) { lo = Math.min(lo, p.c - p.d1 * 0.5); hi = Math.max(hi, p.c + p.d1 * 0.5); }
+  if (OVERLAY && !pannedBack && GH && ST.ghostFit === true) for (const p of GH) if (p.t >= t0 && p.t <= Math.min(t1, S.close)) { lo = Math.min(lo, p.c - p.d1 * 0.5); hi = Math.max(hi, p.c + p.d1 * 0.5); }
   const pad = Math.max((hi - lo) * 0.14, S.strike * 0.0002);
   const yc0 = (lo + hi) / 2, yh0 = (hi - lo + 2 * pad) / 2 / V.yz, tl = yc0 - yh0, th = yc0 + yh0;
-  [yMin, yMax] = lpFitAxisWindow(yMin, yMax, tl, th, S.range === 15);
+  [yMin, yMax] = lpFitAxisWindow(yMin, yMax, tl, th, {history: pannedBack, snap: pannedBack});
   // v6.2: band-axis flattening fix (visual cap only, yz zoom-out respected)
   if (V.yz >= 1 && S.range <= 60) [yMin, yMax] = lpCapAxisSpan(yMin, yMax,
-    (S.price + S.strike) / 2 || S.price, 1.1);
+    pannedBack ? axisAnchor : (S.price + S.strike) / 2 || S.price,
+    pannedBack ? 0.8 : 1.1);
+  [yMin, yMax] = lpAxisOccupancy(yMin, yMax, visLo, visHi, V.yz);
   // v6.2.1 vertical pan + auto-follow (price high/low out of view fix)
-  { const _yw = lpYAxisWindow(yMin, yMax, S.price, V.yPan, V.yFollow);
+  { const _yw = lpYAxisWindow(yMin, yMax, axisAnchor, V.yPan, V.yFollow && !pannedBack);
     yMin = _yw[0]; yMax = _yw[1]; V.yPan = _yw[2];
-    window.__lpYAxis = {yPan: Math.round(V.yPan), follow: V.yFollow,
+    window.__lpYAxis = {yPan: Math.round(V.yPan), follow: V.yFollow, pannedBack,
       priceVisible: _yw[3], yMin: Math.round(yMin), yMax: Math.round(yMax)}; }
   if (window.__lpChartStats) { window.__lpChartStats.yLo = yMin; window.__lpChartStats.yHi = yMax;
-    window.__lpChartStats.ySpanPct = S.price ? +((yMax - yMin) / S.price * 100).toFixed(3) : null; }
+    window.__lpChartStats.ySpanPct = S.price ? +((yMax - yMin) / S.price * 100).toFixed(3) : null;
+    window.__lpChartStats.pannedBack = pannedBack;
+    window.__lpChartStats.axisOccupancy = yMax > yMin
+      ? +(((visHi - visLo) / (yMax - yMin)) * 100).toFixed(1) : null;
+    if (!(visHi > visLo)) window.__lpChartStats.axisOccupancy = null; }
 
   const L = 6, R = 66, T = 8, B = 20, PW = w - L - R, PH = h - T - B;
   const X = (t) => L + (t - t0) / (t1 - t0) * PW, Y = (p) => T + (yMax - p) / (yMax - yMin) * PH;
@@ -16324,10 +16462,10 @@ function nowAnchorX() {
           if (a.dy) { const _ph = V.PH > 10 ? V.PH : 360,
               _span = yMax > yMin ? yMax - yMin : (S.price || 50000) * 0.005;
             V.yPan = clamp(V.yPan + a.dy / _ph * _span,
-              -(S.price || 50000) * 0.02, (S.price || 50000) * 0.02);
+              -(S.price || 50000) * 0.006, (S.price || 50000) * 0.006);
             if (Math.abs(a.dy) > 2) V.yFollow = false;
           }
-          syncCzNow(); window.__lpLastGesture={kind:"pan",dx:Math.round(a.dx),dy:Math.round(a.dy||0),pan:Math.round(V.pan),yPan:Math.round(V.yPan),yFollow:V.yFollow,at:Date.now()};
+          V.lastPanAt = nowS(); syncCzNow(); window.__lpLastGesture={kind:"pan",dx:Math.round(a.dx),dy:Math.round(a.dy||0),pan:Math.round(V.pan),yPan:Math.round(V.yPan),yFollow:V.yFollow,at:Date.now()};
         }
       } else if (a.kind === "pinch") {
         if (a.centerDx && V.PW > 10)
@@ -16336,10 +16474,11 @@ function nowAnchorX() {
         if (a.centerDy) { const _ph = V.PH > 10 ? V.PH : 360,
             _span = yMax > yMin ? yMax - yMin : (S.price || 50000) * 0.005;
           V.yPan = clamp(V.yPan + a.centerDy / _ph * _span,
-            -(S.price || 50000) * 0.02, (S.price || 50000) * 0.02);
+            -(S.price || 50000) * 0.006, (S.price || 50000) * 0.006);
           if (Math.abs(a.centerDy) > 2) V.yFollow = false;
           syncCzNow();
         }
+        V.lastPanAt = nowS();
         if (a.factor && a.factor !== 1) zoomAt(a.factor, a.cx);
         if (a.yFactor && a.yFactor !== 1) {
           V.yz = clamp(V.yz * a.yFactor, 0.3, 12); syncCzNow();
@@ -16407,7 +16546,7 @@ function nowAnchorX() {
     e.preventDefault(); const f = Math.exp(-e.deltaY * 0.0015);
     if (e.altKey) { V.yPan = clamp(V.yPan + e.deltaY / Math.max(50, V.PH) *
         (yMax > yMin ? yMax - yMin : (S.price || 50000) * 0.005),
-        -(S.price || 50000) * 0.02, (S.price || 50000) * 0.02); V.yFollow = false; syncCzNow(); dirty = true; }
+        -(S.price || 50000) * 0.006, (S.price || 50000) * 0.006); V.yFollow = false; syncCzNow(); dirty = true; }
     else if (e.shiftKey) { V.yz = clamp(V.yz * f, 0.3, 12); syncCzNow(); } else zoomAt(f, pos(e)[0]);
   }, {passive: false});
   $("#czIn").onclick = () => zoomAt(1.5, nowAnchorX());

@@ -459,12 +459,21 @@
           " this window, flip to "+side+" needs >=8c edge (now "+
           (o.edgeC==null?"?":r2(o.edgeC)+"c")+")");}
     }
-    if(same.length>=2){
+    // v6.2.2 cluster spacing: repeat same-side <45s after last entry
+    // needs fat edge — triangles must not stack at the top.
+    const lastSame=same[same.length-1];
+    if(lastSame&&o.now!=null&&lastSame.t!=null&&o.now-lastSame.t<45&&
+       (o.edgeC==null||o.edgeC<8)){block=true;
+      why.push("cluster guard: last "+side+" "+Math.round(o.now-lastSame.t)+
+        "s ago, repeat needs >=8c edge or 45s spacing");}
+    if(same.length>=1){
       const first=same[0];
       const askDrop=(first.ask!=null&&o.ask!=null)?first.ask-o.ask:null;
       const cushMove=(first.cushionBps!=null&&o.cushionBps!=null)
         ?(side==="UP"?first.cushionBps-o.cushionBps:o.cushionBps-first.cushionBps):null;
-      const adverse=(askDrop!=null&&askDrop>=8)||(cushMove!=null&&cushMove>=6);
+      const adverse=same.length>=2
+        ? (askDrop!=null&&askDrop>=8)||(cushMove!=null&&cushMove>=6)
+        : (askDrop!=null&&askDrop>=6)||(cushMove!=null&&cushMove>=5);
       const confirm=o.structure===(side==="UP"?"uptrend HH/HL":"downtrend LH/LL")||
         (o.phase==="accelerating"&&o.strengthDir===(side==="UP"?1:-1))||
         o.whaleDir===side;
@@ -513,7 +522,7 @@
     lateWindowGate,entryConfirm,exitScore,lodPlan,aggregate,tickTierPlan,windowSnapshot,
     nextStrike,gradeNextStrike,nextStrikeStats,level2Summary,gradeLevel2,
     feePerContractC,simGuard,averagingGuard,gradeGuard,guardStats,
-    MODULE_LABELS,version:"6.2.1"};
+    MODULE_LABELS,version:"6.2.2"};
   if(typeof module!=="undefined"&&module.exports)module.exports=api;
   root.LP_KNOW=api;
   // ---- browser UI (cheap tiles, 2s cadence, collapsed summary) ----

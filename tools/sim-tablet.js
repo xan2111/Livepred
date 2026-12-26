@@ -34,7 +34,8 @@ d.elementFromPoint = (x, y) => { for (const [id, r] of Object.entries(RECTS))
   return d.body; };
 const RECTS = { chart: [10, 150, 760, 420], up: [10, 620, 370, 80], down: [390, 620, 370, 80],
   perfChip: [1080, 10, 90, 24], hsPerf: [600, 60, 90, 40], headerTiles: [330, 45, 420, 70],
-  price: [20, 55, 200, 50], sidePanel: [790, 120, 470, 660] };
+  price: [20, 55, 200, 50], sidePanel: [790, 120, 470, 660],
+  settingsCard: [10, 120, 1260, 660], 'view-settings': [0, 100, 1280, 700] };
 w.Element.prototype.getBoundingClientRect = function () {
   const r = RECTS[this.id] || [10, 10, 200, 60];
   return { left: r[0], top: r[1], width: r[2], height: r[3], right: r[0] + r[2], bottom: r[1] + r[3], x: r[0], y: r[1] };
@@ -87,8 +88,8 @@ for (const f of ["split.js", "knowledge.js", "native-bridge.js", "app.js", "qol.
   catch (e) { scriptErrs.push(f + ": " + e.message); }
 }
 ok("boot: all scripts load", scriptErrs.length === 0, scriptErrs.join("; ") || "9 scripts");
-ok("boot: build is 6.2.1", !!(w.__lpBuild && w.__lpBuild.android === "6.2.1"), JSON.stringify(w.__lpBuild || {}));
-ok("boot: native bridge version exact", !!(w.__lpNative && w.__lpNative.version === "6.2.1"),
+ok("boot: build is 6.2.2", !!(w.__lpBuild && w.__lpBuild.android === "6.2.2"), JSON.stringify(w.__lpBuild || {}));
+ok("boot: native bridge version exact", !!(w.__lpNative && w.__lpNative.version === "6.2.2"),
    "bridge=" + (w.__lpNative && w.__lpNative.version));
 // 35k windows stub through app state if exposed, else count check is WARN-equivalent FAIL detail
 const st = w.__lpAppState || {};
@@ -223,10 +224,30 @@ setTimeout(async () => {
     const _l2 = w.__lpLevel2 && w.__lpLevel2.live();
     ok("level2 sampled top-20 live", !!(_l2 && _l2.levels.bids === 20 && _l2.imbalance != null),
        JSON.stringify(_l2 && {imb: _l2.imbalance, walls: _l2.walls.length}));
-    ok("bug report header exact v6.2.1", report.includes("App v6.2.1"), report.split("\n")[0]);
-    ok("bug report contains SELF-CHECK", report.includes("SELF-CHECK v6.2.1"),
+    ok("bug report header exact v6.2.2", report.includes("App v6.2.2"), report.split("\n")[0]);
+    ok("bug report contains SELF-CHECK", report.includes("SELF-CHECK v6.2.2"),
        report.includes("SELF-CHECK") ? report.match(/SELF-CHECK[^\n]*/)[0] : "missing");
-    ok("self-check graph checks present", /graph-pixels/.test(report) && /graph-draw/.test(report) && /scroll-containers/.test(report) && /chart-ypan/.test(report) && /auto-guards/.test(report));
+    ok("self-check graph checks present", /graph-pixels/.test(report) && /graph-draw/.test(report) && /scroll-containers/.test(report) && /chart-ypan/.test(report) && /auto-guards/.test(report) && /chart-axis-fit/.test(report) && /settings-layout/.test(report) && /tile-wrap/.test(report));
+    // v6.2.2 video bugs: axis occupancy, DNA label, Settings width, tile wrap
+    const _cs3 = w.__lpChartStats || {};
+    ok("chart axis occupancy readable (not flattened)",
+       _cs3.axisOccupancy == null || _cs3.axisOccupancy >= 30,
+       "occupancy=" + _cs3.axisOccupancy + " ySpan=" + _cs3.ySpanPct);
+    ok("DNA header label clones clear",
+       /DNA match/.test(d.querySelector("#headerTiles").textContent) &&
+       (/clones UP \d+% \/ DOWN \d+%/.test(d.querySelector("#hsDna").textContent) ||
+        /scanning/.test(d.querySelector("#hsDna").textContent)),
+       d.querySelector("#hsDna").textContent);
+    const _sv2 = d.querySelector("#view-settings");
+    ok("settings full-width (no 920px narrow column)",
+       !!_sv2 && w.getComputedStyle(_sv2).maxWidth !== "920px",
+       "maxW=" + (_sv2 && w.getComputedStyle(_sv2).maxWidth));
+    const _tb = d.querySelector(".fc-val,.tile b");
+    ok("tile text wraps (no ellipsis truncation)",
+       !_tb || w.getComputedStyle(_tb).whiteSpace === "normal",
+       "whiteSpace=" + (_tb && w.getComputedStyle(_tb).whiteSpace));
+    ok("Now-live return button labelled", /Now/.test(d.querySelector("#czNow").textContent),
+       d.querySelector("#czNow").textContent);
     const sc = typeof w.__lpSelfCheckRun === "function" ? w.__lpSelfCheckRun() : null;
     ok("self-check runs", !!sc, sc && sc.summary);
     if (sc) for (const c of sc.checks) results.push("  self-check [" + c.status + "] " + c.name + ": " + c.detail.slice(0, 120));

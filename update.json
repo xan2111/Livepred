@@ -1,19 +1,19 @@
 {
   "app": "Livepred",
   "package": "app.livepred",
-  "versionName": "6.2.1",
-  "versionCode": 56,
-  "webCache": "20261226a",
+  "versionName": "6.2.2",
+  "versionCode": 57,
+  "webCache": "20261226b",
   "apkUrl": "https://livepred.gokublueslayerio.workers.dev/livepred-android-debug.apk",
-  "sha256": "8e46e9e888042e03b5fd28b199718558aeeb19416946b56df1dcbeec12ac6d51",
+  "sha256": "c761601256b03d6b69811d6070511ec0f94174be9cc661d6087156625b0062d0",
   "sizeBytes": 4659919,
   "minAndroidSdk": 23,
   "mandatory": false,
-  "publishedAt": "2026-12-26T06:54:00Z",
+  "publishedAt": "2026-12-26T09:56:36Z",
   "changelog": [
-    "v6.2.1 sim-lesson guards shadow-graded on real windows (synthetic offline): fee-aware min edge, chaos/range stand-down, dead-side late, entry wait, early-exit penalty; next-strike momentum damped/cushion anchor; anti-averaging + direction-flip guard ON, stronger confluence veto; graph vertical pan + Follow toggle + Now reset, axis clamp",
-    "Install over v6.2, do not uninstall"
+    "v6.2.2 video bugs: graph axis auto-fit/occupancy + Follow only-live no-drift + history auto-return/Now-live, Settings full-width tablet + keyboard search, tile wrap, DNA match/clones UP-DOWN label, DNA Builder mix-match source/state/confidence GUI, Auto cluster guard spacing/adverse repeat block",
+    "Install over v6.2.1, do not uninstall"
   ],
-  "web": "v101",
-  "cache": "20261226a"
+  "web": "v102",
+  "cache": "20261226b"
 }

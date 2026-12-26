@@ -926,3 +926,18 @@ if (document.readyState === "loading")
   document.addEventListener("DOMContentLoaded", __lpQolBoot);
 else __lpQolBoot();
 })();
+
+/* v6.2.2: keyboard-aware Settings search (tablet) */
+(function(){
+  try{
+    var vv=window.visualViewport; if(!vv)return;
+    var onResize=function(){
+      var kb=window.innerHeight-vv.height>140;
+      document.body.classList.toggle("lp-keyboard",kb);
+      if(kb){var s=document.querySelector("#qolSearch");
+        if(s&&document.activeElement===s)
+          setTimeout(function(){try{s.scrollIntoView({block:"start"});}catch(e){}},60);}
+    };
+    vv.addEventListener("resize",onResize); onResize();
+  }catch(e){}
+})();

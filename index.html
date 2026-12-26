@@ -9,8 +9,8 @@
 <link rel="icon" href="icon-192.png" type="image/png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="styles.css?v=20261226a">
-<link rel="stylesheet" href="qol.css?v=20261226a">
+<link rel="stylesheet" href="styles.css?v=20261226b">
+<link rel="stylesheet" href="qol.css?v=20261226b">
 </head>
 <body>
 <div id="shell">
@@ -121,7 +121,7 @@
           <div class="header-tiles" id="headerTiles" aria-label="Status tiles">
             <div class="htile"><span>YES / NO</span><b id="hsQuote">—</b></div>
             <div class="htile"><span>Auto · open</span><b id="hsAuto">—</b></div>
-            <div class="htile"><span>DNA match</span><b id="hsDna">—</b></div>
+            <div class="htile"><span>DNA match · clones</span><b id="hsDna">—</b></div>
             <div class="htile"><span>Local gate</span><b id="hsLocal">—</b></div>
             <div class="htile"><span>Perf</span><b id="hsPerf">—</b></div>
             <div class="htile"><span>Runtime</span><b id="hsRuntime">—</b></div>
@@ -140,7 +140,7 @@
           <canvas id="chart" role="img" aria-label="BTC price chart with strike and forecast"></canvas>
           <div class="tiny prediction-status" id="predictionStatus">Waiting for saved BTC windows…</div>
           <div class="tiny wrong-candles" id="wrongCandles">0 wrong</div>
-          <div class="cz"><button id="czIn" aria-label="Zoom in">+</button><button id="czOut" aria-label="Zoom out">&minus;</button><button id="czFollow" aria-pressed="true" title="Auto-follow price vertically">Follow on</button><button id="czNow" hidden>Now</button></div>
+          <div class="cz"><button id="czIn" aria-label="Zoom in">+</button><button id="czOut" aria-label="Zoom out">&minus;</button><button id="czFollow" aria-pressed="true" title="Auto-follow price vertically">Follow on</button><button id="czNow" hidden title="Return graph to live window">Now · live</button></div>
           <div class="chips" id="ranges">
             <button data-r="5">5 min</button>
             <button data-r="15" class="on">Window</button>
@@ -947,16 +947,16 @@
 
 <div id="toast"></div>
 
-<script src="split.js?v=20261226a"></script>
-<script src="knowledge.js?v=20261226a"></script>
-<script src="native-bridge.js?v=20261226a"></script>
-<script src="local-model-data.js?v=20261226a"></script>
-<script src="app.js?v=20261226a"></script>
-<script src="qol.js?v=20261226a"></script>
-<script src="local-model.js?v=20261226a"></script>
-<script src="learning.js?v=20261226a"></script>
-<script src="updater.js?v=20261226a"></script>
-<script src="help.js?v=20261226a"></script>
+<script src="split.js?v=20261226b"></script>
+<script src="knowledge.js?v=20261226b"></script>
+<script src="native-bridge.js?v=20261226b"></script>
+<script src="local-model-data.js?v=20261226b"></script>
+<script src="app.js?v=20261226b"></script>
+<script src="qol.js?v=20261226b"></script>
+<script src="local-model.js?v=20261226b"></script>
+<script src="learning.js?v=20261226b"></script>
+<script src="updater.js?v=20261226b"></script>
+<script src="help.js?v=20261226b"></script>
 <script>
 /* Modules panel show/hide (tablet and up) */
 (function () {
