@@ -1,19 +1,19 @@
 {
   "app": "Livepred",
   "package": "app.livepred",
-  "versionName": "6.2.2",
-  "versionCode": 57,
-  "webCache": "20261226b",
+  "versionName": "6.2.3",
+  "versionCode": 58,
+  "webCache": "20261226c",
   "apkUrl": "https://livepred.gokublueslayerio.workers.dev/livepred-android-debug.apk",
-  "sha256": "c761601256b03d6b69811d6070511ec0f94174be9cc661d6087156625b0062d0",
-  "sizeBytes": 4659919,
+  "sha256": "0763beaa148dd2083f5e3a1f463ded7ffe90ef3da4edfd88636a5016935f8068",
+  "sizeBytes": 4694804,
   "minAndroidSdk": 23,
   "mandatory": false,
-  "publishedAt": "2026-12-26T09:56:36Z",
+  "publishedAt": "2026-12-26T10:20:09Z",
   "changelog": [
-    "v6.2.2 video bugs: graph axis auto-fit/occupancy + Follow only-live no-drift + history auto-return/Now-live, Settings full-width tablet + keyboard search, tile wrap, DNA match/clones UP-DOWN label, DNA Builder mix-match source/state/confidence GUI, Auto cluster guard spacing/adverse repeat block",
-    "Install over v6.2.1, do not uninstall"
+    "v6.2.3 graph drag fix: content pans inside fixed plot frame (clipped blit + fixed axis labels, re-anchor no blank strip), touch-action none + pointer capture + no page scroll steal, chart-drag-frame self-check",
+    "Install over v6.2.2, do not uninstall"
   ],
-  "web": "v102",
-  "cache": "20261226b"
+  "web": "v103",
+  "cache": "20261226c"
 }

@@ -1,6 +1,6 @@
 (() => {
 "use strict";
-const LP_BUILD = {web: "v102", cache: "20261226b", android: "6.2.2", versionCode: 57, split: (window.LP_SPLIT && window.LP_SPLIT.runtime) || "web-lite"};
+const LP_BUILD = {web: "v103", cache: "20261226c", android: "6.2.3", versionCode: 58, split: (window.LP_SPLIT && window.LP_SPLIT.runtime) || "web-lite"};
 // v74 boot log: every init step timestamped; watchdog banner if boot stalls.
 window.__lpBootLog = [];
 window.__lpBoot = function (step, err) {
@@ -510,6 +510,32 @@ function lpAxisOccupancy(lo, hi, visLo, visHi, yz) {
 // never sits stuck on previous windows (Now button returns instantly).
 function lpHistoryAutoReturn(pan, lastGestureAt, now) {
   return pan > 30 && lastGestureAt > 0 && now - lastGestureAt > 180;
+}
+// v6.2.3 graph-drag frame: ONE source of truth for pan geometry.
+// V (pan/yPan) is the state; the static-layer anchor in
+// LP_CHART_STATIC is only a render cache. During a drag the cached
+// content is translated ONLY inside the fixed plot clip — the canvas
+// element, axis-label columns and time-label row never move (the
+// v6.2.2 blit translated the whole static image, labels included,
+// so the whole graph appeared to slide under the finger).
+// Re-anchor (full redraw) once the offset would leave a >18% blank
+// strip, so content keeps revealing instead of empty space.
+function lpChartPanBlit(meta, panDeltaSec, yPanDelta) {
+  if (!meta || !(meta.PW > 10) || !(meta.PH > 10)) return null;
+  const span = meta.t1 - meta.t0, ySpan = meta.yMax - meta.yMin;
+  if (!(span > 0) || !(ySpan > 0)) return null;
+  const offPx = panDeltaSec / span * meta.PW;
+  const offPy = yPanDelta / ySpan * meta.PH;
+  return {
+    offPx, offPy,
+    clip: {x: meta.L, y: meta.T, w: meta.PW, h: meta.PH},
+    frame: {L: meta.L, T: meta.T, PW: meta.PW, PH: meta.PH, R: meta.R},
+    reanchor: Math.abs(offPx) > meta.PW * 0.18 ||
+              Math.abs(offPy) > meta.PH * 0.18,
+    shifted: {t0: meta.t0 - panDeltaSec, t1: meta.t1 - panDeltaSec,
+      yMin: meta.yMin + yPanDelta, yMax: meta.yMax + yPanDelta,
+      L: meta.L, PW: meta.PW, T: meta.T, PH: meta.PH, R: meta.R}
+  };
 }
 function lpDnaCloneLabel(stability, predUp) {
   const s = stability != null && isFinite(+stability) ? Math.round(+stability) : null;
@@ -12904,7 +12930,7 @@ function lpSelfCheck() {
     return v; };
   try {
     add("context", "PASS", "view="+view+" tradeActive="+tradeActive+" scrollY="+scrollY+" viewport="+innerWidth+"x"+innerHeight);
-    add("build", LP_BUILD.android==="6.2.2"?"PASS":"FAIL", "Android "+LP_BUILD.android+" web "+LP_BUILD.web+" cache "+LP_BUILD.cache+" origin "+location.origin);
+    add("build", LP_BUILD.android==="6.2.3"?"PASS":"FAIL", "Android "+LP_BUILD.android+" web "+LP_BUILD.web+" cache "+LP_BUILD.cache+" origin "+location.origin);
     const scripts=[...document.scripts].map(s=>s.src).filter(Boolean);
     add("asset-versions", scripts.every(s=>s.includes(LP_BUILD.cache)||!s.includes("?v="))?"PASS":"FAIL", scripts.map(s=>s.split("/").pop()).join(" "));
     add("service-worker", "PASS", window.Capacitor?"native: SW disabled by design (killServiceWorker)":"web SW ok");
@@ -12991,6 +13017,27 @@ function lpSelfCheck() {
         " ySpan=" + (_cs2.ySpanPct == null ? "?" : _cs2.ySpanPct + "%") +
         " pannedBack=" + !!_cs2.pannedBack + " pan=" + Math.round(V.pan) +
         "s yz=" + V.yz.toFixed(2) + " (flattened if occupancy <30%)"); }
+    { const _fr = window.__lpChartFrame || null;
+      const _ta = cv ? getComputedStyle(cv).touchAction : "?";
+      const _r = cv ? cv.getBoundingClientRect() : null;
+      const _rectSame = !_fr || !_fr.canvasRect || !_r ||
+        (Math.abs(_r.left - _fr.canvasRect.left) <= 1 &&
+         Math.abs(_r.top - _fr.canvasRect.top) <= 1 &&
+         Math.abs(_r.width - _fr.canvasRect.width) <= 1 &&
+         Math.abs(_r.height - _fr.canvasRect.height) <= 1);
+      add("chart-drag-frame", !tradeActive ? "WARN" :
+        (_ta === "none" && _rectSame &&
+         (!_fr || _fr.mode === "pan-blit-clipped")) ? "PASS" : "FAIL",
+        "touchAction=" + _ta + " canvasRect=" +
+        (_r ? Math.round(_r.left) + "," + Math.round(_r.top) + " " +
+          Math.round(_r.width) + "x" + Math.round(_r.height) : "missing") +
+        " rectUnchangedDuringDrag=" + _rectSame +
+        (_fr ? " lastPanBlit off=" + _fr.offPx + "," + _fr.offPy +
+          " clip=" + Math.round(_fr.clip.x) + "," + Math.round(_fr.clip.y) +
+          " " + Math.round(_fr.clip.w) + "x" + Math.round(_fr.clip.h) +
+          " pan=" + _fr.pan + "s yPan=" + _fr.yPan
+          : " no drag yet this session — drag graph then re-export") +
+        " (content pans inside fixed frame; whole-graph slide = FAIL)"); }
     { const _sv = document.querySelector("#view-settings");
       const _sc2 = document.querySelector("#settingsCard");
       const _sr = _sc2 ? _sc2.getBoundingClientRect() : null;
@@ -15475,6 +15522,31 @@ function lpChartDynamicOverlay(g, w, h, meta) {
     g.fillText(ts, tx + tw / 2, T + PH + 10);
   }
 }
+// v6.2.3: repaint the FIXED chart frame (axis labels at fixed
+// positions with shifted values, plot border) after a clipped
+// content blit. Label x/y positions never move during a drag.
+function lpChartFixedFrame(g, w, h, meta) {
+  const {L, T, PW, PH} = meta;
+  g.save();
+  g.font = CC("axisSize", 11) + "px system-ui";
+  g.fillStyle = CC("axisColor", cssv("--mut") || "#8593a3");
+  g.textBaseline = "middle"; g.textAlign = "left";
+  for (let i = 0; i <= 4; i++) {
+    const p = meta.yMin + (meta.yMax - meta.yMin) * i / 4;
+    const y = T + (meta.yMax - p) / (meta.yMax - meta.yMin) * PH;
+    g.fillText("$" + Math.round(p).toLocaleString(), L + PW + 6, y);
+  }
+  g.textAlign = "center"; g.textBaseline = "alphabetic";
+  const stepMin = Math.max(1, Math.round((meta.t1 - meta.t0) / 60 / 4));
+  const stepS = stepMin * 60;
+  for (let t = Math.ceil(meta.t0 / stepS) * stepS; t < meta.t1; t += stepS) {
+    const x = L + (t - meta.t0) / (meta.t1 - meta.t0) * PW;
+    g.fillText(fmtT(t), clamp(x, 24, L + PW - 24), h - 5);
+  }
+  g.strokeStyle = CC("gridColor", cssv("--line") || "#1c2733");
+  g.lineWidth = 1; g.strokeRect(L + 0.5, T + 0.5, PW - 1, PH - 1);
+  g.restore();
+}
 function draw() {
 requestAnimationFrame(draw);
   const perfPlan = lpPerfNowPlan();
@@ -15540,29 +15612,40 @@ requestAnimationFrame(draw);
     (Math.abs(V.pan - (LP_CHART_STATIC.pan || 0)) > 0.5 ||
      Math.abs(V.yPan - (LP_CHART_STATIC.yPan || 0)) > 2);
   if (decision === "blit" || panDrag) {
+    const meta = LP_CHART_STATIC.meta;
+    // v6.2.3: content pans INSIDE the fixed plot frame. The old blit
+    // translated the entire static image (axis/time labels + blank
+    // edges), so the whole graph slid under the finger.
+    const blit = panDrag ? lpChartPanBlit(meta,
+      V.pan - (LP_CHART_STATIC.pan || 0),
+      V.yPan - (LP_CHART_STATIC.yPan || 0)) : null;
+    if (panDrag && (!blit || blit.reanchor)) {
+      // Offset too large for a clipped blit: full redraw re-anchors
+      // the static cache at the current V.pan/yPan, then dragging
+      // continues with a small clipped offset (no blank strip).
+      return drawFullNow();
+    }
     LP_PERF.staticHit++;
     g.clearRect(0, 0, w, h);
-    const meta = LP_CHART_STATIC.meta;
-    const span = meta.t1 - meta.t0;
-    const offPx = span > 0
-      ? (V.pan - (LP_CHART_STATIC.pan || 0)) / span * meta.PW : 0;
-    const ySpanPx = (meta.yMax - meta.yMin) > 0
-      ? (V.yPan - (LP_CHART_STATIC.yPan || 0)) / (meta.yMax - meta.yMin) * meta.PH : 0;
-    if (panDrag && Math.abs(offPx) < meta.PW * 0.85 && Math.abs(ySpanPx) < meta.PH * 0.85) {
-      g.drawImage(LP_CHART_STATIC.canvas, offPx, ySpanPx, w, h);
-      const shifted = Object.assign({}, meta, {
-        t0: meta.t0 - (V.pan - (LP_CHART_STATIC.pan || 0)),
-        t1: meta.t1 - (V.pan - (LP_CHART_STATIC.pan || 0)),
-        yMin: meta.yMin + (V.yPan - (LP_CHART_STATIC.yPan || 0)),
-        yMax: meta.yMax + (V.yPan - (LP_CHART_STATIC.yPan || 0))});
-      lpChartDynamicOverlay(g, w, h, shifted);
-    } else if (!panDrag) {
+    if (panDrag && blit) {
+      g.save();
+      g.beginPath();
+      g.rect(blit.clip.x, blit.clip.y, blit.clip.w, blit.clip.h);
+      g.clip();
+      g.drawImage(LP_CHART_STATIC.canvas, blit.offPx, blit.offPy, w, h);
+      g.restore();
+      lpChartFixedFrame(g, w, h, blit.shifted);
+      window.__lpChartFrame = {mode: "pan-blit-clipped",
+        offPx: Math.round(blit.offPx), offPy: Math.round(blit.offPy),
+        clip: blit.clip, frame: blit.frame,
+        canvasRect: (() => { const r = cv.getBoundingClientRect();
+          return {left: Math.round(r.left), top: Math.round(r.top),
+            width: Math.round(r.width), height: Math.round(r.height)}; })(),
+        pan: Math.round(V.pan), yPan: Math.round(V.yPan), at: Date.now()};
+      lpChartDynamicOverlay(g, w, h, blit.shifted);
+    } else {
       g.drawImage(LP_CHART_STATIC.canvas, 0, 0, w, h);
       lpChartDynamicOverlay(g, w, h, meta);
-    } else {
-      // panned past blit range: fall through to full redraw below
-      LP_PERF.staticHit--;
-      return drawFullNow();
     }
     const ms = performance.now() - pn;
     lpPerfSection("dynamic", ms);
@@ -16514,20 +16597,31 @@ function nowAnchorX() {
     }
   }
   cv.addEventListener("pointerdown", (e) => {
-    if (e.pointerType !== "mouse") e.preventDefault();
+    // v6.2.3: chart owns the gesture — no page/module scroll, no
+    // layout transform. Pointer capture keeps move/up on canvas
+    // even if the finger slides off it.
+    e.preventDefault(); e.stopPropagation();
+    cv.classList.add("lp-dragging");
     try { cv.setPointerCapture(e.pointerId); } catch (err) {}
     handle("down", e);
   }, {passive: false});
+  // Belt for WebViews that still emit touch scrolling despite
+  // touch-action:none: cancel the native touch scroll on canvas.
+  ["touchstart", "touchmove"].forEach((ev) =>
+    cv.addEventListener(ev, (e) => { e.preventDefault(); e.stopPropagation(); },
+      {passive: false}));
   cv.addEventListener("pointermove", (e) => {
     const down = gs.pts[e.pointerId] != null;
     if (!down) { handle("hover", e); return; }
-    if (e.pointerType !== "mouse") e.preventDefault();
+    e.preventDefault(); e.stopPropagation();
     // Coalesced samples: use the latest point; the state machine's
     // slop/clamps absorb finger jitter between frames.
     handle("move", e);
   }, {passive: false});
   const end = (type) => (e) => {
     if (e.pointerType !== "mouse") e.preventDefault();
+    if (!gs.pts[e.pointerId] || Object.keys(gs.pts).length <= 1)
+      cv.classList.remove("lp-dragging");
     handle(type, e);
     try {
       if (cv.hasPointerCapture && cv.hasPointerCapture(e.pointerId))

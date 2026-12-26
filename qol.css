@@ -849,3 +849,9 @@ body.lp-keyboard #settingsCard .lp-searchbar{top:8px}
 .bld-dot-matched{background:var(--up)}.bld-dot-partial{background:#ffd166}.bld-dot-miss{background:var(--dn)}
 .bld-sources{margin-top:4px;overflow-wrap:anywhere}
 .bld-bar{font-size:13px;font-weight:900;text-shadow:0 1px 3px rgba(0,0,0,.6)}
+
+/* v6.2.3 graph drag: canvas frame never moves/scrolls/transforms;
+   content pans inside the plot clip (app.js lpChartPanBlit). */
+#chart{touch-action:none!important;overscroll-behavior:contain!important;transform:none!important}
+#chart.lp-dragging{cursor:grabbing}
+.chart-card,.chart-wrap{overscroll-behavior:contain}

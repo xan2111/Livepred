@@ -88,8 +88,8 @@ for (const f of ["split.js", "knowledge.js", "native-bridge.js", "app.js", "qol.
   catch (e) { scriptErrs.push(f + ": " + e.message); }
 }
 ok("boot: all scripts load", scriptErrs.length === 0, scriptErrs.join("; ") || "9 scripts");
-ok("boot: build is 6.2.2", !!(w.__lpBuild && w.__lpBuild.android === "6.2.2"), JSON.stringify(w.__lpBuild || {}));
-ok("boot: native bridge version exact", !!(w.__lpNative && w.__lpNative.version === "6.2.2"),
+ok("boot: build is 6.2.3", !!(w.__lpBuild && w.__lpBuild.android === "6.2.3"), JSON.stringify(w.__lpBuild || {}));
+ok("boot: native bridge version exact", !!(w.__lpNative && w.__lpNative.version === "6.2.3"),
    "bridge=" + (w.__lpNative && w.__lpNative.version));
 // 35k windows stub through app state if exposed, else count check is WARN-equivalent FAIL detail
 const st = w.__lpAppState || {};
@@ -214,6 +214,33 @@ setTimeout(async () => {
     const _now = d.querySelector("#czNow");
     if (_now && !_now.hidden) _now.click();
     await new Promise(r => setTimeout(r, 200));
+    // v6.2.3 graph-drag regression: drag content, canvas rect fixed,
+    // blit clipped to plot, axis frame fixed (whole-graph slide bug)
+    let dragErr = "";
+    const rectBefore = cv && cv.getBoundingClientRect();
+    try {
+      if (cv) { cv.dispatchEvent(new w.MouseEvent("pointerdown", { bubbles: true, clientX: 380, clientY: 300 }));
+                cv.dispatchEvent(new w.MouseEvent("pointermove", { bubbles: true, clientX: 430, clientY: 330 })); }
+    } catch (e) { dragErr = e.message; }
+    await new Promise(r => setTimeout(r, 500)); // draw frames while finger down
+    const rectDuring = cv && cv.getBoundingClientRect();
+    const _frame = w.__lpChartFrame || null;
+    ok("graph drag: canvas rect unchanged", !!rectBefore && !!rectDuring &&
+       rectBefore.left === rectDuring.left && rectBefore.top === rectDuring.top &&
+       rectBefore.width === rectDuring.width && rectBefore.height === rectDuring.height,
+       JSON.stringify({before: rectBefore && [rectBefore.left, rectBefore.top, rectBefore.width, rectBefore.height],
+         during: rectDuring && [rectDuring.left, rectDuring.top, rectDuring.width, rectDuring.height]}) + dragErr);
+    ok("graph drag: content offset inside fixed clip",
+       !!_frame && _frame.mode === "pan-blit-clipped" &&
+       (Math.abs(_frame.offPx) > 0 || Math.abs(_frame.offPy) > 0) &&
+       _frame.clip.w > 10 && _frame.clip.h > 10 &&
+       _frame.canvasRect.left === Math.round(rectDuring.left),
+       JSON.stringify(_frame));
+    ok("graph drag: touch-action none (no page scroll steal)",
+       !!cv && w.getComputedStyle(cv).touchAction === "none",
+       cv && w.getComputedStyle(cv).touchAction);
+    try { if (cv) cv.dispatchEvent(new w.MouseEvent("pointerup", { bubbles: true, clientX: 430, clientY: 330 })); } catch (e) {}
+    await new Promise(r => setTimeout(r, 200));
     // bug report SELF-CHECK via native export path (user's actual button path)
     let report = "";
     try { report = (w.__lpNative && w.__lpNative.bugReportText && w.__lpNative.bugReportText()) || ""; }
@@ -224,11 +251,11 @@ setTimeout(async () => {
     const _l2 = w.__lpLevel2 && w.__lpLevel2.live();
     ok("level2 sampled top-20 live", !!(_l2 && _l2.levels.bids === 20 && _l2.imbalance != null),
        JSON.stringify(_l2 && {imb: _l2.imbalance, walls: _l2.walls.length}));
-    ok("bug report header exact v6.2.2", report.includes("App v6.2.2"), report.split("\n")[0]);
-    ok("bug report contains SELF-CHECK", report.includes("SELF-CHECK v6.2.2"),
+    ok("bug report header exact v6.2.3", report.includes("App v6.2.3"), report.split("\n")[0]);
+    ok("bug report contains SELF-CHECK", report.includes("SELF-CHECK v6.2.3"),
        report.includes("SELF-CHECK") ? report.match(/SELF-CHECK[^\n]*/)[0] : "missing");
-    ok("self-check graph checks present", /graph-pixels/.test(report) && /graph-draw/.test(report) && /scroll-containers/.test(report) && /chart-ypan/.test(report) && /auto-guards/.test(report) && /chart-axis-fit/.test(report) && /settings-layout/.test(report) && /tile-wrap/.test(report));
-    // v6.2.2 video bugs: axis occupancy, DNA label, Settings width, tile wrap
+    ok("self-check graph checks present", /graph-pixels/.test(report) && /graph-draw/.test(report) && /scroll-containers/.test(report) && /chart-ypan/.test(report) && /auto-guards/.test(report) && /chart-axis-fit/.test(report) && /chart-drag-frame/.test(report) && /settings-layout/.test(report) && /tile-wrap/.test(report));
+    // v6.2.3 video bugs: axis occupancy, DNA label, Settings width, tile wrap
     const _cs3 = w.__lpChartStats || {};
     ok("chart axis occupancy readable (not flattened)",
        _cs3.axisOccupancy == null || _cs3.axisOccupancy >= 30,

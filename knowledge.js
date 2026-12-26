@@ -522,7 +522,7 @@
     lateWindowGate,entryConfirm,exitScore,lodPlan,aggregate,tickTierPlan,windowSnapshot,
     nextStrike,gradeNextStrike,nextStrikeStats,level2Summary,gradeLevel2,
     feePerContractC,simGuard,averagingGuard,gradeGuard,guardStats,
-    MODULE_LABELS,version:"6.2.2"};
+    MODULE_LABELS,version:"6.2.3"};
   if(typeof module!=="undefined"&&module.exports)module.exports=api;
   root.LP_KNOW=api;
   // ---- browser UI (cheap tiles, 2s cadence, collapsed summary) ----
