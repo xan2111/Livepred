@@ -909,3 +909,55 @@ body[data-layout="graph"] #sidePanel>.card.gf-hidden{display:none!important}
 .oread-row b{font-size:16px;line-height:1.3}
 .oread-foot{color:var(--mut);font-size:12px;margin-top:9px}
 @media (max-width:760px){.oracle-read{padding:11px}.oread-row b{font-size:15px}}
+
+/* v6.3.3 GUI glitch (tablet screenshot 2026-12-26 10:16): BUY panel
+   floating/clipped over header, graph+price missing, huge black void
+   right, wallet displaced, open-bets strip at bottom. Root cause:
+   Trade page itself scrolled (left column static in page flow, not
+   viewport-locked) so price+chart scrolled off and BUY/wallet rose
+   under the sticky header, while #sidePanel independently scrolled
+   past its modules into black void; layered fixed/sticky BUY rules
+   + shell zoom narrowed BUY vs wallet. Fix: >=700px Trade is
+   viewport-locked, left = grid rows top/chart-flex/BUY/wallet (all
+   full width, BUY static in-flow), right modules sole scroller with
+   sticky tabs, gf strips static below. Split/narrow keeps single
+   column page scroll with full-width BUY + visible chart. */
+@media(min-width:700px){
+  #view-trade.active{height:calc(100dvh - var(--nav-h,62px));max-height:calc(100dvh - var(--nav-h,62px));
+    display:flex!important;flex-direction:column;overflow:hidden!important;padding:0!important}
+  #view-trade.active #app{flex:1 1 auto;min-height:0;height:auto!important;
+    display:grid!important;grid-template-columns:minmax(0,1fr) minmax(300px,var(--side-w,380px))!important;
+    align-items:stretch!important;overflow:hidden!important}
+  body[data-layout="modules"] #view-trade.active #app{grid-template-columns:minmax(0,1fr) minmax(340px,var(--side-w,460px))!important}
+  body.mods-off #view-trade.active #app{grid-template-columns:minmax(0,1fr)!important}
+  #view-trade.active .col:first-child{display:grid!important;
+    grid-template-rows:auto minmax(200px,1fr) auto auto;gap:8px;
+    min-height:0;min-width:0;overflow:hidden!important;position:static!important;
+    max-height:none!important;padding:10px!important}
+  #view-trade.active .col:first-child>.card{width:100%!important;max-width:100%!important;
+    box-sizing:border-box;min-width:0;margin:0!important}
+  #view-trade.active #tradeTopCard{flex:none}
+  #view-trade.active #chartCard{min-height:0!important;height:auto!important;
+    display:flex;flex-direction:column;overflow:hidden}
+  #view-trade.active #chartCard #chart{flex:1 1 auto;min-height:160px!important;
+    height:auto!important;width:100%!important}
+  #view-trade.active #tradeActions{position:static!important;left:auto!important;
+    right:auto!important;bottom:auto!important;width:100%!important;margin:0!important;z-index:auto!important}
+  #view-trade.active #tradeActions .bet{min-height:52px}
+  #view-trade.active #walletCard{min-height:0;max-height:210px;overflow-y:auto;scrollbar-width:thin}
+  #view-trade.active #walletCard #list{max-height:72px}
+  #view-trade.active #sidePanel{position:static!important;height:100%;max-height:none!important;
+    min-height:0;min-width:0;overflow-y:auto!important;overflow-x:hidden!important;
+    overscroll-behavior:contain;scrollbar-width:thin}
+  body[data-layout="graph"] #view-trade.active #gfTabs{position:sticky;top:0;z-index:30;
+    background:var(--bg,#05070c);padding:4px 0}
+  body[data-layout="graph"] #view-trade.active #gfOpenBets,
+  body[data-layout="graph"] #view-trade.active #gfStatus{position:static!important;flex:none;margin:6px 10px 0}
+  body[data-layout="graph"] #view-trade.active #gfStatus{margin-bottom:8px}
+  #view-trade.active .foot{display:none}
+}
+@media(max-width:699px){
+  #view-trade #tradeActions{position:static!important;width:100%!important;margin:8px 0!important}
+  #view-trade .col:first-child>.card{width:100%!important;box-sizing:border-box}
+  body[data-layout="graph"] #gfOpenBets,body[data-layout="graph"] #gfStatus{position:static!important}
+}

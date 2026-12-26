@@ -1,6 +1,6 @@
 (() => {
 "use strict";
-const LP_BUILD = {web: "v106", cache: "20261226f", android: "6.3.2", versionCode: 61, split: (window.LP_SPLIT && window.LP_SPLIT.runtime) || "web-lite"};
+const LP_BUILD = {web: "v107", cache: "20261226g", android: "6.3.3", versionCode: 62, split: (window.LP_SPLIT && window.LP_SPLIT.runtime) || "web-lite"};
 // v74 boot log: every init step timestamped; watchdog banner if boot stalls.
 window.__lpBootLog = [];
 window.__lpBoot = function (step, err) {
@@ -10465,7 +10465,29 @@ function applyLayout() {
     window.__lpGuiSig = sig;
     try { window.dispatchEvent(new CustomEvent("lp-layout-resize",{detail:{w:dev.w,h:dev.h,split:!!(dev.multiWindow||dev.split)}})); } catch (e) {}
   }
+  lpGuiLayoutGuard("applyLayout");
 }
+
+// v6.3.3 GUI glitch guard: Trade >=700px is viewport-locked (qol.css);
+// page scroll must never hide price/chart or lift BUY under the header,
+// and sidePanel scroll is clamped so it cannot sit in black void past
+// its modules. Entering Trade / layout change / resume re-anchors.
+function lpGuiLayoutGuard(why) {
+  try {
+    if (!document.querySelector("#view-trade.active")) return;
+    if (window.innerWidth >= 700 && (window.scrollY || 0) > 2)
+      window.scrollTo(0, 0);
+    const sp = document.querySelector("#sidePanel");
+    if (sp && sp.scrollHeight > 0) {
+      const max = Math.max(0, sp.scrollHeight - sp.clientHeight);
+      if (sp.scrollTop > max + 4) sp.scrollTop = max;
+    }
+    window.__lpGuiGuard = {why: why || "layout", at: Date.now(),
+      scrollY: Math.round(window.scrollY || 0),
+      sideScrollTop: sp ? Math.round(sp.scrollTop) : null};
+  } catch (e) {}
+}
+window.__lpGuiLayoutGuard = lpGuiLayoutGuard;
 window.__lpApplyLayout = applyLayout;
 let gfCacheAt = 0, gfReadiness = "", gfWatchdogN = 0;
 function gfRender(m, now) {
@@ -13101,7 +13123,7 @@ function lpSelfCheck() {
     return v; };
   try {
     add("context", "PASS", "view="+view+" tradeActive="+tradeActive+" scrollY="+scrollY+" viewport="+innerWidth+"x"+innerHeight);
-    add("build", LP_BUILD.android==="6.3.2"?"PASS":"FAIL", "Android "+LP_BUILD.android+" web "+LP_BUILD.web+" cache "+LP_BUILD.cache+" origin "+location.origin);
+    add("build", LP_BUILD.android==="6.3.3"?"PASS":"FAIL", "Android "+LP_BUILD.android+" web "+LP_BUILD.web+" cache "+LP_BUILD.cache+" origin "+location.origin);
     const scripts=[...document.scripts].map(s=>s.src).filter(Boolean);
     add("asset-versions", scripts.every(s=>s.includes(LP_BUILD.cache)||!s.includes("?v="))?"PASS":"FAIL", scripts.map(s=>s.split("/").pop()).join(" "));
     add("service-worker", "PASS", window.Capacitor?"native: SW disabled by design (killServiceWorker)":"web SW ok");
@@ -13257,6 +13279,43 @@ function lpSelfCheck() {
         " resume="+(window.__lpResumeSnapshot?window.__lpResumeSnapshot.view+" @"+new Date(window.__lpResumeSnapshot.at).toLocaleTimeString():"none yet")+
         " · core first, modules lazy, inactive views manual-on-open");
     }catch(e){add("unified-core","FAIL",String(e&&e.message||e));}
+    { // v6.3.3 gui-layout: screenshot geometry — BUY floating over
+      // header / graph missing / black void must FAIL, not pass.
+      const R = id => { const el = document.getElementById(id);
+        return el ? el.getBoundingClientRect() : null; };
+      const top = R("tradeTopCard"), ch = R("chartCard") || (cv ? cv.getBoundingClientRect() : null),
+        buy = R("tradeActions"), wal = R("walletCard"), side = R("sidePanel"),
+        tabs = R("gfTabs"), hdr = document.querySelector(".topbar")?.getBoundingClientRect();
+      const fmt = r => r ? Math.round(r.left)+","+Math.round(r.top)+" "+Math.round(r.width)+"x"+Math.round(r.height) : "missing";
+      const graphMode = document.body.dataset.layout === "graph";
+      const visibleCards = document.querySelectorAll("#sidePanel>.card:not(.gf-hidden)").length;
+      const buyPos = buy ? getComputedStyle(document.getElementById("tradeActions")).position : "missing";
+      const probs = [];
+      if (tradeActive) {
+        if (!top || top.height < 20) probs.push("price/top card missing");
+        if (!ch || ch.height < 120) probs.push("graph card missing/short");
+        if (hdr && top && top.top < hdr.bottom - 4) probs.push("top card under header");
+        if (hdr && buy && buy.top < hdr.bottom - 4) probs.push("BUY overlaps header");
+        if (ch && buy && buy.top < ch.bottom - 4) probs.push("BUY overlaps graph");
+        if (buy && wal && Math.abs(buy.width - wal.width) > Math.max(24, wal.width * 0.12))
+          probs.push("BUY width "+Math.round(buy.width)+" != wallet "+Math.round(wal.width));
+        if (buyPos !== "static") probs.push("BUY position="+buyPos);
+        if (innerWidth >= 700 && !document.body.classList.contains("mods-off")) {
+          if (!side || side.width < 240) probs.push("sidePanel missing/narrow");
+          if (side && wal && side.left < wal.right - 4) probs.push("sidePanel overlaps left column");
+          if (!visibleCards) probs.push("no visible modules (black void)");
+          if (graphMode && (!tabs || tabs.height < 20)) probs.push("gfTabs missing");
+        }
+        if (innerWidth >= 700 && scrollY > 2) probs.push("page scrolled "+scrollY+"px (graph hidden)");
+      }
+      add("gui-layout", !tradeActive ? "WARN" : (probs.length ? "FAIL" : "PASS"),
+        (!tradeActive ? "hidden-by-view (view="+view+") — open Trade and re-export; " : "") +
+        (probs.length ? probs.join("; ") + " · " : "geometry ok · ") +
+        "top="+fmt(top)+" chart="+fmt(ch)+" buy="+fmt(buy)+" pos="+buyPos+
+        " wallet="+fmt(wal)+" side="+fmt(side)+" tabs="+fmt(tabs)+
+        " visibleCards="+visibleCards+" scrollY="+scrollY+
+        " guard="+JSON.stringify(window.__lpGuiGuard||null));
+    }
     add("expand-state", "PASS", "modules="+document.querySelectorAll("#sidePanel>.card").length+" collapsed="+document.querySelectorAll("#sidePanel>.card.collapsed").length+" detailsOpen="+document.querySelectorAll("#sidePanel details[open]").length);
     add("resume", _rs.resumeMs==null?"WARN":(_rs.resumeMs<1500?"PASS":"WARN"),
       "resumes="+(_rs.count||0)+" lastHidden="+Math.round((_rs.lastHiddenMs||0)/1000)+"s resumeToPaint="+(_rs.resumeMs==null?"not measured yet (switch apps and back)":_rs.resumeMs+"ms")+" via="+(_rs.why||"-"));
@@ -18216,7 +18275,7 @@ document.addEventListener("visibilitychange",()=>{if(document.hidden)lpSaveResum
 window.addEventListener("pagehide",lpSaveResumeSnapshot);
 lpBootStage(0,"core graph, price, Auto, recorder",25);
 syncAutoUI(); try { renderAuto(nowS()); } catch (e) {}
-if ("serviceWorker" in navigator && location.protocol.startsWith("http") && !(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())) navigator.serviceWorker.register("sw.js?v=20261226f").catch(() => {});
+if ("serviceWorker" in navigator && location.protocol.startsWith("http") && !(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())) navigator.serviceWorker.register("sw.js?v=20261226g").catch(() => {});
 if ($("#feedRetryBtn")) $("#feedRetryBtn").onclick = () => {
   toast("Retrying Coinbase + Kalshi feeds…");
   try { connect(); } catch (e) {}

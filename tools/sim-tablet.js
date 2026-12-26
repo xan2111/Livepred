@@ -32,9 +32,11 @@ w.IntersectionObserver = class { observe() {} disconnect() {} unobserve() {} };
 d.elementFromPoint = (x, y) => { for (const [id, r] of Object.entries(RECTS))
   if (x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]) return d.getElementById(id);
   return d.body; };
-const RECTS = { chart: [10, 150, 760, 420], up: [10, 620, 370, 80], down: [390, 620, 370, 80],
-  perfChip: [1080, 10, 90, 24], hsPerf: [600, 60, 90, 40], headerTiles: [330, 45, 420, 70],
-  price: [20, 55, 200, 50], sidePanel: [790, 120, 470, 660],
+const RECTS = { headerTiles: [330, 72, 420, 56], price: [20, 72, 200, 50], hsPerf: [600, 72, 90, 40], chart: [10, 150, 760, 300], chartCard: [10, 142, 760, 316], tradeTopCard: [10, 70, 760, 64],
+  tradeActions: [10, 466, 760, 128], walletCard: [10, 602, 760, 120], gfTabs: [800, 76, 450, 44],
+  gfOpenBets: [10, 730, 1260, 36], gfStatus: [10, 770, 1260, 24],
+  up: [20, 476, 364, 56], down: [396, 476, 364, 56],
+  perfChip: [1080, 10, 90, 24], sidePanel: [790, 70, 470, 652],
   settingsCard: [10, 120, 1260, 660], 'view-settings': [0, 100, 1280, 700] };
 w.Element.prototype.getBoundingClientRect = function () {
   const r = RECTS[this.id] || [10, 10, 200, 60];
@@ -88,8 +90,8 @@ for (const f of ["split.js", "core.js", "knowledge.js", "native-bridge.js", "app
   catch (e) { scriptErrs.push(f + ": " + e.message); }
 }
 ok("boot: all scripts load", scriptErrs.length === 0, scriptErrs.join("; ") || "10 scripts");
-ok("boot: build is 6.3.2", !!(w.__lpBuild && w.__lpBuild.android === "6.3.2"), JSON.stringify(w.__lpBuild || {}));
-ok("boot: native bridge version exact", !!(w.__lpNative && w.__lpNative.version === "6.3.2"),
+ok("boot: build is 6.3.3", !!(w.__lpBuild && w.__lpBuild.android === "6.3.3"), JSON.stringify(w.__lpBuild || {}));
+ok("boot: native bridge version exact", !!(w.__lpNative && w.__lpNative.version === "6.3.3"),
    "bridge=" + (w.__lpNative && w.__lpNative.version));
 // 35k windows stub through app state if exposed, else count check is WARN-equivalent FAIL detail
 const st = w.__lpAppState || {};
@@ -251,10 +253,10 @@ setTimeout(async () => {
     const _l2 = w.__lpLevel2 && w.__lpLevel2.live();
     ok("level2 sampled top-20 live", !!(_l2 && _l2.levels.bids === 20 && _l2.imbalance != null),
        JSON.stringify(_l2 && {imb: _l2.imbalance, walls: _l2.walls.length}));
-    ok("bug report header exact v6.3.2", report.includes("App v6.3.2"), report.split("\n")[0]);
-    ok("bug report contains SELF-CHECK", report.includes("SELF-CHECK v6.3.2"),
+    ok("bug report header exact v6.3.3", report.includes("App v6.3.3"), report.split("\n")[0]);
+    ok("bug report contains SELF-CHECK", report.includes("SELF-CHECK v6.3.3"),
        report.includes("SELF-CHECK") ? report.match(/SELF-CHECK[^\n]*/)[0] : "missing");
-ok("self-check graph checks present", /split-layout/.test(report) && /graph-pixels/.test(report) && /graph-draw/.test(report) && /scroll-containers/.test(report) && /chart-ypan/.test(report) && /auto-guards/.test(report) && /chart-axis-fit/.test(report) && /chart-drag-frame/.test(report) && /settings-layout/.test(report) && /tile-wrap/.test(report) && /unified-core/.test(report) && /fit-toolbar/.test(report) && /oracle-read/.test(report));
+ok("self-check graph checks present", /split-layout/.test(report) && /graph-pixels/.test(report) && /graph-draw/.test(report) && /scroll-containers/.test(report) && /chart-ypan/.test(report) && /auto-guards/.test(report) && /chart-axis-fit/.test(report) && /chart-drag-frame/.test(report) && /settings-layout/.test(report) && /tile-wrap/.test(report) && /unified-core/.test(report) && /fit-toolbar/.test(report) && /oracle-read/.test(report) && /gui-layout/.test(report));
     // v6.3 unified core + manual heavy + Fit toolbar all layouts
     const coreStats=w.LP_CORE&&w.LP_CORE.scheduler.stats();
     ok("unified scheduler manual heavy registered", !!coreStats &&
@@ -354,9 +356,30 @@ ok("self-check graph checks present", /split-layout/.test(report) && /graph-pixe
        _ore?_ore.textContent.replace(/\s+/g," ").slice(0,220):"missing #oracleRead");
     ok("Oracle Read state plain display-only", !!(w.__lpOracleRead&&w.__lpOracleRead.title&&
        /the line/.test(w.__lpOracleRead.distance)), JSON.stringify(w.__lpOracleRead));
+
+    // v6.3.3 GUI glitch screenshot geometry: BUY floating over header,
+    // graph missing, black void — seeded rects + CSS + self-check.
+    { const R=id=>d.getElementById(id).getBoundingClientRect();
+      const top=R("tradeTopCard"),ch=R("chartCard"),buy=R("tradeActions"),wal=R("walletCard"),side=R("sidePanel");
+      ok("gui geometry: top>chart>BUY>wallet stacked, BUY full width",
+        top.bottom<=ch.top+8&&ch.bottom<=buy.top+8&&buy.bottom<=wal.top+8&&
+        Math.abs(buy.width-wal.width)<=24&&buy.top>=62,
+        JSON.stringify({top:[top.top,top.height],chart:[ch.top,ch.height],buy:[buy.top,buy.width],wallet:[wal.top,wal.width]}));
+      ok("gui geometry: sidePanel right, no overlap/black void",
+        side.left>=wal.right-4&&side.width>=240&&
+        d.querySelectorAll("#sidePanel>.card:not(.gf-hidden)").length>0,
+        "side="+side.left+","+side.top+" "+side.width+"x"+side.height);
+      const ta=d.querySelector("#tradeActions");
+      ok("gui BUY static in-flow full-width", w.getComputedStyle(ta).position==="static",
+        "position="+w.getComputedStyle(ta).position);
+      const gl=w.__lpSelfCheckRun().checks.find(c=>c.name==="gui-layout");
+      ok("gui-layout self-check PASS", !!gl&&gl.status==="PASS", gl&&gl.detail);
+      ok("gui guard anchored scroll", !!(w.__lpGuiGuard&&w.__lpGuiGuard.scrollY===0),
+        JSON.stringify(w.__lpGuiGuard||null));
+    }
     // v6.3.2 split-screen: half tablet 640x800 then back to full
     Object.defineProperty(w,"innerWidth",{value:640,configurable:true});
-    RECTS.chart=[10,150,600,304]; RECTS.sidePanel=[10,700,600,600];
+    RECTS.chart=[10,150,600,304]; RECTS.chartCard=[10,142,600,320]; RECTS.tradeTopCard=[10,70,600,64]; RECTS.tradeActions=[10,470,600,128]; RECTS.walletCard=[10,606,600,120]; RECTS.gfTabs=[10,734,600,44]; RECTS.sidePanel=[10,786,600,600];
     w.dispatchEvent(new w.Event("resize"));
     await new Promise(r=>setTimeout(r,700));
     const splitSc=w.__lpSelfCheckRun(); const splitCheck=splitSc.checks.find(c=>c.name==="split-layout");
@@ -366,7 +389,7 @@ ok("self-check graph checks present", /split-layout/.test(report) && /graph-pixe
     ok("split sidePanel no min-width overflow", w.getComputedStyle(d.querySelector("#sidePanel")).minWidth!=="520px",
        "minW="+w.getComputedStyle(d.querySelector("#sidePanel")).minWidth);
     Object.defineProperty(w,"innerWidth",{value:1280,configurable:true});
-    RECTS.chart=[10,150,760,420]; RECTS.sidePanel=[790,120,470,660];
+    RECTS.chart=[10,150,760,300]; RECTS.chartCard=[10,142,760,316]; RECTS.tradeTopCard=[10,70,760,64]; RECTS.tradeActions=[10,466,760,128]; RECTS.walletCard=[10,602,760,120]; RECTS.gfTabs=[800,76,450,44]; RECTS.sidePanel=[790,70,470,652];
     w.dispatchEvent(new w.Event("resize"));
     await new Promise(r=>setTimeout(r,700));
     ok("full restore after split", d.body.dataset.split==="0"&&cv.clientWidth===760&&cv.width===1140,

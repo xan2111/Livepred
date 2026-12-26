@@ -1,20 +1,19 @@
 {
   "app": "Livepred",
   "package": "app.livepred",
-  "versionName": "6.3.2",
-  "versionCode": 61,
-  "webCache": "20261226f",
+  "versionName": "6.3.3",
+  "versionCode": 62,
+  "webCache": "20261226g",
   "apkUrl": "https://livepred.gokublueslayerio.workers.dev/livepred-android-debug.apk",
-  "sha256": "3dbe7ee32d27e96e7c7acf04fab1a584613da3389e927e9446f8fa3cfa36f723",
+  "sha256": "5b0aac036a1de6c6ef0a51dc0e68b9608fce361e9fbf74a02c5ae772857009f8",
   "sizeBytes": 4680466,
   "minAndroidSdk": 23,
   "mandatory": false,
-  "publishedAt": "2026-12-26T13:46:00Z",
+  "publishedAt": "2026-12-26T15:21:04Z",
   "changelog": [
-    "v6.3.2 Oracle Read card: pattern, confirmation, invalidation, distance, lean \u2014 existing Knowledge+Oracle, display only",
-    "GUI/perf audit fixes: hidden-gated retry polls, web-lite stubs, packaging Stored check",
-    "Install over v6.3.1, do not uninstall"
+    "v6.3.3 GUI glitch fix: Trade viewport-locked, graph visible, BUY full-width in-flow, modules sole scroller, gui-layout SELF-CHECK",
+    "Install over v6.3.2, do not uninstall"
   ],
-  "web": "v106",
-  "cache": "20261226f"
+  "web": "v107",
+  "cache": "20261226g"
 }
