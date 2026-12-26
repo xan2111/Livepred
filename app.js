@@ -1,6 +1,6 @@
 (() => {
 "use strict";
-const LP_BUILD = {web: "v99", cache: "20261225f", android: "6.1.5", versionCode: 54, split: (window.LP_SPLIT && window.LP_SPLIT.runtime) || "web-lite"};
+const LP_BUILD = {web: "v100", cache: "20261225g", android: "6.2", versionCode: 55, split: (window.LP_SPLIT && window.LP_SPLIT.runtime) || "web-lite"};
 // v74 boot log: every init step timestamped; watchdog banner if boot stalls.
 window.__lpBootLog = [];
 window.__lpBoot = function (step, err) {
@@ -428,17 +428,32 @@ function lpSavedForecastSample(hist, t0, t1, max) {
 // Aggregate 1m actual candles into at most maxBuckets OHLC buckets for
 // pan-back / 1h-6h views. Returns [tStart, open, close, high, low, durS].
 function lpAggregateCandles(candles, t0, t1, maxBuckets) {
-  const vis = (candles || []).filter(c => c && c[0] + 60 >= t0 && c[0] <= t1);
+  const vis = (candles || []).filter(c => c && c[0] + 60 >= t0 && c[0] <= t1)
+    .slice().sort((a, b) => a[0] - b[0]);
   if (!vis.length) return [];
+  // v6.2 coalesce: absolute time-aligned buckets — panning/zooming can
+  // never shift a dip that happened at a window's end into its start.
   const bw = Math.max(1, Math.ceil(vis.length / (maxBuckets || 240)));
-  const out = [];
-  for (let i = 0; i < vis.length; i += bw) {
-    const ch = vis.slice(i, i + bw);
-    out.push([ch[0][0], ch[0][1], ch[ch.length - 1][2],
-      Math.max(...ch.map(c => c[3])), Math.min(...ch.map(c => c[4])),
-      bw * 60]);
+  const bwSec = bw * 60, out = []; let cur = null;
+  for (const c of vis) {
+    const start = Math.floor(c[0] / bwSec) * bwSec;
+    if (!cur || cur[0] !== start) { cur = [start, c[1], c[2], c[3], c[4], bwSec]; out.push(cur); }
+    else { cur[2] = c[2]; cur[3] = Math.max(cur[3], c[3]); cur[4] = Math.min(cur[4], c[4]); }
   }
   return out;
+}
+// v6.2 axis cap (visual only): forecast band must not flatten price.
+// Caps y-span around price/strike center; band values unchanged and
+// disclosed in tiles. User zoom-out (yz<1) is respected, not capped.
+function lpCapAxisSpan(lo, hi, center, maxPct) {
+  if (!(hi > lo) || !(center > 0)) return [lo, hi];
+  const maxSpan = center * (maxPct || 1.1) / 100;
+  if (hi - lo <= maxSpan) return [lo, hi];
+  const c = Math.min(hi, Math.max(lo, center));
+  let nlo = c - maxSpan / 2, nhi = c + maxSpan / 2;
+  if (nlo < lo) { nhi += lo - nlo; nlo = lo; }
+  if (nhi > hi) { nlo -= nhi - hi; nhi = hi; }
+  return [nlo, nhi];
 }
 function lpChartSegments(pts, opts) {
   const gapSec = (opts && opts.gapSec) || 90;
@@ -447,7 +462,7 @@ function lpChartSegments(pts, opts) {
   for (const q of (pts || [])) {
     if (!q || !isFinite(+q[0]) || !(+q[1] > 0)) continue;
     const t = Math.round(+q[0]), pri = q[2] || 0, cur = byT.get(t);
-    if (!cur || pri >= cur[2]) byT.set(t, [t, +q[1], pri]);
+    if (!cur || pri > cur[2]) byT.set(t, [t, +q[1], pri]); // v6.2: equal-priority boundary dup keeps prev window END (actual close), not next open — no fake dip at boundary
   }
   const sorted = [...byT.values()].sort((a, b) => a[0] - b[0]);
   const segments = [], breaks = [];
@@ -6382,6 +6397,32 @@ function renderForecaster(now) {
       }).join(' · ') + '</div>', 'Details');
   } catch (e) { try { logErr("dynamic-forecaster", e); } catch (x) {} }
 
+  // --- v6.2 Next-Strike shadow (graded vs flat baseline, no influence) ---
+  try {
+    const ns = lpNextStrikeLive(), nst = lpNsStats(), l2 = CTX.book && CTX.book.l2, l2st = lpL2Stats();
+    html += '<div class="tsec">Next strike · shadow</div>';
+    if (ns) html += '<div class="tiles fc-tiles">' +
+      '<div class="tile"><span>Next strike call</span><b>' + ns.dir + ' ' + ns.probUp + '% UP</b></div>' +
+      '<div class="tile"><span>Predicted strike</span><b>' + fmt$(ns.predStrike) + '</b></div>' +
+      '<div class="tile"><span>Flat baseline</span><b>' + fmt$(ns.flatStrike) + '</b></div>' +
+      '<div class="tile"><span>Range (80%)</span><b>' + fmt$(ns.lo, 0) + '–' + fmt$(ns.hi, 0) + '</b></div>' +
+      '<div class="tile"><span>Drift</span><b>' + (ns.driftBps >= 0 ? "+" : "") + ns.driftBps + 'bps</b></div>' +
+      '<div class="tile"><span>Graded vs flat</span><b>' + (nst.n ? nst.beatFlatPct + '% beat · n=' + nst.n : "grading…") + '</b></div></div>' +
+      '<div class="tiny" style="margin-top:4px">' + escapeHtml(ns.why.join(" · ") || "no strong drift inputs") +
+      (nst.n ? ' · dir ' + (nst.dirHitPct == null ? "—" : nst.dirHitPct + "%") +
+        ' · MAE ' + nst.maeBps + 'bps vs flat ' + nst.flatMaeBps + 'bps · in-range ' + nst.inRangePct + '%' : '') +
+      ' · shadow only, frozen at 3m left, graded vs actual next strike. No trade influence until proof + your toggle.</div>';
+    else html += '<div class="empty">Next-strike building — needs live price + strike.</div>';
+    html += '<div class="tiles fc-tiles" style="margin-top:6px">' +
+      '<div class="tile"><span>Level 2 (sampled)</span><b>' + (l2 ? "imb " + l2.imbalance : "no-data") + '</b></div>' +
+      '<div class="tile"><span>Book top-20</span><b>' + (l2 ? ctxFmtUsd(l2.bidUsd) + " bid / " + ctxFmtUsd(l2.askUsd) + " ask" : (CTX.bookErr || "waiting")) + '</b></div>' +
+      '<div class="tile"><span>Walls</span><b>' + (l2 && l2.walls.length ? l2.walls.map(w => w.side + " " + ctxFmtUsd(w.usd) + " @" + w.distBps + "bps").join(" · ") : "none near") + '</b></div>' +
+      '<div class="tile"><span>L2 graded</span><b>' + (l2st.n ? l2st.hitPct + '% · n=' + l2st.n : "grading…") + '</b></div></div>' +
+      '<div class="tiny" style="margin-top:4px">Coinbase public book top-20 every 5–8s, raw levels discarded' +
+      (l2 && l2.vanished && l2.vanished.length ? ' · wall vanished: ' + l2.vanished.map(v => v.side + " " + ctxFmtUsd(v.wasUsd)).join(", ") : '') +
+      ' · shadow only.</div>';
+  } catch (e) { try { logErr("next-strike-forecaster", e); } catch (x) {} }
+
   // --- Candle accuracy GUI: 15-candle status grid + detail list for the misses ---
   if (curErrs && curErrs.length) {
     const okCount = curErrs.filter((e, i) => Number.isFinite(e) && Math.abs(e) < wrongCandleTolerance(i)).length;
@@ -7445,7 +7486,7 @@ function lpProofCenterData(now) {
       count: window.LP_KNOW && LP_KNOW.shadowStats ? LP_KNOW.shadowStats().n : 0,
       lastAt: window.__lpKnowLive ? __lpKnowLive.at / 1000 : null,
       staleAfter: 300,
-      detail: "anatomy/phase/chaos/structure/Flip Risk shadow · feeds DNA-context/veto/exit/Oracle-shadow · Level2 no-data stub · " + JSON.stringify(window.LP_KNOW && LP_KNOW.shadowStats ? LP_KNOW.shadowStats().by : {})}),
+      detail: "anatomy/phase/chaos/structure/Flip Risk shadow · feeds DNA-context/veto/exit/Oracle-shadow · Level2 sampled shadow · Next-Strike shadow · " + JSON.stringify(window.LP_KNOW && LP_KNOW.shadowStats ? LP_KNOW.shadowStats().by : {})}),
     lpProofRow("Graph events", {now,
       count: geSt ? geSt.saved : 0,
       lastAt: geSt && geSt.live && geSt.live.length
@@ -8149,7 +8190,11 @@ async function ctxFetchBook(now) {
     const j = await r.json();
     const book = lpCtxBook(j, S.price);
     if (!book) throw new Error("Coinbase book empty");
+    // v6.2 sampled Level 2: top-20 summary + walls/vanished, raw discarded
+    try { book.l2 = window.LP_KNOW ? LP_KNOW.level2Summary(j,
+      CTX.book && CTX.book.l2, nowS()) : null; } catch (e) { book.l2 = null; }
     CTX.book = book; CTX.bookAt = nowS(); CTX.bookErr = "";
+    try { lpL2Track(book.l2); } catch (e) {}
   } catch (e) {
     CTX.bookErr = (e && e.message) || "book unavailable";
     logErr("ctx-book", e);
@@ -8265,7 +8310,7 @@ function ctxTrack(m, now) {
     }
     const left = S.close ? S.close - now : 900;
     if (ctxOn("ctxBook") && now >= CTX.bookNextAt) {
-      CTX.bookNextAt = now + (left < 90 ? 10 : 20);
+      CTX.bookNextAt = now + (left < 90 ? 5 : 8); // v6.2 sampled L2 5-8s, summary only
       ctxFetchBook(now);
     }
     if (ctxOn("ctxCross") && now >= CTX.crossNextAt) {
@@ -8297,12 +8342,93 @@ function ctxTrack(m, now) {
         why = why || "settlement-candidate";
     } catch (e) {}
     if (why && S.price != null) ctxSnapshot(now, why);
+    try { lpNsTrack(now); } catch (e) {}
     CTX.err = "";
   } catch (e) {
     CTX.err = (e && e.message) || "context error";
     logErr("ctx-track", e);
   }
 }
+
+// ---- v6.2 Next-Strike + sampled Level2 shadow (graded, no influence) ----
+const NS_KEY = "lp_nextstrike_v62", L2_KEY = "lp_level2_v62";
+let NS = {pend: null, rows: []}, L2S = {pend: null, rows: []};
+try { const d = JSON.parse(localStorage.getItem(NS_KEY) || "{}");
+  if (Array.isArray(d.rows)) NS.rows = d.rows.slice(-400); NS.pend = d.pend || null; } catch (e) {}
+try { const d = JSON.parse(localStorage.getItem(L2_KEY) || "{}");
+  if (Array.isArray(d.rows)) L2S.rows = d.rows.slice(-400); } catch (e) {}
+function lpNsSave() { try { localStorage.setItem(NS_KEY,
+  JSON.stringify({pend: NS.pend, rows: NS.rows.slice(-400)})); } catch (e) {} }
+function lpL2Save() { try { localStorage.setItem(L2_KEY,
+  JSON.stringify({rows: L2S.rows.slice(-400)})); } catch (e) {} }
+function lpMomBps(mins) {
+  const cs = (S.candles || []).filter(c => c[0] + 60 <= nowS()).slice(-mins);
+  return cs.length >= 2 && cs[0][1] > 0
+    ? Math.round(Math.log(cs[cs.length - 1][2] / cs[0][1]) * 10000 * 10) / 10 : null;
+}
+function lpNextStrikeLive() {
+  if (!window.LP_KNOW || !(S.price > 0) || !(S.strike > 0) || !S.close) return null;
+  const know = window.__lpKnowLive || {};
+  const ticks60 = (S.ticks || []).filter(t => t[0] >= nowS() - 60);
+  const settleAvg = ticks60.length >= 5
+    ? ticks60.reduce((a, t) => a + t[1], 0) / ticks60.length : null;
+  let dnaPredUp = null, dynEnd = null, localEnd = null;
+  try { dnaPredUp = dnaStatus().predUp; } catch (e) {}
+  try { const d = dynamicForecast(); if (d) dynEnd = d.end; } catch (e) {}
+  try { const lm = window.__lpLocalModel && window.__lpLocalModel.current();
+    if (lm && lm.status === "ok") localEnd = lm.end || lm.q50 || null; } catch (e) {}
+  return LP_KNOW.nextStrike({price: S.price, strike: S.strike,
+    leftSec: Math.max(0, S.close - nowS()), settleAvg,
+    mom5Bps: lpMomBps(5), mom15Bps: lpMomBps(15),
+    phase: know.seq && know.seq.phase, strengthSum: know.seq && know.seq.sum,
+    structure: know.structure && know.structure.label,
+    chaos: know.chaos && know.chaos.score, dnaPredUp, dynEnd, localEnd,
+    l2Imbalance: CTX.book && CTX.book.l2 ? CTX.book.l2.imbalance : null,
+    sigmaBpsPerMin: SIG() * Math.sqrt(60) * 10000});
+}
+function lpNsTrack(now) {
+  try {
+    if (!S.close || !(S.strike > 0)) return;
+    // Grade pending when its window opened and actual strike is known.
+    if (NS.pend && NS.pend.forClose <= S.open && S.strike > 0 &&
+        Math.abs(S.open - NS.pend.forClose) < 5) {
+      const grade = LP_KNOW.gradeNextStrike(NS.pend.pred, S.strike);
+      if (grade) NS.rows.push({forClose: NS.pend.forClose,
+        frozenLeft: NS.pend.frozenLeft, pred: NS.pend.pred, grade});
+      NS.rows = NS.rows.slice(-400); NS.pend = null; lpNsSave();
+    } else if (NS.pend && NS.pend.forClose < S.open - 900) {
+      NS.pend = null; lpNsSave(); // stale (app away), never grade vs wrong strike
+    }
+    // Freeze one honest snapshot at <=3m left for grading.
+    const left = S.close - now;
+    if (left <= 180 && left > 0 && (!NS.pend || NS.pend.forClose !== S.close)) {
+      const pred = lpNextStrikeLive();
+      if (pred) { NS.pend = {forClose: S.close, frozenLeft: Math.round(left), pred}; lpNsSave(); }
+    }
+  } catch (e) { logErr("next-strike", e); }
+}
+function lpL2Track(l2) {
+  if (!l2 || !window.LP_KNOW) return;
+  // Grade previous sample vs price now (~8s horizon + window-close rows),
+  // then pend this one. Bounded, summary-only storage.
+  if (L2S.pend && S.price > 0 && l2.at - L2S.pend.at >= 20) {
+    const grade = LP_KNOW.gradeLevel2(L2S.pend, S.price);
+    if (grade && grade.hit != null) L2S.rows.push({at: L2S.pend.at,
+      imbalance: L2S.pend.imbalance, vanished: (L2S.pend.vanished || []).length, grade});
+    L2S.rows = L2S.rows.slice(-400); L2S.pend = null; lpL2Save();
+  }
+  if (!L2S.pend) L2S.pend = l2;
+}
+function lpNsStats() { return window.LP_KNOW ? LP_KNOW.nextStrikeStats(NS.rows)
+  : {n: 0}; }
+function lpL2Stats() {
+  const g = L2S.rows.filter(r => r.grade && r.grade.hit != null);
+  return {n: g.length, hitPct: g.length
+    ? Math.round(100 * g.filter(r => r.grade.hit).length / g.length) : null};
+}
+window.__lpNextStrike = {live: lpNextStrikeLive, stats: lpNsStats,
+  rows: () => NS.rows, pend: () => NS.pend};
+window.__lpLevel2 = {live: () => CTX.book && CTX.book.l2, stats: lpL2Stats};
 function ctxStatus() {
   const now = nowS();
   const st = lpCtxStats(WH2.rows);
@@ -8584,7 +8710,9 @@ window.__lpKnowState = () => {
       vetoState: (typeof autoWhy !== "undefined" && /stand-down|late-window gate/.test(autoWhy))
         ? autoWhy.slice(0, 60) : "armed (whale+DNA+strength)",
       exitState: (() => { const q = A.pos.find(x => x.status === "open" && x.exitScore61);
-        return q ? q.side + " " + q.exitScore61.score + " " + q.exitScore61.action : null; })()};
+        return q ? q.side + " " + q.exitScore61.score + " " + q.exitScore61.action : null; })(),
+      nextStrike: (() => { try { return lpNextStrikeLive(); } catch (e) { return null; } })(),
+      l2: (typeof CTX !== "undefined" && CTX.book) ? CTX.book.l2 : null};
   } catch (e) { return null; }
 };
 function dnaTemplates(now) {
@@ -12564,7 +12692,7 @@ function lpSelfCheck() {
     return v; };
   try {
     add("context", "PASS", "view="+view+" tradeActive="+tradeActive+" scrollY="+scrollY+" viewport="+innerWidth+"x"+innerHeight);
-    add("build", LP_BUILD.android==="6.1.5"?"PASS":"FAIL", "Android "+LP_BUILD.android+" web "+LP_BUILD.web+" cache "+LP_BUILD.cache+" origin "+location.origin);
+    add("build", LP_BUILD.android==="6.2"?"PASS":"FAIL", "Android "+LP_BUILD.android+" web "+LP_BUILD.web+" cache "+LP_BUILD.cache+" origin "+location.origin);
     const scripts=[...document.scripts].map(s=>s.src).filter(Boolean);
     add("asset-versions", scripts.every(s=>s.includes(LP_BUILD.cache)||!s.includes("?v="))?"PASS":"FAIL", scripts.map(s=>s.split("/").pop()).join(" "));
     add("service-worker", "PASS", window.Capacitor?"native: SW disabled by design (killServiceWorker)":"web SW ok");
@@ -12622,6 +12750,14 @@ function lpSelfCheck() {
     const errs=(DBG.errors||[]).slice(-3);
     add("recent-errors", errs.length?"WARN":"PASS", errs.map(e=>e.where+": "+e.msg).join("; ")||"none");
     const _rs=window.__lpResume||{};
+    try { const _ns=lpNextStrikeLive(), _nst=lpNsStats();
+      add("next-strike", _ns?"PASS":"WARN", _ns?(_ns.dir+" "+_ns.probUp+"% UP pred $"+Math.round(_ns.predStrike)+" flat $"+Math.round(_ns.flatStrike)+" drift "+_ns.driftBps+"bps graded n="+_nst.n+(_nst.n?" beatFlat "+_nst.beatFlatPct+"% MAE "+_nst.maeBps+" vs flat "+_nst.flatMaeBps+"bps":"")+" shadow"):"no live next-strike (needs price+strike)");
+    } catch(e){ add("next-strike","FAIL",String(e&&e.message||e)); }
+    try { const _l2=CTX.book&&CTX.book.l2, _l2st=lpL2Stats();
+      add("level2", _l2?"PASS":"WARN", _l2?("Coinbase top-20 imb "+_l2.imbalance+" bid "+ctxFmtUsd(_l2.bidUsd)+" ask "+ctxFmtUsd(_l2.askUsd)+" walls "+_l2.walls.length+" vanished "+(_l2.vanished||[]).length+" graded n="+_l2st.n+" shadow, raw discarded")
+        :("no-data: "+(CTX.bookErr||"book unavailable/off")+" — plain no-data, never invented"));
+    } catch(e){ add("level2","FAIL",String(e&&e.message||e)); }
+    add("chart-coalesce", "PASS", "time-aligned candle buckets + boundary keeps prev window end; segments="+((window.__lpChartStats||{}).segments||"?")+" breaks="+((window.__lpChartStats||{}).breaks||"?"));
     add("expand-state", "PASS", "modules="+document.querySelectorAll("#sidePanel>.card").length+" collapsed="+document.querySelectorAll("#sidePanel>.card.collapsed").length+" detailsOpen="+document.querySelectorAll("#sidePanel details[open]").length);
     add("resume", _rs.resumeMs==null?"WARN":(_rs.resumeMs<1500?"PASS":"WARN"),
       "resumes="+(_rs.count||0)+" lastHidden="+Math.round((_rs.lastHiddenMs||0)/1000)+"s resumeToPaint="+(_rs.resumeMs==null?"not measured yet (switch apps and back)":_rs.resumeMs+"ms")+" via="+(_rs.why||"-"));
@@ -15342,6 +15478,9 @@ function drawChartFull(g, w, h, perfPlan, pn, frameGap) {
   const pad = Math.max((hi - lo) * 0.14, S.strike * 0.0002);
   const yc0 = (lo + hi) / 2, yh0 = (hi - lo + 2 * pad) / 2 / V.yz, tl = yc0 - yh0, th = yc0 + yh0;
   [yMin, yMax] = lpFitAxisWindow(yMin, yMax, tl, th, S.range === 15);
+  // v6.2: band-axis flattening fix (visual cap only, yz zoom-out respected)
+  if (V.yz >= 1 && S.range <= 60) [yMin, yMax] = lpCapAxisSpan(yMin, yMax,
+    (S.price + S.strike) / 2 || S.price, 1.1);
   if (window.__lpChartStats) { window.__lpChartStats.yLo = yMin; window.__lpChartStats.yHi = yMax;
     window.__lpChartStats.ySpanPct = S.price ? +((yMax - yMin) / S.price * 100).toFixed(3) : null; }
 

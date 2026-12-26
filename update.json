@@ -1,19 +1,19 @@
 {
   "app": "Livepred",
   "package": "app.livepred",
-  "versionName": "6.1.5",
-  "versionCode": 54,
-  "webCache": "20261225f",
+  "versionName": "6.2",
+  "versionCode": 55,
+  "webCache": "20261225g",
   "apkUrl": "https://livepred.gokublueslayerio.workers.dev/livepred-android-debug.apk",
-  "sha256": "bacd6adb7e452cb3074229e2fda0843005dae8e95cbf514b9cbec55158645c95",
-  "sizeBytes": 4647631,
+  "sha256": "742eb149dd6d02e455f03562bb85da6d22aec8fbe9badd5beafe28ef8d67cab1",
+  "sizeBytes": 4651727,
   "minAndroidSdk": 23,
   "mandatory": false,
-  "publishedAt": "2026-12-25T12:52:55Z",
+  "publishedAt": "2026-12-26T04:13:31Z",
   "changelog": [
-    "v6.1.5 properly signed rebuild: storage quota toast >82%, quote normalize helpers wired, zoom reflow + light self-check, resume debounce 180ms",
-    "Install over v6.1.4, do not uninstall"
+    "v6.2 next-strike shadow graded vs flat baseline; sampled Coinbase Level 2 top-20 walls/vanished shadow; candle coalesce time-aligned buckets + boundary fix; band-axis cap",
+    "Install over v6.1.5, do not uninstall"
   ],
-  "web": "v99",
-  "cache": "20261225f"
+  "web": "v100",
+  "cache": "20261225g"
 }

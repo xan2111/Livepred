@@ -233,12 +233,18 @@
         bucketSec<3600?"15-min candles":"hourly candles"};
   }
   function aggregate(candles,t0,t1,maxBuckets){
-    const vis=(candles||[]).filter(c=>c&&c[0]+60>=t0&&c[0]<=t1);
+    const vis=(candles||[]).filter(c=>c&&c[0]+60>=t0&&c[0]<=t1)
+      .slice().sort((a,b)=>a[0]-b[0]);
     if(!vis.length)return[];
-    const bw=Math.max(1,Math.ceil(vis.length/(maxBuckets||240))),out=[];
-    for(let i=0;i<vis.length;i+=bw){const ch=vis.slice(i,i+bw);
-      out.push([ch[0][0],ch[0][1],ch[ch.length-1][2],
-        Math.max(...ch.map(c=>c[3])),Math.min(...ch.map(c=>c[4])),bw*60]);}
+    // v6.2 coalesce: buckets aligned to absolute time grid, so panning
+    // never shifts a dip into the wrong window/minute.
+    const bw=Math.max(1,Math.ceil(vis.length/(maxBuckets||240)));
+    const bwSec=bw*60,out=[];let cur=null;
+    for(const c of vis){
+      const start=Math.floor(c[0]/bwSec)*bwSec;
+      if(!cur||cur[0]!==start){cur=[start,c[1],c[2],c[3],c[4],bwSec];out.push(cur);}
+      else{cur[2]=c[2];cur[3]=Math.max(cur[3],c[3]);cur[4]=Math.min(cur[4],c[4]);}
+    }
     return out;
   }
   // Old-window tick tiering: keep 1s aggregates + path; never delete
@@ -267,6 +273,122 @@
       ticksKept:true,retention:"unchanged"};
     snap.bytes=JSON.stringify(snap).length;return snap;
   }
+
+  // ---- v6.2 next-strike prediction (shadow, graded vs flat baseline) ----
+  // Next strike = settlement average around next open, so it DRIFTS with
+  // trend; copying current strike flat (old behavior) ignores momentum.
+  // Inputs are actuals only; missing inputs contribute 0, never invented.
+  function nextStrike(o){
+    o=o||{};const price=+o.price,strike=+o.strike;
+    if(!(price>0)||!(strike>0))return null;
+    const leftMin=clamp((o.leftSec==null?450:o.leftSec)/60,0,15);
+    const sigmaBpsMin=o.sigmaBpsPerMin>0?o.sigmaBpsPerMin:6;
+    const why=[];let driftBps=0;
+    // Anchor: where price sits vs strike now carries into next average.
+    const cushionBps=(price/strike-1)*10000;
+    const carry=clamp(leftMin/15,0.15,1); // late window: average mostly set
+    driftBps+=cushionBps*(1-carry*0.55);
+    if(Math.abs(cushionBps)>=3)why.push("cushion "+r2(cushionBps)+"bps");
+    // Settlement-average drift: trailing avg vs strike (actual ticks).
+    if(o.settleAvg>0){const sd=(o.settleAvg/strike-1)*10000;
+      driftBps+=sd*0.35;if(Math.abs(sd)>=3)why.push("settle-avg drift "+r2(sd)+"bps");}
+    // Momentum persistence, decayed by phase.
+    const mom5=o.mom5Bps==null?0:+o.mom5Bps, mom15=o.mom15Bps==null?0:+o.mom15Bps;
+    let phaseMult=1;
+    if(o.phase==="accelerating")phaseMult=1.25;
+    else if(o.phase==="exhausting")phaseMult=0.35;
+    else if(o.phase==="reversing?")phaseMult=-0.3;
+    else if(o.phase==="neutral/chop")phaseMult=0.45;
+    const momDrift=(mom5*0.55+mom15*0.2)*Math.sqrt(Math.max(leftMin,0.5)/5)*phaseMult;
+    driftBps+=clamp(momDrift,-40,40);
+    if(Math.abs(mom5)>=4)why.push("mom5 "+r2(mom5)+"bps x"+phaseMult+" ("+(o.phase||"phase?")+")");
+    if(o.strengthSum!=null&&Math.abs(o.strengthSum)>=60){
+      driftBps+=clamp(o.strengthSum/40,-6,6);why.push("strength Σ"+o.strengthSum);}
+    if(o.structure==="uptrend HH/HL"){driftBps+=2.5;why.push("HH/HL");}
+    else if(o.structure==="downtrend LH/LL"){driftBps-=2.5;why.push("LH/LL");}
+    if(o.dnaPredUp!=null){const t=clamp((o.dnaPredUp-50)/12,-3,3);
+      driftBps+=t;if(Math.abs(t)>=1)why.push("DNA "+Math.round(o.dnaPredUp)+"% UP");}
+    if(o.dynEnd>0){const d=(o.dynEnd/strike-1)*10000;driftBps+=clamp(d*0.18,-8,8);
+      if(Math.abs(d)>=5)why.push("dynamic end "+r2(d)+"bps");}
+    if(o.localEnd>0){const d=(o.localEnd/strike-1)*10000;driftBps+=clamp(d*0.12,-6,6);}
+    if(o.l2Imbalance!=null&&Math.abs(o.l2Imbalance)>=0.25){
+      driftBps+=clamp(o.l2Imbalance*3,-3,3);why.push("L2 imbalance "+o.l2Imbalance);}
+    const chaosW=o.chaos!=null&&o.chaos>=65?1.35:1;
+    const halfBps=Math.max(3,sigmaBpsMin*Math.sqrt(Math.max(leftMin,1))*1.28*chaosW);
+    const pred=strike*(1+driftBps/10000);
+    const z=driftBps/Math.max(halfBps/1.28,1);
+    const probUp=Math.round(clamp(50+30*Math.tanh(z*0.7),6,94));
+    return {dir:Math.abs(driftBps)<1.5?"FLAT":driftBps>0?"UP":"DOWN",
+      probUp,predStrike:r2(pred),flatStrike:r2(strike),
+      lo:r2(strike*(1+(driftBps-halfBps)/10000)),
+      hi:r2(strike*(1+(driftBps+halfBps)/10000)),
+      driftBps:r2(driftBps),halfBps:r2(halfBps),why,
+      note:"shadow: graded vs actual next strike + flat baseline; no trade influence"};
+  }
+  function gradeNextStrike(pred,actualStrike){
+    if(!pred||!(actualStrike>0)||!(pred.flatStrike>0))return null;
+    const moveBps=(actualStrike/pred.flatStrike-1)*10000;
+    const errBps=Math.abs(actualStrike-pred.predStrike)/pred.flatStrike*10000;
+    const flatErrBps=Math.abs(moveBps);
+    const dirHit=Math.abs(moveBps)<1?null:
+      (pred.dir==="FLAT"?false:(moveBps>0)===(pred.dir==="UP"));
+    return {actualStrike:r2(actualStrike),moveBps:r2(moveBps),
+      errBps:r2(errBps),flatErrBps:r2(flatErrBps),
+      beatFlat:errBps<flatErrBps,dirHit,
+      inRange:actualStrike>=pred.lo&&actualStrike<=pred.hi};
+  }
+  function nextStrikeStats(rows){
+    const g=(rows||[]).filter(r=>r&&r.grade);
+    if(!g.length)return{n:0,dirHitPct:null,beatFlatPct:null,maeBps:null,flatMaeBps:null,inRangePct:null};
+    const dh=g.filter(r=>r.grade.dirHit!=null);
+    const avg=f=>r2(g.reduce((s,r)=>s+f(r),0)/g.length);
+    return {n:g.length,
+      dirHitPct:dh.length?Math.round(100*dh.filter(r=>r.grade.dirHit).length/dh.length):null,
+      beatFlatPct:Math.round(100*g.filter(r=>r.grade.beatFlat).length/g.length),
+      maeBps:avg(r=>r.grade.errBps),flatMaeBps:avg(r=>r.grade.flatErrBps),
+      inRangePct:Math.round(100*g.filter(r=>r.grade.inRange).length/g.length)};
+  }
+  // ---- v6.2 sampled Level 2 (actual public book, top-20, raw discarded) ----
+  function level2Summary(book,prev,nowSec){
+    if(!book||!Array.isArray(book.bids)||!Array.isArray(book.asks)||
+       !book.bids.length||!book.asks.length)return null;
+    const norm=(levels,side)=>(levels||[]).slice(0,20).map(lv=>{
+      const px=+lv[0],sz=+lv[1];
+      return px>0&&sz>0?{side,px:r2(px),sz,usd:Math.round(px*sz)}:null;
+    }).filter(Boolean);
+    const bids=norm(book.bids,"bid"),asks=norm(book.asks,"ask");
+    if(!bids.length||!asks.length)return null;
+    const mid=(bids[0].px+asks[0].px)/2;
+    const sum=a=>a.reduce((s,x)=>s+x.usd,0);
+    const bidUsd=sum(bids),askUsd=sum(asks);
+    const walls=[...bids,...asks].filter(w=>Math.abs(w.px/mid-1)*10000<=25)
+      .sort((a,b)=>b.usd-a.usd).slice(0,3)
+      .map(w=>({side:w.side,px:w.px,usd:w.usd,
+        distBps:r2(Math.abs(w.px/mid-1)*10000)}));
+    // Disappearing walls: previous top wall gone or shrunk >60% nearby.
+    const vanished=[];
+    if(prev&&Array.isArray(prev.walls))for(const pw of prev.walls){
+      const cur=[...bids,...asks].filter(w=>w.side===pw.side&&
+        Math.abs(w.px-pw.px)/pw.px*10000<=3).sort((a,b)=>b.usd-a.usd)[0];
+      if(pw.usd>=250000&&(!cur||cur.usd<pw.usd*0.4))
+        vanished.push({side:pw.side,px:pw.px,wasUsd:pw.usd,
+          nowUsd:cur?cur.usd:0});
+    }
+    return {at:nowSec||null,mid:r2(mid),bestBid:bids[0].px,bestAsk:asks[0].px,
+      spreadBps:r2((asks[0].px-bids[0].px)/mid*10000),
+      levels:{bids:bids.length,asks:asks.length},bidUsd,askUsd,
+      imbalance:bidUsd+askUsd>0?r2((bidUsd-askUsd)/(bidUsd+askUsd)):null,
+      walls,vanished,
+      note:"Coinbase public book top-20 sampled; raw levels discarded; shadow"};
+  }
+  // Grade an L2 imbalance call vs actual price move over horizon.
+  function gradeLevel2(snap,priceLater){
+    if(!snap||snap.imbalance==null||!(snap.mid>0)||!(priceLater>0))return null;
+    const moveBps=(priceLater/snap.mid-1)*10000;
+    const call=Math.abs(snap.imbalance)<0.15?"FLAT":snap.imbalance>0?"UP":"DOWN";
+    return {call,moveBps:r2(moveBps),
+      hit:Math.abs(moveBps)<1||call==="FLAT"?null:(moveBps>0)===(call==="UP")};
+  }
   const MODULE_LABELS=[
     ["Candle DNA","record+grade","shadow"],["DNA Builder","grade","shadow"],
     ["Market Knowledge","record+grade","shadow"],["Flip Risk","grade","shadow"],
@@ -275,12 +397,14 @@
     ["Auto Trader","influence","paper caps"],["Exit Manager","influence","paper"],
     ["Pattern Recognizer","grade","weak/shadow"],["Graph Events","grade","shadow"],
     ["Settlement Timing","grade","shadow"],["Market Context","record","shadow"],
-    ["Level 2 depth","no-data","stub"],["Beginner Guide","removed","cut v6.1"],
+    ["Level 2 depth","record+grade","shadow sampled"],
+    ["Next-Strike","grade","shadow"],["Beginner Guide","removed","cut v6.1"],
     ["Media plugins","removed","cut v6.0"]];
   const api={anatomy,strengthSeq,chaos,structure,contextTags,sessionOf,
     regimeOf,sessionWeight,flipRisk,candlePathSummary,confluenceVeto,
     lateWindowGate,entryConfirm,exitScore,lodPlan,aggregate,tickTierPlan,windowSnapshot,
-    MODULE_LABELS,version:"6.1.1"};
+    nextStrike,gradeNextStrike,nextStrikeStats,level2Summary,gradeLevel2,
+    MODULE_LABELS,version:"6.2"};
   if(typeof module!=="undefined"&&module.exports)module.exports=api;
   root.LP_KNOW=api;
   // ---- browser UI (cheap tiles, 2s cadence, collapsed summary) ----
@@ -328,7 +452,7 @@
           (stru.amplitudeBps==null?"—":stru.amplitudeBps+"bps"))+
         tile("Context tags",(st.contextTags||[]).join(" ")||"—")+
         tile("DNA path (shadow)",path.label)+
-        tile("Level 2 depth","no-data (stub)")+
+        tile("Next strike (shadow)",st.nextStrike?st.nextStrike.dir+" "+st.nextStrike.probUp+"% · $"+Math.round(st.nextStrike.predStrike).toLocaleString():"no-data")+tile("Level 2 depth (shadow)",st.l2?("imb "+st.l2.imbalance+" · "+st.l2.levels.bids+"/"+st.l2.levels.asks+" lv"+(st.l2.vanished&&st.l2.vanished.length?" · wall vanished":"")):"no-data — book unavailable")+
         tile("Shadow log",stats.n+" rows")+
         tile("Symbiosis feeds","DNA ctx · veto · exit · Oracle(shadow)")+
         tile("Veto state",st.vetoState||"armed")+
