@@ -1,0 +1,13 @@
+const assert=require('assert'),fs=require('fs'),path=require('path');const root=path.join(__dirname,'..');
+const read=f=>fs.readFileSync(path.join(root,f),'utf8');let n=0;const ok=(name,fn)=>{fn();n++;console.log('PASS',name);};
+ok('split threshold 640 half-tablet',()=>{assert(/w <= 760/.test(read('app.js')));assert(/<=760/.test(read('qol.js')));assert(/max-width:760px/.test(read('qol.css')));});
+ok('no sidePanel 520 overflow',()=>{assert(!/#sidePanel\{min-width:520px\}/.test(read('qol.css')));});
+ok('resize observer debounced invalidate',()=>{const a=read('app.js');assert(/ResizeObserver/.test(a)&&/__lpChartResize/.test(a)&&/LP_CHART_STATIC\.key=""/.test(a));});
+ok('no synthetic resize loop',()=>{assert(!/dispatchEvent\(new Event\("resize"\)\)/.test(read('app.js')));assert(!/dispatchEvent\(new Event\("resize"\)\)/.test(read('qol.js')));});
+ok('canvas meta size guard',()=>{assert(/meta\.w!==w/.test(read('app.js')));});
+ok('split self-check',()=>{assert(/split-layout/.test(read('app.js')));});
+ok('leader/tab timers scheduler',()=>{assert(/leader-lease/.test(read('app.js')));assert(/tab-warn/.test(read('qol.js')));});
+ok('sw core shell + v105',()=>{const s=read('sw.js');assert(/livepred-shell-v105/.test(s)&&/"core\.js"/.test(s));});
+ok('version markers',()=>{assert(/android: "6\.3\.1", versionCode: 60/.test(read('app.js')));assert(/20261226e/.test(read('index.html')));});
+ok('safety untouched markers',()=>{const a=read('app.js');assert(/paper-only bet — never mirrored/.test(a));assert(/mirror\/REAL MONEY must be off/.test(a));});
+console.log('\nTEST-V631 '+n+' PASS');

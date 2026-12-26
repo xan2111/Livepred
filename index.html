@@ -9,8 +9,8 @@
 <link rel="icon" href="icon-192.png" type="image/png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="styles.css?v=20261226d">
-<link rel="stylesheet" href="qol.css?v=20261226d">
+<link rel="stylesheet" href="styles.css?v=20261226e">
+<link rel="stylesheet" href="qol.css?v=20261226e">
 </head>
 <body>
 <div id="lpBootProgress" role="status" aria-live="polite" style="position:fixed;left:12px;right:12px;top:calc(env(safe-area-inset-top,0px) + 8px);z-index:10000;background:rgba(10,14,20,.94);color:#fff;border:1px solid #e11d48;border-radius:12px;padding:10px 12px;font:600 13px system-ui">
@@ -953,17 +953,17 @@
 
 <div id="toast"></div>
 
-<script src="split.js?v=20261226d"></script>
-<script src="core.js?v=20261226d"></script>
-<script src="knowledge.js?v=20261226d"></script>
-<script src="native-bridge.js?v=20261226d"></script>
-<script src="local-model-data.js?v=20261226d"></script>
-<script src="app.js?v=20261226d"></script>
-<script src="qol.js?v=20261226d"></script>
-<script src="local-model.js?v=20261226d"></script>
-<script src="learning.js?v=20261226d"></script>
-<script src="updater.js?v=20261226d"></script>
-<script src="help.js?v=20261226d"></script>
+<script src="split.js?v=20261226e"></script>
+<script src="core.js?v=20261226e"></script>
+<script src="knowledge.js?v=20261226e"></script>
+<script src="native-bridge.js?v=20261226e"></script>
+<script src="local-model-data.js?v=20261226e"></script>
+<script src="app.js?v=20261226e"></script>
+<script src="qol.js?v=20261226e"></script>
+<script src="local-model.js?v=20261226e"></script>
+<script src="learning.js?v=20261226e"></script>
+<script src="updater.js?v=20261226e"></script>
+<script src="help.js?v=20261226e"></script>
 <script>
 /* Modules panel show/hide (tablet and up) */
 (function () {
@@ -972,7 +972,7 @@
   btn.addEventListener("click", () => {
     const off = document.body.classList.toggle("mods-off");
     try { localStorage.setItem("btc15_mods_off", off ? "1" : "0"); } catch (e) {}
-    window.dispatchEvent(new Event("resize"));
+    window.dispatchEvent(new CustomEvent("lp-layout-resize"));
   });
 })();
 </script>

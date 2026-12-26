@@ -115,7 +115,7 @@ window.__lpGuiTextPass=lpGuiTextPass;
 /* ---------- Modules: fit all on screen ---------- */
 const MODULES=[["knowCard","Knowledge"],["oracleCard","Oracle"],["proofCard","Proof"],["callCard","Call"],["tellCard","Teller"],["coachCard","Coach"],["aiCard","AI"],["autoCard","Auto"],["forecasterCard","Forecast"],["localCard","Local"],["patCard","Patterns"],["eventsCard","Events"],["learnCard","Learning"],["settleCard","Settlement"],["ctxCard","Context"],["dnaCard","DNA"],["boardCard","Board"],["whaleCard","Whales"],["gfSystemCard","System"],["settingsCard","Settings"]];
 window.__lpQolModuleIds=MODULES.map(m=>m[0]); // v75: was __lpModuleIds — clobbered app.js function, healthData threw, readiness blanked
-function lpSplitViewport(w,h){return (w!=null?w:window.innerWidth)<640||(h!=null?h:window.innerHeight)<640;}
+function lpSplitViewport(w,h){return (w!=null?w:window.innerWidth)<=760||(h!=null?h:window.innerHeight)<560;}
 function applyFit(){
   document.body.dataset.split=lpSplitViewport()?"1":"0";
   document.body.dataset.fit=P.fit?"on":"off";
@@ -148,7 +148,7 @@ function lpOnViewportChange(){
   if(Math.abs(w-lpLastW)<2&&Math.abs(h-lpLastH)<2)return;
   lpLastW=w;lpLastH=h;
   clearTimeout(lpResizeT);
-  lpResizeT=setTimeout(()=>{applyFit();try{window.dispatchEvent(new Event("resize"));}catch(e){}},120);
+  lpResizeT=setTimeout(()=>{applyFit();try{window.dispatchEvent(new CustomEvent("lp-layout-resize"));}catch(e){}},120);
 }
 window.addEventListener("resize",lpOnViewportChange);
 window.addEventListener("orientationchange",lpOnViewportChange);
@@ -169,8 +169,8 @@ function buildDock(){
     if(hr)hr.prepend(chip);else side.prepend(chip);
   }
   $("#qolDockHide").onclick=()=>{P.dockHidden=true;save();applyFit();};
-  $("#qolFitBtn").onclick=()=>{P.fit=!P.fit;save();applyFit();window.dispatchEvent(new Event("resize"));};
-  const asp=$("#qolAspect");asp.value=P.aspect||"auto";asp.onchange=()=>{P.aspect=asp.value;save();applyFit();window.dispatchEvent(new Event("resize"));};
+  $("#qolFitBtn").onclick=()=>{P.fit=!P.fit;save();applyFit();window.dispatchEvent(new CustomEvent("lp-layout-resize"));};
+  const asp=$("#qolAspect");asp.value=P.aspect||"auto";asp.onchange=()=>{P.aspect=asp.value;save();applyFit();window.dispatchEvent(new CustomEvent("lp-layout-resize"));};
   const notifyAll=(collapsed)=>{try{window.dispatchEvent(new CustomEvent("lp-modules-collapsed",{detail:{collapsed}}));}catch(e){}};
   $("#qolExpand").onclick=()=>{P.collapsed={};save();applyFit();notifyAll(false);};
   $("#qolCollapse").onclick=()=>{MODULES.forEach(([id])=>P.collapsed[id]=true);save();applyFit();notifyAll(true);};
@@ -420,7 +420,7 @@ function buildPresetsColors(){
   $("#qolLayout",box).onchange=e=>{if(e.target.value)applyLayout(e.target.value);};
   const _qz=$("#qolZoom",box),_gs=document.getElementById("s_guiScale");
   if(_qz&&_gs){_qz.value=_gs.value;_qz.onchange=()=>{_gs.value=_qz.value;_gs.dispatchEvent(new Event("change",{bubbles:true}));};}
-  $("#qolResetLayout",box).onclick=()=>{P.collapsed={};P.fit=false;save();applyFit();applyLayout("All modules");P.fit=false;save();applyFit();try{window.dispatchEvent(new CustomEvent("lp-modules-collapsed",{detail:{collapsed:false}}));window.dispatchEvent(new Event("resize"));}catch(e){}};
+  $("#qolResetLayout",box).onclick=()=>{P.collapsed={};P.fit=false;save();applyFit();applyLayout("All modules");P.fit=false;save();applyFit();try{window.dispatchEvent(new CustomEvent("lp-modules-collapsed",{detail:{collapsed:false}}));window.dispatchEvent(new CustomEvent("lp-layout-resize"));}catch(e){}};
   $("#qolModApply",box).onclick=()=>{const id=$("#qolModSel",box).value,act=$("#qolModAct",box).value;
     if(act==="solo"){MODULES.forEach(([mid])=>{if(SHOW_ID[mid])setCheck(SHOW_ID[mid],mid===id);P.collapsed[mid]=mid!==id;});}
     if(act==="show")setCheck(SHOW_ID[id],true);
@@ -499,7 +499,7 @@ function tabGuard(){
     if(cur&&cur.id!==id&&Date.now()-cur.t<6000){if(!$("#tabWarn")){const d=document.createElement("div");d.id="tabWarn";d.innerHTML="<span>Another Livepred tab is leader. Auto/Kalshi LIVE are paused here.</span> <button id=\"tabTake\">Take over here</button> <button id=\"tabCloseOthers\">Close other tabs</button>";setTimeout(()=>{const t=$("#tabTake"),c=$("#tabCloseOthers");if(t)t.onclick=()=>{localStorage.setItem(key,JSON.stringify({id,t:Date.now()}));d.remove();};if(c)c.onclick=()=>window.__lpCloseOthers&&window.__lpCloseOthers();},0);document.body.appendChild(d);}return;}
     localStorage.setItem(key,JSON.stringify({id,t:Date.now()}));const warn=$("#tabWarn");if(warn)warn.remove();
   }catch(e){}};
-  beat();setInterval(beat,3000);
+  beat();if(window.LP_CORE)window.LP_CORE.scheduler.register("tab-warn",3000,beat,{essential:true,priority:2});else setInterval(beat,3000);
 }
 // v66 init-order fix: init() must NOT run here. LP_PRESETS (const) and
 // buildSettingsOverhaul are defined AFTER this IIFE; in the Capacitor

@@ -17,7 +17,7 @@ const w = dom.window, d = w.document;
 for (const f of ["styles.css", "qol.css"]) {
   const st = d.createElement("style"); st.textContent = fs.readFileSync(path.join(root, f), "utf8"); d.head.appendChild(st);
 }
-Object.defineProperty(w, "innerWidth", { value: 1280 }); Object.defineProperty(w, "innerHeight", { value: 800 });
+Object.defineProperty(w, "innerWidth", { value: 1280, configurable: true }); Object.defineProperty(w, "innerHeight", { value: 800, configurable: true });
 Object.defineProperty(w, "devicePixelRatio", { value: 1.5 });
 // seeded tablet state: Ocean accent, Minimal modules, tabbed graph layout
 w.localStorage.setItem("btc15_settings_v1", JSON.stringify({
@@ -88,8 +88,8 @@ for (const f of ["split.js", "core.js", "knowledge.js", "native-bridge.js", "app
   catch (e) { scriptErrs.push(f + ": " + e.message); }
 }
 ok("boot: all scripts load", scriptErrs.length === 0, scriptErrs.join("; ") || "10 scripts");
-ok("boot: build is 6.3.0", !!(w.__lpBuild && w.__lpBuild.android === "6.3.0"), JSON.stringify(w.__lpBuild || {}));
-ok("boot: native bridge version exact", !!(w.__lpNative && w.__lpNative.version === "6.3.0"),
+ok("boot: build is 6.3.1", !!(w.__lpBuild && w.__lpBuild.android === "6.3.1"), JSON.stringify(w.__lpBuild || {}));
+ok("boot: native bridge version exact", !!(w.__lpNative && w.__lpNative.version === "6.3.1"),
    "bridge=" + (w.__lpNative && w.__lpNative.version));
 // 35k windows stub through app state if exposed, else count check is WARN-equivalent FAIL detail
 const st = w.__lpAppState || {};
@@ -214,7 +214,7 @@ setTimeout(async () => {
     const _now = d.querySelector("#czNow");
     if (_now && !_now.hidden) _now.click();
     await new Promise(r => setTimeout(r, 200));
-    // v6.3.0 graph-drag regression: drag content, canvas rect fixed,
+    // v6.3.1 graph-drag regression: drag content, canvas rect fixed,
     // blit clipped to plot, axis frame fixed (whole-graph slide bug)
     let dragErr = "";
     const rectBefore = cv && cv.getBoundingClientRect();
@@ -251,10 +251,10 @@ setTimeout(async () => {
     const _l2 = w.__lpLevel2 && w.__lpLevel2.live();
     ok("level2 sampled top-20 live", !!(_l2 && _l2.levels.bids === 20 && _l2.imbalance != null),
        JSON.stringify(_l2 && {imb: _l2.imbalance, walls: _l2.walls.length}));
-    ok("bug report header exact v6.3.0", report.includes("App v6.3.0"), report.split("\n")[0]);
-    ok("bug report contains SELF-CHECK", report.includes("SELF-CHECK v6.3.0"),
+    ok("bug report header exact v6.3.1", report.includes("App v6.3.1"), report.split("\n")[0]);
+    ok("bug report contains SELF-CHECK", report.includes("SELF-CHECK v6.3.1"),
        report.includes("SELF-CHECK") ? report.match(/SELF-CHECK[^\n]*/)[0] : "missing");
-ok("self-check graph checks present", /graph-pixels/.test(report) && /graph-draw/.test(report) && /scroll-containers/.test(report) && /chart-ypan/.test(report) && /auto-guards/.test(report) && /chart-axis-fit/.test(report) && /chart-drag-frame/.test(report) && /settings-layout/.test(report) && /tile-wrap/.test(report) && /unified-core/.test(report) && /fit-toolbar/.test(report));
+ok("self-check graph checks present", /split-layout/.test(report) && /graph-pixels/.test(report) && /graph-draw/.test(report) && /scroll-containers/.test(report) && /chart-ypan/.test(report) && /auto-guards/.test(report) && /chart-axis-fit/.test(report) && /chart-drag-frame/.test(report) && /settings-layout/.test(report) && /tile-wrap/.test(report) && /unified-core/.test(report) && /fit-toolbar/.test(report));
     // v6.3 unified core + manual heavy + Fit toolbar all layouts
     const coreStats=w.LP_CORE&&w.LP_CORE.scheduler.stats();
     ok("unified scheduler manual heavy registered", !!coreStats &&
@@ -324,7 +324,7 @@ ok("self-check graph checks present", /graph-pixels/.test(report) && /graph-draw
       new Set(w.__lpAxisPlan.labels.map(l=>l.text)).size===w.__lpAxisPlan.labels.length&&
       new Set(w.__lpAxisPlan.timeLabels.map(l=>l.text)).size===w.__lpAxisPlan.timeLabels.length),
       JSON.stringify(w.__lpAxisPlan&&{labels:w.__lpAxisPlan.labels.map(l=>l.text),times:w.__lpAxisPlan.timeLabels.map(l=>l.text),occ:w.__lpAxisPlan.occupancy}));
-    // v6.3.0 video bugs: axis occupancy, DNA label, Settings width, tile wrap
+    // v6.3.1 video bugs: axis occupancy, DNA label, Settings width, tile wrap
     const _cs3 = w.__lpChartStats || {};
     ok("chart axis occupancy readable (not flattened)",
        _cs3.axisOccupancy == null || _cs3.axisOccupancy >= 30,
@@ -344,6 +344,23 @@ ok("self-check graph checks present", /graph-pixels/.test(report) && /graph-draw
        "whiteSpace=" + (_tb && w.getComputedStyle(_tb).whiteSpace));
     ok("Now-live return button labelled", /Now/.test(d.querySelector("#czNow").textContent),
        d.querySelector("#czNow").textContent);
+    // v6.3.1 split-screen: half tablet 640x800 then back to full
+    Object.defineProperty(w,"innerWidth",{value:640,configurable:true});
+    RECTS.chart=[10,150,600,304]; RECTS.sidePanel=[10,700,600,600];
+    w.dispatchEvent(new w.Event("resize"));
+    await new Promise(r=>setTimeout(r,700));
+    const splitSc=w.__lpSelfCheckRun(); const splitCheck=splitSc.checks.find(c=>c.name==="split-layout");
+    ok("split 640 single-column graph visible", d.body.dataset.split==="1"&&d.body.dataset.guiForm==="split"&&cv.clientWidth===600&&cv.width===900,
+       "split="+d.body.dataset.split+" form="+d.body.dataset.guiForm+" canvas="+cv.clientWidth+"x"+cv.clientHeight+" backing="+cv.width+"x"+cv.height+" resize="+JSON.stringify(w.__lpChartResize));
+    ok("split-layout self-check PASS", !!splitCheck&&splitCheck.status==="PASS", splitCheck&&splitCheck.detail);
+    ok("split sidePanel no min-width overflow", w.getComputedStyle(d.querySelector("#sidePanel")).minWidth!=="520px",
+       "minW="+w.getComputedStyle(d.querySelector("#sidePanel")).minWidth);
+    Object.defineProperty(w,"innerWidth",{value:1280,configurable:true});
+    RECTS.chart=[10,150,760,420]; RECTS.sidePanel=[790,120,470,660];
+    w.dispatchEvent(new w.Event("resize"));
+    await new Promise(r=>setTimeout(r,700));
+    ok("full restore after split", d.body.dataset.split==="0"&&cv.clientWidth===760&&cv.width===1140,
+       "split="+d.body.dataset.split+" canvas="+cv.clientWidth+" backing="+cv.width+" resize="+JSON.stringify(w.__lpChartResize));
     const sc = typeof w.__lpSelfCheckRun === "function" ? w.__lpSelfCheckRun() : null;
     ok("self-check runs", !!sc, sc && sc.summary);
     if (sc) for (const c of sc.checks) results.push("  self-check [" + c.status + "] " + c.name + ": " + c.detail.slice(0, 120));

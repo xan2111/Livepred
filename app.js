@@ -1,6 +1,6 @@
 (() => {
 "use strict";
-const LP_BUILD = {web: "v104", cache: "20261226d", android: "6.3.0", versionCode: 59, split: (window.LP_SPLIT && window.LP_SPLIT.runtime) || "web-lite"};
+const LP_BUILD = {web: "v105", cache: "20261226e", android: "6.3.1", versionCode: 60, split: (window.LP_SPLIT && window.LP_SPLIT.runtime) || "web-lite"};
 // v74 boot log: every init step timestamped; watchdog banner if boot stalls.
 window.__lpBootLog = [];
 window.__lpBoot = function (step, err) {
@@ -10178,7 +10178,7 @@ function lpGuiPlan(o) {
   o = o || {};
   const w = +o.w || 0, h = +o.h || 0;
   const landscape = w >= h;
-  const split = !!o.split || (w < 640 && landscape); // phone portrait is phone, not split
+  const split = !!o.split || w <= 760; // v6.3.1 half-tablet is 640 CSS px: <=760 single-column split/narrow
   const shortH = h > 0 && h < 640;
   let form = "phone", autoLayout = "balanced", reason = "phone-size viewport";
   if (split) { form = "split"; autoLayout = "graph";
@@ -10284,7 +10284,7 @@ function lpDeviceInfo() {
     w: dw, h: dh,
     dpr: window.devicePixelRatio || 1,
     orientation: window.innerWidth >= window.innerHeight ? "landscape" : "portrait",
-    split: window.innerWidth < 640,
+    split: window.innerWidth <= 760,
     cores: navigator.hardwareConcurrency || null,
     deviceMemoryGb: navigator.deviceMemory || null,
     network: conn.effectiveType || conn.type || null,
@@ -10309,6 +10309,17 @@ window.addEventListener("resize", lpGuiOnResize);
 window.addEventListener("orientationchange", lpGuiOnResize);
 if (window.visualViewport)
   window.visualViewport.addEventListener("resize", lpGuiOnResize);
+// v6.3.1 one debounced chart resize observer: split/full/orientation
+// changes invalidate the static layer once, canvas DPR stays exact in draw().
+window.__lpChartResize={count:0,w:0,h:0,at:0};
+(function(){let t=null,last="";function arm(){const cv=document.querySelector("#chart");if(!cv||cv.__lpRO)return;cv.__lpRO=1;
+ const fire=()=>{const w=cv.clientWidth,h=cv.clientHeight,key=w+"x"+h;if(!w||!h||key===last)return;last=key;
+  clearTimeout(t);t=setTimeout(()=>{window.__lpChartResize={count:(window.__lpChartResize.count||0)+1,w,h,at:Date.now()};
+   try{LP_CHART_STATIC.key="";LP_CHART_STATIC.dirtyKey="";}catch(e){}
+   try{applyLayout();}catch(e){}},120);};
+ if(window.ResizeObserver)new ResizeObserver(fire).observe(cv);
+ window.addEventListener("lp-layout-resize",fire);} 
+ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",arm);else arm();})();
 function applyLayout() {
   const chosen = lpLayoutModeValid(ST.layoutMode);
   ST.layoutMode = chosen;
@@ -10374,7 +10385,7 @@ function applyLayout() {
   const sig = mode + "|" + plan.form + "|" + plan.density + "|" + slide + "|" + plan.guiMode + "|" + plan.scale;
   if (window.__lpGuiSig !== sig) {
     window.__lpGuiSig = sig;
-    try { window.dispatchEvent(new Event("resize")); } catch (e) {}
+    try { window.dispatchEvent(new CustomEvent("lp-layout-resize",{detail:{w:dev.w,h:dev.h,split:!!(dev.multiWindow||dev.split)}})); } catch (e) {}
   }
 }
 window.__lpApplyLayout = applyLayout;
@@ -11999,7 +12010,7 @@ window.__lpIsLeader = function(claim){
     return false;
   }catch(e){return true;}
 };
-setInterval(()=>{window.__lpIsLeader();},2000);
+if(window.LP_CORE)window.LP_CORE.scheduler.register("leader-lease",2000,()=>window.__lpIsLeader(),{essential:true,priority:1});else setInterval(()=>{window.__lpIsLeader();},2000);
 // v6.1.4 fast resume (app switch): keep DOM/canvas/module state, no
 // reinit/rebuild. Hidden: heavy UI renders pause (interval guard below).
 // Visible: immediate redraw + feed refresh, measure resume-to-paint.
@@ -13012,7 +13023,7 @@ function lpSelfCheck() {
     return v; };
   try {
     add("context", "PASS", "view="+view+" tradeActive="+tradeActive+" scrollY="+scrollY+" viewport="+innerWidth+"x"+innerHeight);
-    add("build", LP_BUILD.android==="6.3.0"?"PASS":"FAIL", "Android "+LP_BUILD.android+" web "+LP_BUILD.web+" cache "+LP_BUILD.cache+" origin "+location.origin);
+    add("build", LP_BUILD.android==="6.3.1"?"PASS":"FAIL", "Android "+LP_BUILD.android+" web "+LP_BUILD.web+" cache "+LP_BUILD.cache+" origin "+location.origin);
     const scripts=[...document.scripts].map(s=>s.src).filter(Boolean);
     add("asset-versions", scripts.every(s=>s.includes(LP_BUILD.cache)||!s.includes("?v="))?"PASS":"FAIL", scripts.map(s=>s.split("/").pop()).join(" "));
     add("service-worker", "PASS", window.Capacitor?"native: SW disabled by design (killServiceWorker)":"web SW ok");
@@ -13132,6 +13143,16 @@ function lpSelfCheck() {
         " keyboard=" + document.body.classList.contains("lp-keyboard"));
       add("tile-wrap", _ws === "normal" || _ws === "pre-wrap" ? "PASS" : "WARN",
         "tile white-space=" + _ws + " DNA header=" + bugText("#hsDna", 80)); }
+    { const _sp=document.body.dataset.split==="1", _app=document.querySelector("#view-trade #app"), _side=document.querySelector("#sidePanel");
+      const _cr=cv?cv.getBoundingClientRect():null, _sr2=_side?_side.getBoundingClientRect():null;
+      const _backOk=!cv||!cv.clientWidth||Math.abs(cv.width-Math.round(cv.clientWidth*Math.min(devicePixelRatio||1,2)))<=2;
+      const _fitOk=innerWidth>760||(_sp&&_cr&&_cr.width<=innerWidth+2&&_cr.width>200&&(!_sr2||_sr2.width<=innerWidth+2));
+      add("split-layout",!tradeActive?"WARN":(_fitOk&&_backOk?"PASS":"FAIL"),
+        "viewport="+innerWidth+"x"+innerHeight+" split="+_sp+" form="+document.body.dataset.guiForm+
+        " appDisplay="+(_app?getComputedStyle(_app).display:"?")+" chart="+(_cr?Math.round(_cr.width)+"x"+Math.round(_cr.height):"missing")+
+        " backing="+(cv?cv.width+"x"+cv.height:"?")+" sideW="+(_sr2?Math.round(_sr2.width):"?")+
+        " resize="+(window.__lpChartResize?window.__lpChartResize.count+" last "+window.__lpChartResize.w+"x"+window.__lpChartResize.h:"observer pending")+
+        " (half-tablet 640px must be single-column, no black/clipped)"); }
     try{const cs=window.LP_CORE?LP_CORE.scheduler.stats():null;
       add("unified-core",cs&&cs.manual.includes("self-check")?"PASS":"FAIL",
         cs?("scheduler tasks="+cs.tasks+" manual="+cs.manual.join(",")+
@@ -15722,6 +15743,7 @@ requestAnimationFrame(draw);
     events: typeof GE !== "undefined" && GE.live ? GE.live.length : 0,
     yBucket: Math.round((yMin || 0) / 50) + ":" + Math.round((yMax || 0) / 50),
     priceDir: 0, settings: settingsKey});
+  if(LP_CHART_STATIC.meta&&(LP_CHART_STATIC.meta.w!==w||LP_CHART_STATIC.meta.h!==h))LP_CHART_STATIC.key=""; // v6.3.1 resize/split: never blit old-size layer
   let decision = lpChartFrameDecision({
     hasStatic: !!(LP_CHART_STATIC.canvas && LP_CHART_STATIC.meta),
     keyChanged: LP_CHART_STATIC.key !== key,
@@ -15814,7 +15836,7 @@ requestAnimationFrame(draw);
   } finally { LP_CHART_RENDER_STATIC = false; }
   LP_CHART_STATIC.key = key; LP_CHART_STATIC.at = pn;
   LP_CHART_STATIC.pan = V.pan; LP_CHART_STATIC.zoom = V.zoom; LP_CHART_STATIC.yPan = V.yPan;
-  LP_CHART_STATIC.meta = {t0: V.t0, t1: V.t1, yMin, yMax,
+  LP_CHART_STATIC.meta = {w, h, dpr, t0: V.t0, t1: V.t1, yMin, yMax,
     L: V.L, PW: V.PW, T: V.T, PH: V.PH, R: 78};
   g.clearRect(0, 0, w, h);
   g.drawImage(sc, 0, 0, w, h);
@@ -18111,7 +18133,7 @@ document.addEventListener("visibilitychange",()=>{if(document.hidden)lpSaveResum
 window.addEventListener("pagehide",lpSaveResumeSnapshot);
 lpBootStage(0,"core graph, price, Auto, recorder",25);
 syncAutoUI(); try { renderAuto(nowS()); } catch (e) {}
-if ("serviceWorker" in navigator && location.protocol.startsWith("http") && !(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())) navigator.serviceWorker.register("sw.js?v=20261226d").catch(() => {});
+if ("serviceWorker" in navigator && location.protocol.startsWith("http") && !(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())) navigator.serviceWorker.register("sw.js?v=20261226e").catch(() => {});
 if ($("#feedRetryBtn")) $("#feedRetryBtn").onclick = () => {
   toast("Retrying Coinbase + Kalshi feeds…");
   try { connect(); } catch (e) {}

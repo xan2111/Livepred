@@ -1,19 +1,19 @@
 {
   "app": "Livepred",
   "package": "app.livepred",
-  "versionName": "6.3.0",
-  "versionCode": 59,
-  "webCache": "20261226d",
+  "versionName": "6.3.1",
+  "versionCode": 60,
+  "webCache": "20261226e",
   "apkUrl": "https://livepred.gokublueslayerio.workers.dev/livepred-android-debug.apk",
-  "sha256": "756cd8794c83e1cd6984520bfc5251f9a5b05eee84ab72915517200808ddbcf4",
-  "sizeBytes": 4676370,
+  "sha256": "ca477e1a216dbb29e551ae02e4f8a1437ce634f780d183cd46323dadfb65dc94",
+  "sizeBytes": 4426514,
   "minAndroidSdk": 23,
   "mandatory": false,
-  "publishedAt": "2026-12-26T10:58:20Z",
+  "publishedAt": "2026-12-26T11:47:14Z",
   "changelog": [
-    "v6.3 integration merge: one scheduler/event bus, DNA one scan/cache + constructed Builder shadow A/B, forecast/signal/proof unified, manual heavy (SELF-CHECK Run), inactive views no-render, staged boot core-first, Fit toolbar observable all layouts, graph axis/labels/Knowledge fixes",
-    "Install over v6.2.3, do not uninstall"
+    "v6.3.1 split-screen graph fix + code audit critical fixes: 640px single-column, resize observer, no resize loop, SW core shell, leader timers merged",
+    "Install over v6.3.0, do not uninstall"
   ],
-  "web": "v104",
-  "cache": "20261226d"
+  "web": "v105",
+  "cache": "20261226e"
 }
