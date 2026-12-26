@@ -1,6 +1,6 @@
 (() => {
 "use strict";
-const LP_BUILD = {web: "v100", cache: "20261225g", android: "6.2", versionCode: 55, split: (window.LP_SPLIT && window.LP_SPLIT.runtime) || "web-lite"};
+const LP_BUILD = {web: "v101", cache: "20261226a", android: "6.2.1", versionCode: 56, split: (window.LP_SPLIT && window.LP_SPLIT.runtime) || "web-lite"};
 // v74 boot log: every init step timestamped; watchdog banner if boot stalls.
 window.__lpBootLog = [];
 window.__lpBoot = function (step, err) {
@@ -454,6 +454,28 @@ function lpCapAxisSpan(lo, hi, center, maxPct) {
   if (nlo < lo) { nhi += lo - nlo; nlo = lo; }
   if (nhi > hi) { nlo -= nhi - hi; nhi = hi; }
   return [nlo, nhi];
+}
+// v6.2.1 vertical pan + auto-follow: yPan shifts the axis (price $),
+ // clamped to ±2% of price so the graph can't be lost; auto-follow
+// (default) shifts just enough to keep live price inside the plot
+// with margin when it runs high/low out of view. Manual vertical
+// drag turns follow off; Now/reset restores follow + yPan 0.
+function lpYAxisWindow(lo, hi, price, yPan, follow) {
+  if (!(hi > lo) || !(price > 0)) return [lo, hi, 0, true];
+  const span = hi - lo, maxPan = price * 0.02;
+  let pan = Math.max(-maxPan, Math.min(maxPan, yPan || 0));
+  let nlo = lo + pan, nhi = hi + pan;
+  if (follow) {
+    const m = span * 0.12;
+    if (price > nhi - m) { const d = price - (nhi - m); nlo += d; nhi += d; pan += d; }
+    else if (price < nlo + m) { const d = (nlo + m) - price; nlo -= d; nhi -= d; pan -= d; }
+    pan = Math.max(-maxPan, Math.min(maxPan, pan));
+    nlo = lo + pan; nhi = hi + pan;
+    // follow wins over clamp: price must stay visible
+    if (price > nhi) { const d = price - nhi + span * 0.08; nlo += d; nhi += d; pan += d; }
+    else if (price < nlo) { const d = nlo - price + span * 0.08; nlo -= d; nhi -= d; pan -= d; }
+  }
+  return [nlo, nhi, pan, price >= nlo && price <= nhi];
 }
 function lpChartSegments(pts, opts) {
   const gapSec = (opts && opts.gapSec) || 90;
@@ -3324,7 +3346,7 @@ function lpChartFrameDecision(o) {
 }
 function lpChartStaticKey(o) {
   o = o || {};
-  return [o.w, o.h, o.dpr, o.range, o.zoom, o.pan, o.yz, o.open, o.close,
+  return [o.w, o.h, o.dpr, o.range, o.zoom, o.pan, o.yz, o.yPan, o.yFollow, o.open, o.close,
     o.strike, o.minute, o.candleLast, o.predFor, o.predHist, o.dynVersion,
     o.whVer, o.positions, o.events, o.yBucket, o.priceDir, o.settings]
     .join("|");
@@ -8343,6 +8365,7 @@ function ctxTrack(m, now) {
     } catch (e) {}
     if (why && S.price != null) ctxSnapshot(now, why);
     try { lpNsTrack(now); } catch (e) {}
+    try { lpGuardTrack(); } catch (e) {}
     CTX.err = "";
   } catch (e) {
     CTX.err = (e && e.message) || "context error";
@@ -8361,6 +8384,43 @@ function lpNsSave() { try { localStorage.setItem(NS_KEY,
   JSON.stringify({pend: NS.pend, rows: NS.rows.slice(-400)})); } catch (e) {} }
 function lpL2Save() { try { localStorage.setItem(L2_KEY,
   JSON.stringify({rows: L2S.rows.slice(-400)})); } catch (e) {} }
+// v6.2.1 guard grading on REAL windows only (synthetic-sim offline,
+// never training/blend/gate): blocked entries logged once per
+// window+kind+side, graded vs actual settlement after costs.
+const GUARD_KEY = "lp_guard_v621";
+let GUARD = {rows: []};
+try { const d = JSON.parse(localStorage.getItem(GUARD_KEY) || "{}");
+  if (Array.isArray(d.rows)) GUARD.rows = d.rows.slice(-400); } catch (e) {}
+function lpGuardSave() { try { localStorage.setItem(GUARD_KEY,
+  JSON.stringify({rows: GUARD.rows.slice(-400)})); } catch (e) {} }
+function lpGuardLog(kind, side, ask, why) {
+  if (!S.close || ask == null) return;
+  if (GUARD.rows.some(r => r.window === S.close && r.kind === kind && r.side === side)) return;
+  GUARD.rows.push({at: Math.round(nowS()), window: S.close, kind, side,
+    ask: Math.round(ask * 10) / 10, why: (why || []).slice(0, 4), grade: null});
+  GUARD.rows = GUARD.rows.slice(-400); lpGuardSave();
+  try { if (window.LP_KNOW) LP_KNOW.shadowLog({kind: kind + "-guard", side, window: S.close}); } catch (e) {}
+}
+function lpGuardTrack() {
+  if (!window.LP_KNOW) return;
+  let changed = false;
+  for (const r of GUARD.rows) {
+    if (r.grade || !r.window || r.window > nowS() - 30) continue;
+    const row = typeof wh2Row === "function" ? wh2Row(r.window) : null;
+    if (!row || !(+row.strike > 0)) continue;
+    const settle = +row.settle_avg > 0 ? +row.settle_avg : +row.end;
+    if (!(settle > 0)) continue;
+    r.grade = LP_KNOW.gradeGuard(r, settle >= +row.strike);
+    if (r.grade) changed = true;
+  }
+  if (changed) lpGuardSave();
+}
+function lpGuardStats(kind) {
+  return window.LP_KNOW ? LP_KNOW.guardStats(
+    kind ? GUARD.rows.filter(r => r.kind === kind) : GUARD.rows) : {n: 0};
+}
+window.__lpGuards = {rows: () => GUARD.rows, stats: lpGuardStats,
+  state: () => window.__lpGuardState || null};
 function lpMomBps(mins) {
   const cs = (S.candles || []).filter(c => c[0] + 60 <= nowS()).slice(-mins);
   return cs.length >= 2 && cs[0][1] > 0
@@ -8709,6 +8769,14 @@ window.__lpKnowState = () => {
         ? DNA.buildLive.strip : null,
       vetoState: (typeof autoWhy !== "undefined" && /stand-down|late-window gate/.test(autoWhy))
         ? autoWhy.slice(0, 60) : "armed (whale+DNA+strength)",
+      simGuardState: (() => { const g = window.__lpGuardState, st = lpGuardStats("sim");
+        return (g && g.sim ? (g.sim.block ? "would block: " + g.sim.why[0] : "pass") + " · " : "shadow · ") +
+          "graded n=" + st.n + (st.n ? " saved " + st.avgSavedC + "c avg" : "") +
+          " (real windows)"; })(),
+      avgState: (() => { const g = window.__lpGuardState, st = lpGuardStats("avg");
+        return (g && g.avg ? (g.avg.block ? "BLOCKED repeat/flip" :
+          g.avg.sameCount + " same-side this window") + " · " : "armed · ") +
+          "graded n=" + st.n + (st.n ? " saved " + st.avgSavedC + "c avg" : ""); })(),
       exitState: (() => { const q = A.pos.find(x => x.status === "open" && x.exitScore61);
         return q ? q.side + " " + q.exitScore61.score + " " + q.exitScore61.action : null; })(),
       nextStrike: (() => { try { return lpNextStrikeLive(); } catch (e) { return null; } })(),
@@ -10887,11 +10955,17 @@ function autoTrade(m, now) {
     const kseq = LP_KNOW.strengthSeq((S.candles || []).slice(-15));
     const cushionBps = S.strike > 0 && S.price > 0
       ? (S.price / S.strike - 1) * 10000 : null;
+    const _kl = window.__lpKnowLive || {};
     const veto = LP_KNOW.confluenceVeto({side,
       whaleDir: (typeof WL !== "undefined" && WL) ? WL.dir : null,
       dnaPredUp: (typeof DNA !== "undefined" && DNA.live && DNA.live.match)
         ? DNA.live.match.predUp : null,
-      strengthSum: kseq.sum, strengthDir: kseq.dir, phase: kseq.phase});
+      strengthSum: kseq.sum, strengthDir: kseq.dir, phase: kseq.phase,
+      structure: _kl.structure ? _kl.structure.label : null,
+      mom5Bps: typeof lpMomBps === "function" ? lpMomBps(5) : null,
+      l2Imbalance: CTX.book && CTX.book.l2 ? CTX.book.l2.imbalance : null,
+      flipRisk: _kl.flipRisk ? _kl.flipRisk.risk : null,
+      chaos: _kl.chaos ? _kl.chaos.score : null});
     if (veto.veto) {
       try { LP_KNOW.shadowLog({kind: "veto", side, window: S.close, why: veto.why}); } catch (e) {}
       if (kcfg.veto !== false) { autoWhy = veto.reason;
@@ -10911,6 +10985,43 @@ function autoTrade(m, now) {
     if (ec.state === "chasing") {
       try { LP_KNOW.shadowLog({kind: "entry-chase", side, window: S.close}); } catch (e) {}
       if (kcfg.entryConfirm && !free) { autoWhy = ec.reason; return; }
+    }
+    // v6.2.1 sim-lesson guards + anti-averaging/flip. Sim guards are
+    // SHADOW by default (logged + graded on real windows, toggle in
+    // Market Knowledge to block); avg/flip is a conservative
+    // stand-down like veto/late (toggle to disable). Synthetic data
+    // never trains/blends/gates. Caps/mirror/kill untouched.
+    const knowLive = window.__lpKnowLive || {};
+    const edgeC = BBT && BBT.side === side ? BBT.edgeAfterFees * 100 : null;
+    const estContracts = Math.max(1, Math.round(
+      ((+ST.autoStakePct > 0 ? A.balance * ST.autoStakePct / 100
+        : (parseFloat(($("#stake") || {}).value) || 10)) / Math.max(0.01, ask / 100))));
+    const simG = LP_KNOW.simGuard({side, leftSec: m.left, ask, edgeC,
+      contracts: estContracts,
+      chaos: knowLive.chaos ? knowLive.chaos.score : null,
+      regime: LP_KNOW.regimeOf((S.candles || []).slice(-15).map(c => c[2])),
+      cushionBps, sigmaBpsPerMin: S.sigma ? S.sigma * 10000 * Math.sqrt(60) : null});
+    const winEntries = A.pos.filter(q => q.auto && q.close === S.close &&
+      q.status !== "void").map(q => ({side: q.side, ask: q.c,
+        cushionBps: q.btc != null && S.strike > 0
+          ? (q.btc / S.strike - 1) * 10000 : null}));
+    const avgG = LP_KNOW.averagingGuard({side, entries: winEntries, ask,
+      cushionBps, edgeC, phase: kseq.phase, strengthSum: kseq.sum,
+      strengthDir: kseq.dir,
+      structure: knowLive.structure ? knowLive.structure.label : null,
+      whaleDir: (typeof WL !== "undefined" && WL) ? WL.dir : null});
+    window.__lpGuardState = {at: Math.round(now), side, sim: simG, avg: avgG,
+      simBlocking: !!kcfg.simGuards, avgBlocking: kcfg.avgGuard !== false};
+    if (simG.block) lpGuardLog("sim", side, ask, simG.why);
+    if (avgG.block) lpGuardLog("avg", side, ask, avgG.why);
+    if (avgG.block && kcfg.avgGuard !== false) {
+      autoWhy = avgG.reason + " · entries this window: " +
+        winEntries.map(e => e.side + "@" + e.ask + "¢").join(", ");
+      if (apPending0) autoAlwaysStatus = autoWhy; return;
+    }
+    if (simG.block && kcfg.simGuards) {
+      autoWhy = simG.reason;
+      if (apPending0) autoAlwaysStatus = autoWhy; return;
     }
   }
   // AI gate runs only after model edge/filters approved this side; it can
@@ -12692,7 +12803,7 @@ function lpSelfCheck() {
     return v; };
   try {
     add("context", "PASS", "view="+view+" tradeActive="+tradeActive+" scrollY="+scrollY+" viewport="+innerWidth+"x"+innerHeight);
-    add("build", LP_BUILD.android==="6.2"?"PASS":"FAIL", "Android "+LP_BUILD.android+" web "+LP_BUILD.web+" cache "+LP_BUILD.cache+" origin "+location.origin);
+    add("build", LP_BUILD.android==="6.2.1"?"PASS":"FAIL", "Android "+LP_BUILD.android+" web "+LP_BUILD.web+" cache "+LP_BUILD.cache+" origin "+location.origin);
     const scripts=[...document.scripts].map(s=>s.src).filter(Boolean);
     add("asset-versions", scripts.every(s=>s.includes(LP_BUILD.cache)||!s.includes("?v="))?"PASS":"FAIL", scripts.map(s=>s.split("/").pop()).join(" "));
     add("service-worker", "PASS", window.Capacitor?"native: SW disabled by design (killServiceWorker)":"web SW ok");
@@ -12758,6 +12869,20 @@ function lpSelfCheck() {
         :("no-data: "+(CTX.bookErr||"book unavailable/off")+" — plain no-data, never invented"));
     } catch(e){ add("level2","FAIL",String(e&&e.message||e)); }
     add("chart-coalesce", "PASS", "time-aligned candle buckets + boundary keeps prev window end; segments="+((window.__lpChartStats||{}).segments||"?")+" breaks="+((window.__lpChartStats||{}).breaks||"?"));
+    try { const _g = window.__lpGuardState, _gs = lpGuardStats(), _kcfg = window.LP_KNOW && LP_KNOW.cfg ? LP_KNOW.cfg() : {};
+      add("auto-guards", "PASS", "sim=" + (_kcfg.simGuards ? "blocking" : "shadow-grading") +
+        " avg/flip=" + (_kcfg.avgGuard !== false ? "ON" : "off") +
+        " graded n=" + _gs.n + (_gs.n ? " saved " + _gs.avgSavedC + "c avg, blocked-win " + _gs.blockedWinPct + "%" : "") +
+        (_g ? " last " + _g.side + " simBlock=" + _g.sim.block + " avgBlock=" + _g.avg.block +
+          " same=" + _g.avg.sameCount + " opp=" + _g.avg.oppCount : " no Auto evaluation yet") +
+        " · synthetic-sim offline, real grading only");
+    } catch(e){ add("auto-guards","FAIL",String(e&&e.message||e)); }
+    { const _ya = window.__lpYAxis || {};
+      add("chart-ypan", (!tradeActive || _ya.priceVisible !== false || !V.yFollow) ? "PASS" : "FAIL",
+        "yPan=" + Math.round(V.yPan) + " follow=" + V.yFollow +
+        " priceVisible=" + (_ya.priceVisible == null ? "not drawn yet" : _ya.priceVisible) +
+        " axis=" + (_ya.yMin || "?") + "-" + (_ya.yMax || "?") +
+        " drag graph up/down; Follow toggle + Now reset"); }
     add("expand-state", "PASS", "modules="+document.querySelectorAll("#sidePanel>.card").length+" collapsed="+document.querySelectorAll("#sidePanel>.card.collapsed").length+" detailsOpen="+document.querySelectorAll("#sidePanel details[open]").length);
     add("resume", _rs.resumeMs==null?"WARN":(_rs.resumeMs<1500?"PASS":"WARN"),
       "resumes="+(_rs.count||0)+" lastHidden="+Math.round((_rs.lastHiddenMs||0)/1000)+"s resumeToPaint="+(_rs.resumeMs==null?"not measured yet (switch apps and back)":_rs.resumeMs+"ms")+" via="+(_rs.why||"-"));
@@ -13511,9 +13636,13 @@ function fitAxis(curMin, curMax, tl, th) {
   return [tl < curMin ? tl : curMin + (tl - curMin) * 0.12,
           th > curMax ? th : curMax + (th - curMax) * 0.12];
 }
-const V = {zoom: 1, pan: 0, yz: 1, cx: null, cy: null, snap: null, t0: 0, t1: 0, b1: 0, s0: 1, L: 6, PW: 1, T: 8, PH: 1};
-function syncCzNow() { const b = $("#czNow"); if (b) b.hidden = !(Math.abs(V.pan) > 1 || V.zoom !== 1 || V.yz !== 1); }
-function resetView() { V.zoom = 1; V.pan = 0; V.yz = 1; yMin = yMax = null; syncCzNow(); }
+const V = {zoom: 1, pan: 0, yz: 1, yPan: 0, yFollow: true, cx: null, cy: null, snap: null, t0: 0, t1: 0, b1: 0, s0: 1, L: 6, PW: 1, T: 8, PH: 1};
+function syncCzNow() { const b = $("#czNow");
+  if (b) b.hidden = !(Math.abs(V.pan) > 1 || V.zoom !== 1 || V.yz !== 1 || Math.abs(V.yPan) > 1 || !V.yFollow);
+  const f = $("#czFollow");
+  if (f) { f.textContent = V.yFollow ? "Follow on" : "Follow off";
+    f.setAttribute("aria-pressed", V.yFollow ? "true" : "false"); } }
+function resetView() { V.zoom = 1; V.pan = 0; V.yz = 1; V.yPan = 0; V.yFollow = true; yMin = yMax = null; syncCzNow(); }
 // ---------- prediction arrow + sawtooth readout (uses only the past price path) ----------
 const AF = {key: "", cl: null, bt: null, saw: null};
 function arrowCalc(cl, i) {
@@ -15208,7 +15337,7 @@ function lpChartDynamicOverlay(g, w, h, meta) {
         (S.range > 15 ? " · saved forecasts shown" : " · previous windows")
       : (S.disp >= S.strike ? "+" : "") +
         (S.disp - S.strike).toFixed(2) + " vs strike";
-    if (cz) cz.hidden = !(Math.abs(V.pan) > 1 || V.zoom !== 1 || V.yz !== 1);
+    if (cz) cz.hidden = !(Math.abs(V.pan) > 1 || V.zoom !== 1 || V.yz !== 1 || Math.abs(V.yPan) > 1 || !V.yFollow);
   }
   if (V.cx != null && V.cx >= L && V.cx <= L + PW &&
       V.cy >= T && V.cy <= T + PH && ST.crosshair !== false) {
@@ -15264,7 +15393,7 @@ requestAnimationFrame(draw);
     ST.chartStrike, ST.winShade, ST.cc, ST.ghostColor].join(",");
   const key = lpChartStaticKey({w, h, dpr, range: S.range,
     zoom: Math.round(V.zoom * 1000), pan: Math.round(V.pan),
-    yz: Math.round(V.yz * 100), open: S.open, close: S.close,
+    yz: Math.round(V.yz * 100), yPan: Math.round(V.yPan / 5), yFollow: V.yFollow ? 1 : 0, open: S.open, close: S.close,
     strike: Math.round(S.strike), minute: Math.floor(now0/60),
     candleLast: S.candles.length ? S.candles[S.candles.length - 1][0] : 0,
     predFor: typeof PRED !== "undefined" && PRED ? PRED.for : 0,
@@ -15284,14 +15413,15 @@ requestAnimationFrame(draw);
   // dragging blit-translate; on settle force one full redraw.
   if (decision === "blit" && LP_CHART_STATIC.meta &&
       (Math.abs(V.zoom - (LP_CHART_STATIC.zoom || 1)) > 0.002 ||
-       (V.cx == null && Math.abs(V.pan - (LP_CHART_STATIC.pan || 0)) > 0.5)))
+       (V.cx == null && Math.abs(V.pan - (LP_CHART_STATIC.pan || 0)) > 0.5) ||
+       (V.cx == null && Math.abs(V.yPan - (LP_CHART_STATIC.yPan || 0)) > 2)))
     decision = "full"; // pinch zoom must rescale, not blit/move old layer
   // Pan-drag: translate the static layer instead of full redraw per
   // move (3h+ ranges: 1px = many seconds, key churned every frame and
   // drag felt frozen). Full redraw settles on release (V.cx null).
   const panDrag = V.cx != null && LP_CHART_STATIC.meta &&
-    LP_CHART_STATIC.key === key &&
-    Math.abs(V.pan - (LP_CHART_STATIC.pan || 0)) > 0.5;
+    (Math.abs(V.pan - (LP_CHART_STATIC.pan || 0)) > 0.5 ||
+     Math.abs(V.yPan - (LP_CHART_STATIC.yPan || 0)) > 2);
   if (decision === "blit" || panDrag) {
     LP_PERF.staticHit++;
     g.clearRect(0, 0, w, h);
@@ -15299,11 +15429,15 @@ requestAnimationFrame(draw);
     const span = meta.t1 - meta.t0;
     const offPx = span > 0
       ? (V.pan - (LP_CHART_STATIC.pan || 0)) / span * meta.PW : 0;
-    if (panDrag && Math.abs(offPx) < meta.PW * 0.85) {
-      g.drawImage(LP_CHART_STATIC.canvas, offPx, 0, w, h);
+    const ySpanPx = (meta.yMax - meta.yMin) > 0
+      ? (V.yPan - (LP_CHART_STATIC.yPan || 0)) / (meta.yMax - meta.yMin) * meta.PH : 0;
+    if (panDrag && Math.abs(offPx) < meta.PW * 0.85 && Math.abs(ySpanPx) < meta.PH * 0.85) {
+      g.drawImage(LP_CHART_STATIC.canvas, offPx, ySpanPx, w, h);
       const shifted = Object.assign({}, meta, {
         t0: meta.t0 - (V.pan - (LP_CHART_STATIC.pan || 0)),
-        t1: meta.t1 - (V.pan - (LP_CHART_STATIC.pan || 0))});
+        t1: meta.t1 - (V.pan - (LP_CHART_STATIC.pan || 0)),
+        yMin: meta.yMin + (V.yPan - (LP_CHART_STATIC.yPan || 0)),
+        yMax: meta.yMax + (V.yPan - (LP_CHART_STATIC.yPan || 0))});
       lpChartDynamicOverlay(g, w, h, shifted);
     } else if (!panDrag) {
       g.drawImage(LP_CHART_STATIC.canvas, 0, 0, w, h);
@@ -15344,7 +15478,7 @@ requestAnimationFrame(draw);
     g.fillStyle="#fff"; g.fillText(fmt$(S.price),w-66,h/2); return;
   } finally { LP_CHART_RENDER_STATIC = false; }
   LP_CHART_STATIC.key = key; LP_CHART_STATIC.at = pn;
-  LP_CHART_STATIC.pan = V.pan; LP_CHART_STATIC.zoom = V.zoom;
+  LP_CHART_STATIC.pan = V.pan; LP_CHART_STATIC.zoom = V.zoom; LP_CHART_STATIC.yPan = V.yPan;
   LP_CHART_STATIC.meta = {t0: V.t0, t1: V.t1, yMin, yMax,
     L: V.L, PW: V.PW, T: V.T, PH: V.PH, R: 66};
   g.clearRect(0, 0, w, h);
@@ -15481,6 +15615,11 @@ function drawChartFull(g, w, h, perfPlan, pn, frameGap) {
   // v6.2: band-axis flattening fix (visual cap only, yz zoom-out respected)
   if (V.yz >= 1 && S.range <= 60) [yMin, yMax] = lpCapAxisSpan(yMin, yMax,
     (S.price + S.strike) / 2 || S.price, 1.1);
+  // v6.2.1 vertical pan + auto-follow (price high/low out of view fix)
+  { const _yw = lpYAxisWindow(yMin, yMax, S.price, V.yPan, V.yFollow);
+    yMin = _yw[0]; yMax = _yw[1]; V.yPan = _yw[2];
+    window.__lpYAxis = {yPan: Math.round(V.yPan), follow: V.yFollow,
+      priceVisible: _yw[3], yMin: Math.round(yMin), yMax: Math.round(yMax)}; }
   if (window.__lpChartStats) { window.__lpChartStats.yLo = yMin; window.__lpChartStats.yHi = yMax;
     window.__lpChartStats.ySpanPct = S.price ? +((yMax - yMin) / S.price * 100).toFixed(3) : null; }
 
@@ -16076,8 +16215,8 @@ function lpGestureStep(s, ev) {
         let yFactor = 1;
         if (dy > dx * 1.4 && s.pinch.dy >= 24 && dy >= 24)
           yFactor = clamp(Math.sqrt(dy / s.pinch.dy), 0.9, 1.11);
-        acts.push({kind: "pinch", factor, yFactor, cx,
-          centerDx: cx - s.pinch.cx});
+        acts.push({kind: "pinch", factor, yFactor, cx, cy,
+          centerDx: cx - s.pinch.cx, centerDy: cy - s.pinch.cy});
       }
       s.pinch = {dist, dx, dy, cx, cy};
       s.moved = 99; s.tapOK = false;
@@ -16181,12 +16320,26 @@ function nowAnchorX() {
         if (V.PW > 10) {
           V.pan = clamp(V.pan + a.dx / V.PW * (V.t1 - V.t0),
             -60, Math.max(86400, V.s0 || 0));
-          syncCzNow(); window.__lpLastGesture={kind:"pan",dx:Math.round(a.dx),pan:Math.round(V.pan),at:Date.now()}; LP_CHART_STATIC.key=null;
+          // v6.2.1 vertical pan: content follows finger; manual = follow off
+          if (a.dy) { const _ph = V.PH > 10 ? V.PH : 360,
+              _span = yMax > yMin ? yMax - yMin : (S.price || 50000) * 0.005;
+            V.yPan = clamp(V.yPan + a.dy / _ph * _span,
+              -(S.price || 50000) * 0.02, (S.price || 50000) * 0.02);
+            if (Math.abs(a.dy) > 2) V.yFollow = false;
+          }
+          syncCzNow(); window.__lpLastGesture={kind:"pan",dx:Math.round(a.dx),dy:Math.round(a.dy||0),pan:Math.round(V.pan),yPan:Math.round(V.yPan),yFollow:V.yFollow,at:Date.now()};
         }
       } else if (a.kind === "pinch") {
         if (a.centerDx && V.PW > 10)
           V.pan = clamp(V.pan + a.centerDx / V.PW * (V.t1 - V.t0),
             -60, Math.max(86400, V.s0 || 0));
+        if (a.centerDy) { const _ph = V.PH > 10 ? V.PH : 360,
+            _span = yMax > yMin ? yMax - yMin : (S.price || 50000) * 0.005;
+          V.yPan = clamp(V.yPan + a.centerDy / _ph * _span,
+            -(S.price || 50000) * 0.02, (S.price || 50000) * 0.02);
+          if (Math.abs(a.centerDy) > 2) V.yFollow = false;
+          syncCzNow();
+        }
         if (a.factor && a.factor !== 1) zoomAt(a.factor, a.cx);
         if (a.yFactor && a.yFactor !== 1) {
           V.yz = clamp(V.yz * a.yFactor, 0.3, 12); syncCzNow();
@@ -16252,11 +16405,20 @@ function nowAnchorX() {
   cv.addEventListener("gesturestart", (e) => e.preventDefault());
   cv.addEventListener("wheel", (e) => {
     e.preventDefault(); const f = Math.exp(-e.deltaY * 0.0015);
-    if (e.shiftKey) { V.yz = clamp(V.yz * f, 0.3, 12); syncCzNow(); } else zoomAt(f, pos(e)[0]);
+    if (e.altKey) { V.yPan = clamp(V.yPan + e.deltaY / Math.max(50, V.PH) *
+        (yMax > yMin ? yMax - yMin : (S.price || 50000) * 0.005),
+        -(S.price || 50000) * 0.02, (S.price || 50000) * 0.02); V.yFollow = false; syncCzNow(); dirty = true; }
+    else if (e.shiftKey) { V.yz = clamp(V.yz * f, 0.3, 12); syncCzNow(); } else zoomAt(f, pos(e)[0]);
   }, {passive: false});
   $("#czIn").onclick = () => zoomAt(1.5, nowAnchorX());
   $("#czOut").onclick = () => zoomAt(1 / 1.5, nowAnchorX());
   $("#czNow").onclick = resetView;
+  const _fol = $("#czFollow");
+  if (_fol) _fol.onclick = () => { V.yFollow = !V.yFollow;
+    if (V.yFollow) V.yPan = 0; yMin = yMax = null; syncCzNow(); dirty = true;
+    toast(V.yFollow ? "Graph auto-follow ON — price stays in view" :
+      "Graph auto-follow OFF — drag graph up/down, Now resets"); };
+  syncCzNow();
 })();
 var STK = "";
 function renderStakes() {

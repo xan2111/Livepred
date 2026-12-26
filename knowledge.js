@@ -171,6 +171,15 @@
     if(o.strengthSum!=null&&Math.abs(o.strengthSum)>=120&&
        Math.sign(o.strengthSum)===(opp==="UP"?1:-1)){votes++;why.push("strength "+o.strengthSum);}
     if(o.phase==="accelerating"&&o.strengthDir===(opp==="UP"?1:-1)){votes++;why.push("accelerating "+opp);}
+    // v6.2.1: structure / momentum / L2 / flip / chaos join the vote —
+    // screenshot failure was repeated UPs into a turn the other systems saw.
+    if(o.structure===(opp==="UP"?"uptrend HH/HL":"downtrend LH/LL")){votes++;why.push("structure "+opp);}
+    if(o.mom5Bps!=null&&Math.abs(o.mom5Bps)>=8&&
+       Math.sign(o.mom5Bps)===(opp==="UP"?1:-1)){votes++;why.push("mom5 "+r2(o.mom5Bps)+"bps "+opp);}
+    if(o.l2Imbalance!=null&&Math.abs(o.l2Imbalance)>=0.3&&
+       Math.sign(o.l2Imbalance)===(opp==="UP"?1:-1)){votes++;why.push("L2 imbalance "+o.l2Imbalance);}
+    if(o.flipRisk!=null&&o.flipRisk>=62){votes++;why.push("flip risk "+o.flipRisk+"%");}
+    if(o.chaos!=null&&o.chaos>=72){votes++;why.push("chaos "+o.chaos);}
     const veto=votes>=3;
     return {veto,votes,why,
       reason:veto?"stand-down: fade "+side+" conflicts aligned "+opp+" flow ("+why.join(", ")+")":null};
@@ -216,6 +225,10 @@
     if(o.whaleDir&&o.whaleDir!==o.side){score+=14;why.push("whales against");}
     if(o.chaos!=null&&o.chaos>=70){score+=8;why.push("chaos");}
     if(o.net!=null&&o.peakNet>0&&o.net<o.peakNet*0.45){score+=12;why.push("giveback >55% of peak");}
+    // v6.2.1 sim lesson: early exits pay spread+fees twice (sim round
+    // trip 3.9-5.5c) — penalize out-now early unless flip risk is high.
+    if(o.leftSec!=null&&o.leftSec>480&&(o.flipRisk==null||o.flipRisk<62)){
+      score-=12;why.push("early-exit fee penalty: hold");}
     if(o.leftSec!=null&&o.leftSec<=75&&o.cushionBps!=null&&
        Math.sign(o.cushionBps)===sideDir&&Math.abs(o.cushionBps)>=12){
       score-=16;why.push("settlement cushion locked-ish");}
@@ -287,11 +300,13 @@
     // Anchor: where price sits vs strike now carries into next average.
     const cushionBps=(price/strike-1)*10000;
     const carry=clamp(leftMin/15,0.15,1); // late window: average mostly set
-    driftBps+=cushionBps*(1-carry*0.55);
+    // v6.2.1 sim lesson: anchor to cushion/price-now (MAE $57 vs flat
+    // $130 in sim), damp momentum hard (extrapolation hurt MAE).
+    driftBps+=cushionBps*(0.75+0.25*(1-carry));
     if(Math.abs(cushionBps)>=3)why.push("cushion "+r2(cushionBps)+"bps");
     // Settlement-average drift: trailing avg vs strike (actual ticks).
     if(o.settleAvg>0){const sd=(o.settleAvg/strike-1)*10000;
-      driftBps+=sd*0.35;if(Math.abs(sd)>=3)why.push("settle-avg drift "+r2(sd)+"bps");}
+      driftBps+=sd*0.45;if(Math.abs(sd)>=3)why.push("settle-avg drift "+r2(sd)+"bps");}
     // Momentum persistence, decayed by phase.
     const mom5=o.mom5Bps==null?0:+o.mom5Bps, mom15=o.mom15Bps==null?0:+o.mom15Bps;
     let phaseMult=1;
@@ -299,8 +314,8 @@
     else if(o.phase==="exhausting")phaseMult=0.35;
     else if(o.phase==="reversing?")phaseMult=-0.3;
     else if(o.phase==="neutral/chop")phaseMult=0.45;
-    const momDrift=(mom5*0.55+mom15*0.2)*Math.sqrt(Math.max(leftMin,0.5)/5)*phaseMult;
-    driftBps+=clamp(momDrift,-40,40);
+    const momDrift=(mom5*0.22+mom15*0.08)*Math.sqrt(Math.max(leftMin,0.5)/5)*phaseMult;
+    driftBps+=clamp(momDrift,-18,18); // v6.2.1 damped (was 0.55/0.2, ±40)
     if(Math.abs(mom5)>=4)why.push("mom5 "+r2(mom5)+"bps x"+phaseMult+" ("+(o.phase||"phase?")+")");
     if(o.strengthSum!=null&&Math.abs(o.strengthSum)>=60){
       driftBps+=clamp(o.strengthSum/40,-6,6);why.push("strength Σ"+o.strengthSum);}
@@ -389,6 +404,98 @@
     return {call,moveBps:r2(moveBps),
       hit:Math.abs(moveBps)<1||call==="FLAT"?null:(moveBps>0)===(call==="UP")};
   }
+
+  // ---- v6.2.1 simulator-lesson guards (synthetic-sim stays OFFLINE;
+  // these are rules graded on REAL windows, never trained on sim) ----
+  // Kalshi taker fee per contract in cents, ceil-rounded per order:
+  // small orders pay a rounding tax (sim: 1 @26c = 2.00c vs 1.35c @100).
+  function feePerContractC(n,askC){
+    n=Math.max(1,Math.round(n||1));const p=clamp((askC||50)/100,0.01,0.99);
+    return r2(Math.ceil(0.07*n*p*(1-p)*100-1e-9)/n); // total fee cents / contracts
+  }
+  function simGuard(o){
+    o=o||{};const side=o.side;if(!side)return{block:false,votes:0,why:[]};
+    const why=[];let votes=0;
+    const feeC=feePerContractC(o.contracts,o.ask);
+    const minEdgeC=r2(feeC+0.8); // fee + spread/slip allowance
+    if(o.edgeC!=null&&o.edgeC<minEdgeC){votes++;
+      why.push("edge "+r2(o.edgeC)+"c < fee-aware min "+minEdgeC+"c (fee "+feeC+"c/contract @"+(o.contracts||1)+")");}
+    if(o.chaos!=null&&o.chaos>=65){votes++;why.push("chaos "+o.chaos+" stand-down");}
+    else if(o.regime==="range"&&o.chaos!=null&&o.chaos>=50&&
+      o.cushionBps!=null&&Math.abs(o.cushionBps)<5){votes++;
+      why.push("range/chop near strike (sim favorite trap)");}
+    // Dead-side late: cheap is priced, not free (sim comeback 1.48% @<=5c,3m).
+    let dead=false;
+    if(o.leftSec!=null&&o.leftSec<=180&&o.ask!=null&&o.ask<=12&&o.cushionBps!=null){
+      const sigma=o.sigmaBpsPerMin>0?o.sigmaBpsPerMin:6;
+      const reach=sigma*Math.sqrt(Math.max(0.2,o.leftSec/60))*1.6;
+      const need=side==="UP"?-o.cushionBps:o.cushionBps;
+      dead=need>reach||o.ask<=5;
+      if(dead){votes+=2;why.push("dead-side late: "+side+" "+o.ask+"c needs "+
+        r2(Math.max(need,0))+"bps, reach ~"+r2(reach)+"bps");}
+    }
+    // Entry wait: early thin-edge entries bleed most (sim m5 -3.10c vs
+    // m12 -1.97c favorite EV) — wait unless edge is fat.
+    if(o.leftSec!=null&&o.leftSec>600&&o.edgeC!=null&&o.edgeC<minEdgeC+2){
+      votes++;why.push("early thin edge — wait (sim: waiting bleeds less)");}
+    const block=votes>=2;
+    return {block,votes,why,feeC,minEdgeC,dead,
+      reason:block?"sim-guard stand-down: "+why.join("; "):null,
+      note:"simulator-lesson guard, graded on real windows; synthetic data never trains/gates"};
+  }
+  // Anti-averaging + per-window direction-flip guard. Screenshot
+  // 2026-12-26 01:46: Auto stacked UPs at the top into a crash.
+  function averagingGuard(o){
+    o=o||{};const side=o.side;if(!side)return{block:false,why:[]};
+    const entries=o.entries||[];
+    const same=entries.filter(e=>e&&e.side===side);
+    const opp=entries.filter(e=>e&&e.side&&e.side!==side);
+    const why=[];let block=false;
+    if(opp.length>=1&&same.length===0){
+      // Direction flip inside one window: hedging/flipping blindly pays
+      // fees both ways; require a fat edge to flip.
+      if(o.edgeC==null||o.edgeC<8){block=true;
+        why.push("direction-flip guard: already "+opp.length+" "+opp[0].side+
+          " this window, flip to "+side+" needs >=8c edge (now "+
+          (o.edgeC==null?"?":r2(o.edgeC)+"c")+")");}
+    }
+    if(same.length>=2){
+      const first=same[0];
+      const askDrop=(first.ask!=null&&o.ask!=null)?first.ask-o.ask:null;
+      const cushMove=(first.cushionBps!=null&&o.cushionBps!=null)
+        ?(side==="UP"?first.cushionBps-o.cushionBps:o.cushionBps-first.cushionBps):null;
+      const adverse=(askDrop!=null&&askDrop>=8)||(cushMove!=null&&cushMove>=6);
+      const confirm=o.structure===(side==="UP"?"uptrend HH/HL":"downtrend LH/LL")||
+        (o.phase==="accelerating"&&o.strengthDir===(side==="UP"?1:-1))||
+        o.whaleDir===side;
+      if(adverse&&(!confirm||(askDrop!=null&&askDrop>=15))){block=true;
+        why.push("no averaging down: "+same.length+" "+side+" already, ask "+
+          (askDrop!=null?"down "+r2(askDrop)+"c":"")+
+          (cushMove!=null?" cushion against "+r2(cushMove)+"bps":"")+
+          (confirm?" (confirm overridden: deep adverse)":" no fresh confirm"));}
+    }
+    if(same.length>=1&&(o.phase==="reversing?"||o.phase==="exhausting")&&
+       o.strengthSum!=null&&Math.abs(o.strengthSum)>=80&&
+       Math.sign(o.strengthSum)!==(side==="UP"?1:-1)){
+      block=true;why.push("phase "+o.phase+" + strength "+o.strengthSum+
+        " against repeat "+side);}
+    return {block,why,sameCount:same.length,oppCount:opp.length,
+      reason:block?"avg/flip guard: "+why.join("; "):null};
+  }
+  // Grade a blocked entry vs the real window outcome (after fees).
+  function gradeGuard(row,outcomeUp){
+    if(!row||!row.side||row.ask==null||outcomeUp==null)return null;
+    const won=(row.side==="UP")===(!!outcomeUp);
+    const pnlC=r2((won?100-row.ask:-row.ask)-feePerContractC(1,row.ask));
+    return {won,pnlC,savedC:r2(-pnlC)};
+  }
+  function guardStats(rows){
+    const g=(rows||[]).filter(r=>r&&r.grade);
+    if(!g.length)return{n:0,savedC:null,avgSavedC:null,blockedWinPct:null};
+    const saved=g.reduce((s,r)=>s+r.grade.savedC,0);
+    return {n:g.length,savedC:r2(saved),avgSavedC:r2(saved/g.length),
+      blockedWinPct:Math.round(100*g.filter(r=>r.grade.won).length/g.length)};
+  }
   const MODULE_LABELS=[
     ["Candle DNA","record+grade","shadow"],["DNA Builder","grade","shadow"],
     ["Market Knowledge","record+grade","shadow"],["Flip Risk","grade","shadow"],
@@ -398,22 +505,24 @@
     ["Pattern Recognizer","grade","weak/shadow"],["Graph Events","grade","shadow"],
     ["Settlement Timing","grade","shadow"],["Market Context","record","shadow"],
     ["Level 2 depth","record+grade","shadow sampled"],
-    ["Next-Strike","grade","shadow"],["Beginner Guide","removed","cut v6.1"],
+    ["Next-Strike","grade","shadow"],["Sim guards","grade","shadow (sim lessons, real grading)"],
+    ["Avg/flip guard","influence","paper stand-down"],["Beginner Guide","removed","cut v6.1"],
     ["Media plugins","removed","cut v6.0"]];
   const api={anatomy,strengthSeq,chaos,structure,contextTags,sessionOf,
     regimeOf,sessionWeight,flipRisk,candlePathSummary,confluenceVeto,
     lateWindowGate,entryConfirm,exitScore,lodPlan,aggregate,tickTierPlan,windowSnapshot,
     nextStrike,gradeNextStrike,nextStrikeStats,level2Summary,gradeLevel2,
-    MODULE_LABELS,version:"6.2"};
+    feePerContractC,simGuard,averagingGuard,gradeGuard,guardStats,
+    MODULE_LABELS,version:"6.2.1"};
   if(typeof module!=="undefined"&&module.exports)module.exports=api;
   root.LP_KNOW=api;
   // ---- browser UI (cheap tiles, 2s cadence, collapsed summary) ----
   if(typeof document!=="undefined"){
     const CFG_KEY="lp_know_cfg_v61",LOG_KEY="lp_know_shadow_v61";
     const cfg=()=>{try{return Object.assign({veto:true,late:true,
-      entryConfirm:false,exitInfluence:false},
+      entryConfirm:false,exitInfluence:false,simGuards:false,avgGuard:true},
       JSON.parse(localStorage.getItem(CFG_KEY)||"{}"));}catch(e){
-      return{veto:true,late:true,entryConfirm:false,exitInfluence:false};}};
+      return{veto:true,late:true,entryConfirm:false,exitInfluence:false,simGuards:false,avgGuard:true};}};
     api.cfg=cfg;
     api.setCfg=(k,v)=>{const c=cfg();c[k]=!!v;
       try{localStorage.setItem(CFG_KEY,JSON.stringify(c));}catch(e){}};
@@ -456,14 +565,19 @@
         tile("Shadow log",stats.n+" rows")+
         tile("Symbiosis feeds","DNA ctx · veto · exit · Oracle(shadow)")+
         tile("Veto state",st.vetoState||"armed")+
+        tile("Sim guards",st.simGuardState||"shadow grading (real windows)")+
+        tile("Avg/flip guard",st.avgState||"armed (no averaging down)")+
         tile("Exit score (shadow)",st.exitState||"no open auto bet")+'</div>'+
         '<div class="tiny" style="margin-top:6px">Shadow-graded · no trade influence. '+
         'Stand-down guards: veto '+(c.veto?"ON":"off")+' · late gate '+(c.late?"ON":"off")+
         ' · entry-confirm '+(c.entryConfirm?"ON":"shadow")+
-        ' · exit influence '+(c.exitInfluence?"ON":"shadow")+'</div>'+
+        ' · exit influence '+(c.exitInfluence?"ON":"shadow")+
+        ' · sim guards '+(c.simGuards?"ON (blocking)":"shadow grading")+
+        ' · avg/flip guard '+(c.avgGuard?"ON":"off")+'</div>'+
         '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">'+
         [["veto","Whale/DNA veto"],["late","Late gate"],
-         ["entryConfirm","Entry confirm"],["exitInfluence","Exit influence"]]
+         ["entryConfirm","Entry confirm"],["exitInfluence","Exit influence"],
+         ["simGuards","Sim guards block"],["avgGuard","Avg/flip guard"]]
          .map(([k,label])=>'<button class="chip" data-know-cfg="'+k+'">'+
            label+": "+(c[k]?"ON":"off")+"</button>").join("")+"</div>";
       body.querySelectorAll("[data-know-cfg]").forEach(b=>b.onclick=()=>{
